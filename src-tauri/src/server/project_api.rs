@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn only_protocol_six_receives_project_events() {
+    fn only_protocol_six_or_later_receives_project_events() {
         let now = chrono::Utc::now();
         let project = Project {
             id: new_id(),
@@ -184,10 +184,10 @@ mod tests {
         };
         let deleted = ServerEvent::ProjectDeleted { project_id: project.id.clone() };
         let saved = ServerEvent::ProjectUpserted { project };
-        for version in [None, Some("5"), Some("06"), Some("7"), Some("6")] {
-            let sub = Subscription { protocol: version.map(str::to_owned) };
-            assert_eq!(sub.accepts(&deleted), version == Some("6"));
-            assert_eq!(sub.accepts(&saved), version == Some("6"));
+        for version in [None, Some(5), Some(6), Some(7)] {
+            let sub = Subscription { protocol: version };
+            assert_eq!(sub.accepts(&deleted), version >= Some(6));
+            assert_eq!(sub.accepts(&saved), version >= Some(6));
             assert!(sub.accepts(&ServerEvent::Pong));
         }
     }

@@ -30,6 +30,8 @@ mod queue;
 struct Run {
     batch: Option<String>,
     waiting: usize,
+    /// Ya tiene respuesta y espera sitio para seguir.
+    returning: bool,
     conversation_id: String,
     cancel: CancellationToken,
 }
@@ -298,7 +300,7 @@ impl Brain {
         let cancel = CancellationToken::new();
         self.runs.lock().unwrap().insert(
             run_id.clone(),
-            Run { batch, waiting: 0, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
+            Run { batch, waiting: 0, returning: false, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
         );
         let (brain, conversation_id) = (Arc::clone(self), conversation.id.clone());
         tokio::spawn(async move {

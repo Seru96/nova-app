@@ -129,8 +129,9 @@ function Workspace({ project }: { project: Project }) {
   const { id } = project;
   const brain = useStore((s) => s.brain);
   const { chats, queued, active } = projectSummary(brain, id);
-  const { setView, openConversation, sendChat, attempt } = useStore.getState();
+  const { setView, openConversation, deleteConversation, sendChat, attempt } = useStore.getState();
   const [deleting, setDeleting] = useState(false);
+  const [deletingChat, setDeletingChat] = useState<string>();
   const [removeChats, setRemoveChats] = useState(false);
   const start = () => {
     openConversation(null, id);
@@ -154,11 +155,18 @@ function Workspace({ project }: { project: Project }) {
         </div>
         {!chats.length && <p className="text-sm text-soft">Abre una conversación o deja que Nova reparta la meta entre varios agentes.</p>}
         <ul className="divide-y divide-line">
-          {chats.map(({ chat, status }) => <li key={chat.id}>
+          {chats.map(({ chat, status }) => deletingChat === chat.id ? <li key={chat.id} className="space-y-2 p-3 text-sm">
+            <p>¿Borrar «{chat.title}»?</p>
+            <Button variant="danger" onClick={() => deleteConversation(chat.id).then(() => setDeletingChat(undefined))}>Borrar</Button>
+            <Button variant="ghost" onClick={() => setDeletingChat(undefined)}>Cancelar</Button>
+          </li> : <li key={chat.id} className="flex items-center">
             <button className={row} onClick={() => openConversation(chat.id)}>
               <span className="min-w-0">{chat.title}</span>
               <span className="shrink-0 text-sm text-soft">{status ?? timeAgo(chat.updated_at)}</span>
             </button>
+            <IconButton label={`Borrar ${chat.title}`} onClick={() => setDeletingChat(chat.id)}>
+              <Trash2 size={16} />
+            </IconButton>
           </li>)}
         </ul>
         {deleting ? <div className="space-y-2 rounded-lg border border-line p-4">

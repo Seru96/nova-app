@@ -76,8 +76,12 @@ impl ToolContext<'_> {
                 if marked {
                     self.approve("¿Pongo estos trabajos en marcha?", &detail).await?;
                 }
-                self.brain.distribute(self.conversation_id, &jobs, marked, self.cancel)?;
-                Ok(format!("Trabajos en cola. Explica el reparto sin esperar a que terminen.\n{detail}"))
+                let state = if self.brain.distribute(self.conversation_id, &jobs, marked, self.cancel)? {
+                    "Trabajos en cola. Explica el reparto sin esperar a que terminen."
+                } else {
+                    "Trabajos guardados, pero la cola del proyecto está en pausa. Di al usuario que pulse «Empezar» en el proyecto."
+                };
+                Ok(format!("{state}\n{detail}"))
             }
             _ => bail!("Herramienta desconocida."),
         }

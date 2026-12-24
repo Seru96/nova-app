@@ -736,12 +736,12 @@ mod project_api;
 
 #[derive(Deserialize)]
 struct Subscription {
-    protocol: Option<String>,
+    protocol: Option<u32>,
 }
 
 impl Subscription {
     fn accepts(&self, event: &ServerEvent) -> bool {
-        self.protocol.as_deref() == Some("6")
+        self.protocol.is_some_and(|version| version >= 6)
             || !matches!(event, ServerEvent::ProjectUpserted { .. } | ServerEvent::ProjectDeleted { .. })
     }
 }

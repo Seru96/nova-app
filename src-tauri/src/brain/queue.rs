@@ -19,6 +19,11 @@ fn occupied(runs: &HashMap<String, Run>) -> usize {
     runs.values().filter(|r| r.batch.is_some() && r.waiting == 0).count()
 }
 
+/// Los que ya tienen respuesta van antes que los que no han empezado.
+fn claimed(runs: &HashMap<String, Run>) -> usize {
+    occupied(runs) + runs.values().filter(|r| r.returning).count()
+}
+
 impl Brain {
     pub fn user_busy(&self) -> bool {
         self.runs.lock().unwrap().values().any(|r| r.batch.is_none())
@@ -83,13 +88,14 @@ impl Brain {
         Ok(())
     }
 
+    /// `false` si los trabajos quedan detrás de una cola en pausa.
     pub fn distribute(
         self: &Arc<Self>,
         source: &str,
         jobs: &[(String, String)],
         marked: bool,
         cancel: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut queue = self.queue.lock().unwrap();
         ensure!(!cancel.is_cancelled(), CANCELLED);
         let c = self.store.conversation(source)?.context("No encuentro la conversación.")?;
@@ -103,10 +109,11 @@ impl Brain {
             self.emit(ServerEvent::MessageCompleted { message });
         }
         if !pending {
-            queue.batches.entry(id).or_default();
+            queue.batches.entry(id.clone()).or_default();
         }
+        let started = queue.batches.contains_key(&id);
         self.advance(&mut queue);
-        Ok(())
+        Ok(started)
     }
 
     fn advance(self: &Arc<Self>, queue: &mut Queue) {
@@ -122,7 +129,7 @@ impl Brain {
 
     fn pump(self: &Arc<Self>, id: &str, limit: usize, failed: &mut usize) -> Result<bool> {
         for mut c in self.store.members(id)?.into_iter().rev().filter(|c| c.task == Some(Task::Queued)) {
-            if occupied(&self.runs.lock().unwrap()) >= limit {
+            if claimed(&self.runs.lock().unwrap()) >= limit {
                 return Ok(false);
             }
             self.store.claim_task(&c.id)?;
@@ -177,9 +184,12 @@ impl Brain {
                 let mut runs = self.runs.lock().unwrap();
                 let Some(r) = runs.get(run).filter(|r| r.batch.is_some()) else { return };
                 if r.waiting > 1 || cancel.is_cancelled() || occupied(&runs) < self.capacity() {
-                    runs.get_mut(run).unwrap().waiting -= 1;
+                    let r = runs.get_mut(run).unwrap();
+                    r.waiting -= 1;
+                    r.returning = false;
                     return;
                 }
+                runs.get_mut(run).unwrap().returning = true;
             }
             tokio::select! { _=available=>{}, _=cancel.cancelled()=>{} }
         }
@@ -225,5 +235,43 @@ mod tests {
             drop(_guard);
             b.cancel_all();
         }
+    }
+
+    #[tokio::test]
+    async fn an_answered_job_goes_before_the_ones_not_started() {
+        let test = TestBrain::new(&[]);
+        let b = &test.brain;
+        let now = Utc::now();
+        let p = Project {
+            id: new_id(),
+            name: "Viaje".into(),
+            goal: String::new(),
+            instructions: String::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        b.store.save_project(&p, true).unwrap();
+        b.store.enqueue(&p.id, &[("Tren".into(), "Busca trenes".into())], false).unwrap();
+        let run = |waiting| Run {
+            batch: Some(p.id.clone()),
+            waiting,
+            returning: false,
+            conversation_id: new_id(),
+            cancel: CancellationToken::new(),
+        };
+        // Una trabaja y la otra acaba de recibir la respuesta que esperaba.
+        b.runs.lock().unwrap().extend([("a".to_string(), run(0)), ("b".to_string(), run(1))]);
+        let cancel = CancellationToken::new();
+        let back = b.reclaim_slot("b", &cancel);
+        tokio::pin!(back);
+        assert!(futures_util::poll!(back.as_mut()).is_pending());
+
+        b.runs.lock().unwrap().remove("a");
+        let mut failed = 0;
+        assert!(!b.pump(&p.id, 1, &mut failed).unwrap());
+        assert_eq!(b.store.members(&p.id).unwrap()[0].task, Some(Task::Queued));
+        b.slots.notify_waiters();
+        back.await;
+        assert_eq!(occupied(&b.runs.lock().unwrap()), 1);
     }
 }

@@ -263,3 +263,36 @@ async fn project_tools_are_scoped_to_the_conversation_and_depth() {
     assert_eq!(names(&tools, 0), ["project_note", "read_chat", "start_chats"]);
     assert_eq!(names(&tools, 1), ["project_note", "read_chat"]);
 }
+
+#[test]
+fn offline_messages_arrive_after_the_chat_moves_to_a_project() {
+    let test = TestBrain::new(&[]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    // El móvil guarda la copia de cuando la conversación estaba suelta.
+    let old = Conversation { id: "c".into(), title: "Ruta".into(), project_id: None, task: None, updated_at: Utc::now() };
+    b.store.save_conversation(&old).unwrap();
+    b.move_chat("c", Some(&p.id)).unwrap();
+    let message = ChatMessage {
+        id: "m".into(),
+        conversation_id: "c".into(),
+        role: Role::User,
+        content: "Añade Sintra".into(),
+        images: vec![],
+        files: vec![],
+        run_id: Some(format!("{DEVICE_RUN}1")),
+        error: None,
+        created_at: Utc::now(),
+    };
+    for _ in 0..2 {
+        b.import_conversation(old.clone(), std::slice::from_ref(&message)).unwrap();
+    }
+    assert_eq!(b.store.messages("c").unwrap().len(), 1);
+    assert_eq!(b.store.conversation("c").unwrap().unwrap().project_id.as_deref(), Some(p.id.as_str()));
+
+    // Una copia de un proyecto que ya no existe entra como conversación suelta.
+    let lost = Conversation { id: "d".into(), project_id: Some("borrado".into()), task: Some(Task::Queued), ..old };
+    b.import_conversation(lost, &[ChatMessage { id: "n".into(), conversation_id: "d".into(), ..message }]).unwrap();
+    let lost = b.store.conversation("d").unwrap().unwrap();
+    assert!(lost.project_id.is_none() && lost.task.is_none());
+}
