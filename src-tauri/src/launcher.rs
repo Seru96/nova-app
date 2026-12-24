@@ -118,9 +118,21 @@ $all = @(Get-StartApps | Where-Object { $_.Name -notmatch 'uninstall|desinstalar
 $found = @($all | Where-Object { $_.Name -eq $app })
 if (-not $found) { $found = @($all | Where-Object { $_.Name -like ('*' + $app + '*') } | Sort-Object { $_.Name.Length }) }
 if (-not $found) { [Console]::Error.WriteLine('No aparece en el menú Inicio.'); exit 1 }
-$place = 'shell:AppsFolder\' + $found[0].AppID
+if (-not $target) { Start-Process -FilePath ('shell:AppsFolder\' + $found[0].AppID); exit 0 }
+# Por AppsFolder se pierde el destino: hace falta el programa de verdad.
+$name = $found[0].Name
+$exe = $null
+$menus = @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('Programs'))
+$link = Get-ChildItem -LiteralPath $menus -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue |
+    Where-Object { $_.BaseName -eq $name } | Select-Object -First 1
+if ($link) { $exe = (New-Object -ComObject WScript.Shell).CreateShortcut($link.FullName).TargetPath }
+if (-not $exe -or $exe -notlike '*.exe') {
+    $command = Get-Command ($app + '.exe') -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $exe = if ($command) { $command.Source } else { $null }
+}
+if (-not $exe) { [Console]::Error.WriteLine('Esa aplicación no admite que se le indique qué abrir.'); exit 1 }
 $quote = [string][char]34
-if ($target) { Start-Process -FilePath $place -ArgumentList ($quote + $target + $quote) } else { Start-Process -FilePath $place }
+Start-Process -FilePath $exe -ArgumentList ($quote + $target + $quote)
 "#;
 
 async fn launch_windows(app: Option<&str>, target: Option<&str>) -> Result<()> {
