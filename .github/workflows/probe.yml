@@ -11,28 +11,15 @@ jobs:
           for a in Safari Notes Notas Calculator "System Settings" TextEdit NoExiste; do if /usr/bin/open -a "$a"; then echo "OK $a"; else echo "FALLA $a"; fi; done
           /usr/bin/open -a Safari "https://www.google.com/search?q=Mac+mini"; echo "url $?"
           sleep 8; osascript -e 'tell application "Safari" to get URL of current tab of front window' || true
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 6
+  fotos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v7
-      - shell: powershell
-        run: |
-          $src = Get-Content src-tauri/src/launcher.rs -Raw -Encoding UTF8
-          $code = [regex]::Match($src, '(?s)WINDOWS_SCRIPT: &str = r#"(.*?)"#;').Groups[1].Value
-          Get-StartApps | Select-Object -First 60 | Format-Table -AutoSize | Out-String -Width 200
-          "hola" | Set-Content "$pwd\nota de prueba.txt"
-          function Try-It($app, $target) {
-            $env:NOVA_APP = $app; $env:NOVA_TARGET = $target
-            $old=$ErrorActionPreference; $ErrorActionPreference='Continue'
-            & powershell.exe -NoLogo -NoProfile -NonInteractive -Command $code 2>&1 | Out-String
-            Write-Host "[$app] [$target] -> $LASTEXITCODE"; $ErrorActionPreference=$old
-          }
-          Try-It 'Notepad' ''
-          Try-It 'Notepad' "$pwd\nota de prueba.txt"
-          Try-It 'Edge' 'https://example.com/?q=Mac+mini&b=1'
-          Try-It 'NoExiste' ''
-          Try-It '' "$pwd\nota de prueba.txt"
-          Start-Sleep 6
-          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'notepad|msedge' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }
-          exit 0
+      - run: |
+          UA="Mozilla/5.0 (compatible; Nova/0.1.0)"
+          for w in "Mac mini" "torre Eiffel" "gato naranja"; do
+            curl -sS -w '%{http_code}\n' -A "$UA" -G https://commons.wikimedia.org/w/api.php --data-urlencode action=query --data-urlencode format=json --data-urlencode generator=search --data-urlencode "gsrsearch=filetype:bitmap $w" --data-urlencode gsrnamespace=6 --data-urlencode gsrlimit=5 --data-urlencode prop=imageinfo --data-urlencode iiprop=url --data-urlencode iiurlwidth=1280 -o r.json
+            jq -c '[.query.pages[]|{index,title,t:.imageinfo[0].thumburl,d:.imageinfo[0].descriptionurl}]|sort_by(.index)' r.json || head -c 500 r.json
+            u=$(jq -r '[.query.pages[]]|sort_by(.index)|.[0].imageinfo[0].thumburl' r.json)
+            curl -sS -A "$UA" -o /dev/null -w '%{http_code} %{content_type} %{size_download}\n' "$u"
+          done
