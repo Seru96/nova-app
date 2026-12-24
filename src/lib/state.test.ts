@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fileName, imageSource } from "../components/Artifact";
 import { withPaths } from "../components/Chat";
 import type { AgentNode, ChatMessage, ServerEvent, Snapshot } from "./protocol";
-import { buildTrees, emptyBrain, reduce, segments } from "./state";
+import { buildTrees, emptyBrain, grouped, reduce, segments } from "./state";
 
 const at = "2026-12-24T10:00:00Z";
 const play = (...events: ServerEvent[]) => events.reduce(reduce, emptyBrain);
@@ -103,5 +103,16 @@ describe("imágenes y archivos", () => {
   it("escribe las rutas en el mensaje", () => {
     expect(withPaths("Resume", [])).toBe("Resume");
     expect(withPaths("Resume", ["/a/b.pdf"])).toBe("Resume\n\nArchivos y carpetas que te doy:\n- /a/b.pdf");
+  });
+});
+
+describe("grouped", () => {
+  it("junta los artefactos seguidos", () => {
+    expect(grouped(segments("Hecho\n\n[[artifact:a]]\n\n[[artifact:b]]\n\nfin [[artifact:c]]"))).toEqual([
+      { kind: "text", text: "Hecho\n\n" },
+      { kind: "artifacts", ids: ["a", "b"] },
+      { kind: "text", text: "\n\nfin " },
+      { kind: "artifacts", ids: ["c"] },
+    ]);
   });
 });

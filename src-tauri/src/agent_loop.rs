@@ -1043,7 +1043,7 @@ mod tests {
         ]);
         let (status, nodes, reply) = run(&test, "Crea una nota").await;
         assert_eq!(status, AgentStatus::Succeeded, "{reply:?}");
-        assert_eq!(reply.content, "Creado **nota.txt**.");
+        assert!(reply.content.starts_with("Creado **nota.txt**.\n\n[[artifact:"), "la nota se ve en el chat: {reply:?}");
         assert_eq!(nodes[0].steps.len(), 2);
         assert!(nodes[0].steps[1].output.as_ref().unwrap().contains("hola"));
         assert!(test.folder.path().join("workspace/nota.txt").exists());

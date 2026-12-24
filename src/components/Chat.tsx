@@ -1,13 +1,17 @@
-import { ArrowUp, File as FileIcon, FileSpreadsheet, FileText, Folder, LoaderCircle, OctagonX, Paperclip, Square, X } from "lucide-react";
+import {
+  ArrowUp, File as FileIcon, FileCode, FileSpreadsheet, FileText, Folder, Globe, Image as ImageIcon, LoaderCircle, OctagonX, Paperclip,
+  Square, Workflow, X,
+} from "lucide-react";
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
 import { answerer, deviceOfRun, isDeviceRun } from "../lib/device";
+import { type Viewer, viewerOf } from "../lib/preview";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
-import { buildTrees, segments, type TreeNode } from "../lib/state";
+import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
-import { imageSource, kindNames } from "./Artifact";
+import { imageSource, kindName } from "./Artifact";
 import { FileCard, MessageImages } from "./Attachments";
 import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
@@ -111,7 +115,7 @@ export function Chat() {
 }
 
 function Message({ message, live, tree }: { message: ChatMessage; live: boolean; tree?: TreeNode }) {
-  const parts = useMemo(() => segments(message.content), [message.content]);
+  const parts = useMemo(() => grouped(segments(message.content)), [message.content]);
   if (message.role === "user") {
     return (
       <div className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2">
@@ -129,7 +133,7 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
         </div>
       )}
       {parts.map((part, index) =>
-        part.kind === "text" ? <Markdown key={index} text={part.text} /> : <ArtifactLink key={index} id={part.id} />,
+        part.kind === "text" ? <Markdown key={index} text={part.text} /> : <ArtifactLinks key={index} ids={part.ids} />,
       )}
       {live && parts.length === 0 && !tree && (
         <p role="status" className="flex items-center gap-2 text-soft">
@@ -144,12 +148,41 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
   );
 }
 
+const MANY = 4;
+
+/** Con muchos archivos seguidos, los de código quedan recogidos y lo que se ve va primero. */
+function ArtifactLinks({ ids }: { ids: string[] }) {
+  const artifacts = useStore((state) => state.brain.artifacts);
+  const links = (some: string[]) => some.map((id) => <ArtifactLink key={id} id={id} />);
+  if (ids.length <= MANY) return <div className="space-y-2">{links(ids)}</div>;
+  const visible = ids.filter((id) => artifacts[id] && viewerOf(artifacts[id]) !== "code");
+  const first = visible.length > 0 ? visible : ids.slice(0, MANY - 1);
+  const rest = ids.filter((id) => !first.includes(id));
+  return (
+    <div className="space-y-2">
+      {links(first)}
+      {rest.length > 0 && (
+        <details>
+          <summary className="flex min-h-11 w-fit items-center text-sm text-soft hover:text-ink">
+            Ver {rest.length === 1 ? "1 archivo más" : `${rest.length} archivos más`}
+          </summary>
+          <div className="space-y-2 pt-1">{links(rest)}</div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+const icons: Partial<Record<Viewer, typeof FileText>> = {
+  page: Globe, svg: ImageIcon, mermaid: Workflow, table: FileSpreadsheet, sheet: FileSpreadsheet, code: FileCode,
+};
+
 function ArtifactLink({ id }: { id: string }) {
   const artifact = useStore((state) => state.brain.artifacts[id]);
   const writing = useStore((state) => state.brain.writing.includes(id));
   const openArtifact = useStore((state) => state.openArtifact);
   if (!artifact) return null;
-  const Icon = artifact.kind === "sheet" ? FileSpreadsheet : FileText;
+  const Icon = icons[viewerOf(artifact)] ?? FileText;
   const image = imageSource(artifact);
   if (image) {
     return (
@@ -170,7 +203,7 @@ function ArtifactLink({ id }: { id: string }) {
       {writing ? <LoaderCircle size={20} className="shrink-0 animate-spin text-accent" aria-hidden /> : <Icon size={20} className="shrink-0 text-accent" aria-hidden />}
       <span className="min-w-0">
         <span className="block truncate font-medium">{artifact.title}</span>
-        <span className="block text-sm text-soft">{writing ? "Escribiendo…" : `${kindNames[artifact.kind]}. Ábrelo aquí`}</span>
+        <span className="block text-sm text-soft">{writing ? "Escribiendo…" : `${kindName(artifact)}. Ábrelo aquí`}</span>
       </span>
     </button>
   );

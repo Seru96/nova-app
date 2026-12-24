@@ -224,3 +224,17 @@ export function segments(content: string): Segment[] {
     )
     .filter((segment) => segment.kind === "artifact" || segment.text.trim() !== "");
 }
+
+export type MessagePart = { kind: "text"; text: string } | { kind: "artifacts"; ids: string[] };
+
+/** Junta los artefactos que van seguidos. */
+export function grouped(parts: Segment[]): MessagePart[] {
+  const groups: MessagePart[] = [];
+  for (const part of parts) {
+    const last = groups.at(-1);
+    if (part.kind === "text") groups.push(part);
+    else if (last?.kind === "artifacts") last.ids.push(part.id);
+    else groups.push({ kind: "artifacts", ids: [part.id] });
+  }
+  return groups;
+}
