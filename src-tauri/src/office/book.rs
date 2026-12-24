@@ -1119,6 +1119,33 @@ impl Shift {
 }
 
 /// Tablas de un texto en Markdown, cada una en su hoja.
+/// Quien escribe la tabla en Markdown no ve las letras ni los números de Excel
+/// y se equivoca de rango. Una suma en la última fila, la del total, suma
+/// todas las filas de su propia columna.
+fn right_totals(rows: &mut [Vec<String>]) {
+    static SUM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^=\s*(?:SUMA?)\s*\(\s*(?:\$?[A-Z]{1,3}\$?\d+\s*(?::\s*\$?[A-Z]{1,3}\$?\d+)?)?\s*\)$")
+            .expect("patrón fijo y probado")
+    });
+    let Some((last, above)) = rows.split_last_mut() else { return };
+    let total = |row: &[String]| {
+        row.iter().find(|cell| !cell.trim().is_empty()).is_some_and(|cell| cell.trim().to_lowercase().starts_with("total"))
+    };
+    // Con totales intermedios, sumarlo todo contaría dos veces.
+    if above.len() < 2 || !total(last) || above.iter().skip(1).any(|row| total(row)) {
+        return;
+    }
+    for (column, cell) in last.iter_mut().enumerate() {
+        let numbers = above.iter().skip(1).any(|row| {
+            row.get(column).is_some_and(|value| value.starts_with('=') || value.chars().any(|c| c.is_ascii_digit()))
+        });
+        if numbers && SUM.is_match(cell.trim()) {
+            let letter = column_name(column as u32);
+            *cell = format!("=SUM({letter}2:{letter}{})", above.len());
+        }
+    }
+}
+
 pub fn from_markdown(content: &str, title: &str) -> Result<Made> {
     use super::markdown::{parse, plain, Block};
     let mut sheets = Vec::new();
@@ -1127,7 +1154,8 @@ pub fn from_markdown(content: &str, title: &str) -> Result<Made> {
         match block {
             Block::Heading { spans, .. } => heading = plain(&spans),
             Block::Table { rows, .. } => {
-                let rows: Vec<Vec<String>> = rows.iter().map(|row| row.iter().map(|cell| plain(cell)).collect()).collect();
+                let mut rows: Vec<Vec<String>> = rows.iter().map(|row| row.iter().map(|cell| plain(cell)).collect()).collect();
+                right_totals(&mut rows);
                 sheets.push(serde_json::json!({ "name": heading, "rows": rows, "header": true }));
             }
             _ => {}
@@ -1283,5 +1311,15 @@ mod tests {
         let sheets = load(&made.bytes).unwrap();
         assert_eq!((sheets[0].name.as_str(), value(&sheets, 0, "B3")), ("Viaje", Value::Number(30.0)));
         assert!(from_markdown("sin tablas", "x").is_err());
+    }
+
+    #[test]
+    fn totals_written_in_markdown_add_their_own_column() {
+        let table = "| Fecha | Concepto | Importe |\n|---|---|--:|\n| 2026-12-20 | Luz | 150 |\n| 2026-12-21 | Gas | 65 |\n";
+        for formula in ["=SUM(B2:B3)", "=SUM(D2:D3)", "=SUM(C2:C2)", "=SUMA(C1:C4)", "=SUM(C2:C3)"] {
+            let made = from_markdown(&format!("# Gastos\n\n{table}| Total | | {formula} |"), "t").unwrap();
+            let sheets = load(&made.bytes).unwrap();
+            assert_eq!(sheets[0].cells[&(3, 2)].value, Value::Number(215.0), "{formula}");
+        }
     }
 }

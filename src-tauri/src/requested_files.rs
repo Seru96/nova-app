@@ -1,0 +1,802 @@
+//! Si el usuario pide un Word, un Excel o un PDF, recibe ese archivo.
+//!
+//! No depende de que el modelo acierte: los pequeños escriben el documento en
+//! Markdown y dicen que no saben crear archivos. Aquí se reconoce lo que se ha
+//! pedido y, si al terminar la respuesta falta, se crea con lo que haya escrito.
+
+use crate::brain::Brain;
+use crate::chat::file_block;
+use crate::model_engine::{EngineMessage, GenerateRequest, OutputFormat};
+use crate::office::markdown::{self, plain, Block};
+use crate::office::{sheet, Format};
+use crate::protocol::*;
+use crate::stream_parser::{Piece, StreamParser};
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use regex::Regex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use tokio_util::sync::CancellationToken;
+
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).expect("patrón fijo y probado")
+}
+
+// ------------------------------------------------------------ Lo que se pide ---
+
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub formats: Vec<Format>,
+    text: String,
+    /// Puede bastar con convertir un documento que ya está en la conversación.
+    converts: bool,
+}
+
+static MENTION: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"\b(docx|word|xlsx|excel|pdfs?|hojas? de calculo|spreadsheet)\b"));
+/// Pedir algo hecho. «Lee», «resume» o «explica» no lo son.
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"\b(haz(me|nos|lo|la|melo|mela)?|hacer(me|lo|la)?|haga[sn]?|crea\w*|cree[sn]?|gener[aeo]\w*|escrib\w+|redact\w+|prepar\w+|elabor\w+|monta\w*|dame\w*|pasa\w*|convert\w+|convier\w+|export\w+|guard[ae]\w*|quiero|quisiera|querria|necesit\w+|mandame\w*|enviame\w*|sacame\w*|pon(me|lo|la|melo)?|transform\w+|make|create|write|generate|convert|save|give|need|want|draft)\b",
+    )
+});
+/// Un encargo sin verbo: «un docx de ejemplo», «y en PDF».
+static BARE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^((y|ahora|mejor|tambien|pero|vale|ok)[ ,]+)*(un|una|en|a|como|lo mismo|el mismo)\b"));
+static CONVERTS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"\b(pasa\w*|convert\w+|convier\w+|export\w+|guard[ae]\w*|transform\w+|mismo|save|convert)\b|\b(ponlo|damelo|hazlo|quiero|lo|y|ahora|tambien) (en|a)\b")
+});
+/// Piden una explicación o un programa que haga archivos, no el archivo.
+static ABOUT: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"\bcomo (se |puedo |podria |debo )?(hace|hago|crea|crear|hacer|genera|generar|convierte|convertir|convierto|pasar|paso|exportar|exporto|guardar|guardo)\b|\bhow (to|do|can)\b|^\W*(sabes|eres capaz)\b|\b(script|programa|codigo|funcion|macro|aplicacion|app|pagina web|web|python|javascript|comando)\b",
+    )
+});
+
+/// Sin tildes ni mayúsculas, que en un mensaje rápido se olvidan.
+fn simple(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|character| match character {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
+/// Lo nombra como resultado y no como algo que ya existe: «en PDF» frente a
+/// «de este PDF».
+fn is_target(before: &str, named: bool) -> bool {
+    let words: Vec<&str> =
+        before.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty() && *word != "microsoft").collect();
+    let word = |back: usize| words.len().checked_sub(back).and_then(|at| words.get(at)).copied().unwrap_or_default();
+    let (last, second, third) = (word(1), word(2), word(3));
+    if named {
+        // Con nombre, casi siempre es un archivo que ya está ahí.
+        return ["como", "a", "llamado", "llamada", "llamalo", "nombre", "archivo", "documento", "as", "un"].contains(&last)
+            && !["del", "el", "este", "ese"].contains(&second)
+            || ASKS.is_match(last);
+    }
+    match last {
+        "este" | "ese" | "esta" | "esa" | "aquel" | "del" | "al" | "mi" | "tu" | "su" | "mis" | "tus" | "sus" | "this" | "that"
+        | "my" | "abre" | "abrir" | "abreme" | "lee" | "leer" | "mira" | "analiza" | "resume" | "revisa" | "adjunto" | "sin"
+        | "no" | "open" | "read" => false,
+        "el" | "la" | "los" | "las" | "the" => ASKS.is_match(second),
+        "un" | "una" | "unos" | "a" => {
+            !["adjunto", "abre", "lee", "analiza", "resume", "revisa", "sobre", "desde"].contains(&second)
+                && (second != "de" || ["ejemplo", "plantilla", "modelo"].contains(&third))
+        }
+        "de" | "en" => !["resumen", "traduccion", "analisis", "contenido", "texto"].contains(&second) || last == "en",
+        _ => true,
+    }
+}
+
+impl Request {
+    /// Reconoce qué archivos espera recibir quien escribe `text`.
+    pub fn read(text: &str) -> Self {
+        let mut request = Self { text: text.trim().into(), ..Self::default() };
+        let plain = simple(&request.text);
+        let bare = BARE.is_match(&plain) && plain.split_whitespace().count() <= 12;
+        if ABOUT.is_match(&plain) || !(ASKS.is_match(&plain) || bare) {
+            return request;
+        }
+        for found in MENTION.find_iter(&plain) {
+            let format = match found.as_str() {
+                "docx" | "word" => Format::Word,
+                "pdf" | "pdfs" => Format::Pdf,
+                _ => Format::Sheet,
+            };
+            let mut before = plain[..found.start()].trim_end_matches('.');
+            let named = before.len() < found.start() && before.ends_with(|c: char| c.is_alphanumeric());
+            if named {
+                before = before.trim_end_matches(|c: char| !c.is_whitespace());
+            }
+            if is_target(before, named) && !request.formats.contains(&format) {
+                request.formats.push(format);
+            }
+        }
+        request.converts = !request.formats.is_empty() && CONVERTS.is_match(&plain);
+        request
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.formats.is_empty()
+    }
+
+    fn names(&self) -> String {
+        self.formats.iter().map(|format| label(*format)).collect::<Vec<_>>().join(" y ")
+    }
+
+    /// Lo que debe saber el modelo cuando solo puede escribir.
+    pub fn chat_note(&self, brain: &Brain, conversation_id: &str) -> Result<String> {
+        if self.is_empty() {
+            return Ok(String::new());
+        }
+        let mut note = format!(
+            "\n\nEl usuario espera recibir un archivo: {}. En este modo sí puedes dárselo, porque Nova lo crea con lo que \
+             escribas. Escribe el documento completo y terminado, en Markdown, dentro de <artifact kind=\"document\" \
+             title=\"Título del documento\">…</artifact>, y fuera solo una frase corta. No digas que no puedes crear \
+             archivos, no hables de Markdown ni de copiar y pegar, y no le pidas cambiar de modo. Si no ha dicho de qué \
+             trata, elige tú un ejemplo útil.",
+            self.names()
+        );
+        if self.formats.contains(&Format::Sheet) {
+            note.push(' ');
+            note.push_str(SHEET_RULES);
+        }
+        if let Some(earlier) = self.earlier(brain, conversation_id)? {
+            note.push_str(&format!(
+                " Si solo quiere «{}» en otro formato, sin cambios, no lo escribas otra vez: responde solo con la frase.",
+                earlier.title
+            ));
+        }
+        Ok(note)
+    }
+
+    /// Lo mismo para el agente, que tiene sus herramientas.
+    pub fn agent_note(&self) -> String {
+        if self.is_empty() {
+            return String::new();
+        }
+        let tools: Vec<&str> = self
+            .formats
+            .iter()
+            .map(|format| match format {
+                Format::Word => "create_document con un «path» acabado en .docx",
+                Format::Pdf => "create_document con un «path» acabado en .pdf",
+                Format::Sheet => "create_spreadsheet",
+            })
+            .collect();
+        format!(
+            "\n\nEl usuario espera recibir un archivo: {}. Créalo con {}. Si no ha dicho de qué trata, elige tú un ejemplo \
+             útil en vez de preguntar.",
+            self.names(),
+            tools.join(" y ")
+        )
+    }
+
+    /// El último documento de la conversación, si puede bastar con convertirlo.
+    fn earlier(&self, brain: &Brain, conversation_id: &str) -> Result<Option<Artifact>> {
+        if !self.converts {
+            return Ok(None);
+        }
+        Ok(brain.store.artifacts(conversation_id)?.into_iter().rev().find(|artifact| written(artifact).is_some()))
+    }
+}
+
+const SHEET_RULES: &str = "Para el Excel escribe una tabla de Markdown por cada hoja, con el nombre de la hoja como título \
+encima. Los números van sin puntos de millares y los totales pueden ser fórmulas como =SUM(B2:B5); la cabecera es la fila 1.";
+
+fn label(format: Format) -> &'static str {
+    match format {
+        Format::Word => "Word (.docx)",
+        Format::Pdf => "PDF (.pdf)",
+        Format::Sheet => "Excel (.xlsx)",
+    }
+}
+
+fn kind_of(format: Format) -> ArtifactKind {
+    match format {
+        Format::Word => ArtifactKind::Word,
+        Format::Pdf => ArtifactKind::Pdf,
+        Format::Sheet => ArtifactKind::Sheet,
+    }
+}
+
+pub fn format_of(kind: ArtifactKind) -> Option<Format> {
+    [Format::Word, Format::Pdf, Format::Sheet].into_iter().find(|format| kind_of(*format) == kind)
+}
+
+// ----------------------------------------------------- Lo que ha escrito Nova ---
+
+/// Texto en Markdown de un artefacto que se puede pasar a otro formato.
+fn written(artifact: &Artifact) -> Option<String> {
+    if artifact.kind == ArtifactKind::Code && is_csv(artifact.language.as_deref().unwrap_or_default()) {
+        return table_of(&artifact.content);
+    }
+    let markdown = || {
+        matches!(artifact.language.as_deref().unwrap_or_default().to_lowercase().as_str(), "" | "markdown" | "md" | "text" | "txt")
+    };
+    let fits = match artifact.kind {
+        ArtifactKind::Document | ArtifactKind::Email | ArtifactKind::Word | ArtifactKind::Pdf => true,
+        ArtifactKind::Code => markdown(),
+        _ => false,
+    };
+    (fits && !artifact.content.trim().is_empty()).then(|| artifact.content.clone())
+}
+
+fn is_csv(language: &str) -> bool {
+    ["csv", "tsv"].contains(&language.to_lowercase().as_str())
+}
+
+/// Una tabla en CSV como tabla de Markdown.
+fn table_of(csv: &str) -> Option<String> {
+    let csv = csv.trim();
+    let first = csv.lines().next()?;
+    let separator = [';', '\t', ','].into_iter().max_by_key(|mark| first.matches(*mark).count())?;
+    let (mut rows, mut row, mut cell) = (Vec::new(), Vec::new(), String::new());
+    let mut quoted = false;
+    let mut letters = csv.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' if quoted && letters.peek() == Some(&'"') => {
+                letters.next();
+                cell.push('"');
+            }
+            '"' if quoted || cell.trim().is_empty() => quoted = !quoted,
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut cell));
+                rows.push(std::mem::take(&mut row));
+            }
+            _ if letter == separator && !quoted => row.push(std::mem::take(&mut cell)),
+            '\n' | '\r' => cell.push(' '),
+            '|' => cell.push_str("\\|"),
+            _ => cell.push(letter),
+        }
+    }
+    row.push(cell);
+    rows.push(row);
+    let columns = rows[0].len();
+    if columns < 2 {
+        return None;
+    }
+    let mut table = String::new();
+    for (index, mut row) in rows.into_iter().filter(|row| row.iter().any(|cell| !cell.trim().is_empty())).enumerate() {
+        row.resize(columns.max(row.len()), String::new());
+        table.push_str(&format!("| {} |\n", row.iter().map(|cell| cell.trim()).collect::<Vec<_>>().join(" | ")));
+        if index == 0 {
+            table.push_str(&format!("|{}\n", "---|".repeat(columns)));
+        }
+    }
+    Some(table)
+}
+
+/// «presupuesto (2).docx» y «Presupuesto» son el mismo documento.
+pub fn same_title(file: &str, title: &str) -> bool {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r" \(\d+\)$"));
+    let stem = |name: &str| {
+        let name = name.trim();
+        let name = match name.rsplit_once('.') {
+            Some((stem, extension)) if Format::parse(extension).is_some() => stem,
+            _ => name,
+        };
+        simple(&NUMBER.replace(name, ""))
+    };
+    stem(file) == stem(&file_stem(title))
+}
+
+fn has_table(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| matches!(block, Block::Table { .. }))
+}
+
+fn usable(content: &str, format: Format) -> bool {
+    !content.trim().is_empty() && (format != Format::Sheet || has_table(&markdown::parse(content)))
+}
+
+/// El documento, si el modelo lo ha escrito en el propio mensaje: su sitio y
+/// su texto.
+fn inside(message: &str) -> Option<(std::ops::Range<usize>, String)> {
+    static FENCE: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?ms)^```[ \t]*(\w*)[^\n]*\n(.*?)^```[ \t]*$"));
+    let shaped = |text: &str| {
+        let blocks = markdown::parse(text);
+        has_table(&blocks) || blocks.iter().any(|block| matches!(block, Block::Heading { .. })) && blocks.len() > 1
+    };
+    let fences: Vec<_> = FENCE.captures_iter(message).collect();
+    let best = fences
+        .iter()
+        .filter(|found| {
+            let language = found[1].to_lowercase();
+            ["markdown", "md"].contains(&language.as_str())
+                || is_csv(&language) && table_of(&found[2]).is_some()
+                || ["", "text", "txt"].contains(&language.as_str()) && shaped(&found[2])
+        })
+        .max_by_key(|found| found[2].len());
+    if let Some(found) = best {
+        let content = if is_csv(&found[1]) { table_of(&found[2])? } else { found[2].to_string() };
+        return Some((found.get(0)?.range(), content));
+    }
+    // Un programa no es el documento.
+    if !fences.is_empty() || !shaped(message) {
+        return None;
+    }
+    // Desde el primer título o la primera tabla: antes solo hay un saludo.
+    let mut at = 0;
+    for line in message.split_inclusive('\n') {
+        if line.starts_with(['#', '|']) {
+            let end = message.find("[[artifact:").unwrap_or(message.len());
+            return (at < end).then(|| (at..end, message[at..end].to_string()));
+        }
+        at += line.len();
+    }
+    None
+}
+
+static EXCUSE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i)\b(no (me )?(puedo|es posible|soy capaz|tengo (la )?(capacidad|posibilidad|forma))|can't|cannot|unable to)\b.{0,80}\b(crea|gener|envia|entreg|adjunt|descarg|export|guard|archivo|fichero|docx|word|xlsx|excel|pdf|creat|generat|file)|\bcopia\w*\b.{0,60}\bpega|modo \W{0,2}agente|\bmarkdown\b",
+    )
+});
+
+/// Quita los párrafos que niegan lo que sí se ha hecho o explican cómo hacerlo
+/// a mano, y las repeticiones.
+fn without_excuses(message: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for part in message.split("\n\n").map(str::trim).filter(|part| !part.is_empty()) {
+        // Algunos modelos repiten la misma frase antes y después del documento.
+        if part.contains("[[artifact:") || !EXCUSE.is_match(part) && !kept.contains(&part) {
+            kept.push(part);
+        }
+    }
+    let text = kept.join("\n\n");
+    let marks = MARK.replace_all(&text, "");
+    if marks.trim().is_empty() { format!("Aquí lo tienes.\n\n{text}") } else { text }
+}
+
+static MARK: LazyLock<Regex> = LazyLock::new(|| pattern(r"\[\[artifact:([\w-]+)\]\]"));
+
+// ---------------------------------------------------------------- La entrega ---
+
+/// Completa la respuesta con los archivos pedidos que falten. `renewed` son los
+/// que el modelo ha escrito de nuevo, con el formato que tenían.
+pub async fn complete(
+    brain: &Arc<Brain>,
+    message: &mut ChatMessage,
+    request: &Request,
+    renewed: &[(String, Format)],
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let conversation = message.conversation_id.clone();
+    let mut done = false;
+    for (id, format) in renewed {
+        if let Some(artifact) = brain.store.artifact(id)?.filter(|artifact| !artifact.on_disk()) {
+            // Una hoja sin tablas se queda como documento.
+            if usable(&artifact.content, *format) {
+                deliver(brain, &conversation, id.clone(), &artifact.title, artifact.content, *format).await?;
+                done = true;
+            }
+        }
+    }
+    let mut shown = Vec::new();
+    for id in MARK.captures_iter(&message.content).map(|found| found[1].to_string()) {
+        shown.extend(brain.store.artifact(&id)?);
+    }
+    let missing: Vec<Format> =
+        request.formats.iter().copied().filter(|format| !shown.iter().any(|one| one.kind == kind_of(*format))).collect();
+    if missing.is_empty() {
+        if done || !request.is_empty() {
+            message.content = without_excuses(&message.content);
+        }
+        return Ok(());
+    }
+
+    let mut sources: Vec<(Option<String>, String, String)> = shown
+        .iter()
+        .filter_map(|artifact| {
+            // El borrador se convierte en el archivo; un archivo hecho se queda.
+            let id = (!artifact.on_disk()).then(|| artifact.id.clone());
+            Some((id, artifact.title.clone(), written(artifact)?))
+        })
+        .collect();
+    let fits = |sources: &[(Option<String>, String, String)]| {
+        missing.iter().all(|format| sources.iter().any(|(_, _, content)| usable(content, *format)))
+    };
+    if !fits(&sources) {
+        if let Some((place, content)) = inside(&message.content).filter(|(_, content)| missing.iter().any(|f| usable(content, *f))) {
+            let id = new_id();
+            message.content.replace_range(place, &format!("\n\n[[artifact:{id}]]\n\n"));
+            sources.push((Some(id), title_of(&content, &request.text), content));
+        }
+    }
+    if sources.is_empty() {
+        if let Some(earlier) = request.earlier(brain, &conversation)? {
+            let content = earlier.content.clone();
+            if missing.iter().all(|format| usable(&content, *format)) {
+                sources.push((None, earlier.title, content));
+            }
+        }
+    }
+    if !fits(&sources) {
+        // Una pregunta corta espera respuesta, no un documento inventado.
+        let said = message.content.trim();
+        if said.ends_with('?') && !EXCUSE.is_match(said) {
+            return Ok(());
+        }
+        let content = write(brain, message, request, cancel).await?;
+        sources.push((None, title_of(&content, &request.text), content));
+    }
+
+    for format in missing {
+        let mut found = false;
+        for (id, title, content) in &mut sources {
+            if !usable(content, format) {
+                continue;
+            }
+            found = true;
+            let taken = id.take();
+            let fresh = taken.is_none();
+            let id = taken.unwrap_or_else(new_id);
+            deliver(brain, &conversation, id.clone(), title, content.clone(), format).await?;
+            if fresh {
+                message.content.push_str(&format!("\n\n[[artifact:{id}]]"));
+            }
+        }
+        if !found {
+            bail!("El modelo no ha escrito nada que se pueda guardar como {}. Pídeselo otra vez.", label(format));
+        }
+    }
+    message.content = without_excuses(&message.content);
+    Ok(())
+}
+
+/// Segunda oportunidad: se pide solo el contenido, sin nada más.
+async fn write(brain: &Brain, message: &ChatMessage, request: &Request, cancel: &CancellationToken) -> Result<String> {
+    let engine = brain.engines.interactive()?;
+    let window = engine.context_window();
+    let max_tokens = 8_000.min((window / 3) as u32);
+    let mut messages = crate::chat::history(brain, &message.conversation_id, window / 3, false, true)?;
+    // El guardado a medias de esta misma respuesta no aporta nada.
+    while messages.last().is_some_and(|last| last.role != Role::User) {
+        messages.pop();
+    }
+    let last = messages.pop().map(|last| last.text).unwrap_or_else(|| request.text.clone());
+    let notes = message.content.trim();
+    let notes = if notes.is_empty() || EXCUSE.is_match(notes) {
+        String::new()
+    } else {
+        format!("\n\nNotas ya preparadas para el documento:\n{}", file_block("notas", &crate::tools::clip(notes, 8_000)))
+    };
+    let rules = if request.formats.contains(&Format::Sheet) { SHEET_RULES } else { "" };
+    messages.push(EngineMessage::user(format!(
+        "{last}{notes}\n\nEscribe ahora ese documento, completo y terminado, en Markdown y empezando por su título con «# ». \
+         {rules} Si falta el tema, elige un ejemplo útil. Devuelve solo el documento: sin saludo, sin explicaciones y sin \
+         decir en qué formato está."
+    )));
+    let reply = engine
+        .generate(
+            GenerateRequest {
+                system: "Escribes documentos listos para usar, en el idioma del usuario.".into(),
+                messages,
+                max_tokens,
+                format: OutputFormat::Text,
+            },
+            None,
+            cancel.clone(),
+        )
+        .await?;
+    let mut parser = StreamParser::default();
+    let mut pieces = parser.push(&reply);
+    pieces.extend(parser.finish());
+    let (mut text, mut artifact) = (String::new(), String::new());
+    for piece in pieces {
+        match piece {
+            Piece::Text(more) => text.push_str(&more),
+            Piece::ArtifactDelta(more) => artifact.push_str(&more),
+            _ => {}
+        }
+    }
+    let text = if artifact.trim().is_empty() { text } else { artifact };
+    let text = inside(&text).map_or(text, |(_, content)| content);
+    if text.trim().is_empty() {
+        bail!("El modelo no ha escrito el documento. Pídeselo otra vez.");
+    }
+    Ok(text)
+}
+
+fn title_of(content: &str, asked: &str) -> String {
+    let heading = markdown::parse(content).iter().find_map(|block| match block {
+        Block::Heading { spans, .. } => Some(plain(spans)),
+        _ => None,
+    });
+    heading.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| title_from(asked))
+}
+
+/// Nombre de archivo válido en Windows, macOS y iOS.
+fn file_stem(title: &str) -> String {
+    let title = title.trim();
+    let title = match title.rsplit_once('.') {
+        Some((stem, extension)) if Format::parse(extension).is_some() || extension.eq_ignore_ascii_case("md") => stem,
+        _ => title,
+    };
+    let clean: String =
+        title.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { ' ' } else { c }).take(80).collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = clean.trim_matches(['.', ' ']);
+    // Nombres que Windows reserva para dispositivos.
+    const RESERVED: &[&str] = &["con", "prn", "aux", "nul", "com1", "com2", "com3", "lpt1", "lpt2", "lpt3"];
+    if clean.is_empty() || RESERVED.contains(&clean.to_lowercase().as_str()) { "Documento".into() } else { clean.into() }
+}
+
+/// Crea el archivo en la carpeta de trabajo, sin pisar ninguno, y lo enseña.
+async fn deliver(
+    brain: &Brain,
+    conversation_id: &str,
+    id: String,
+    title: &str,
+    content: String,
+    format: Format,
+) -> Result<()> {
+    let stem = file_stem(title);
+    let name = stem.clone();
+    let (bytes, preview) = tokio::task::spawn_blocking(move || {
+        let made = format.render(&content, &name, false)?;
+        let preview = match format {
+            Format::Sheet => sheet::grid(&sheet::load(&made.bytes)?).to_string(),
+            _ => content,
+        };
+        anyhow::Ok((made.bytes, preview))
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("No se ha podido preparar el archivo."))??;
+
+    let folder = brain.settings().workspace(&brain.data_dir);
+    std::fs::create_dir_all(&folder).with_context(|| format!("no se pudo crear {}", folder.display()))?;
+    let path = save_new(&crate::tools::clean_path(&folder.canonicalize()?), &stem, format.extension(), &bytes)?;
+    let artifact = Artifact {
+        id,
+        conversation_id: conversation_id.into(),
+        title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        kind: kind_of(format),
+        language: None,
+        content: preview,
+        preview: None,
+        path: None,
+        external: false,
+        updated_at: Utc::now(),
+    };
+    brain.store.save_artifact(&artifact)?;
+    brain.store.save_file(&artifact.id, &path, &bytes)?;
+    brain.emit(ServerEvent::ArtifactStarted { artifact: Artifact { content: String::new(), ..artifact.clone() } });
+    brain.emit(ServerEvent::ArtifactCompleted { artifact });
+    Ok(())
+}
+
+fn save_new(folder: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf> {
+    use std::io::Write;
+    for number in 1..1_000 {
+        let suffix = if number == 1 { String::new() } else { format!(" ({number})") };
+        let path = folder.join(format!("{stem}{suffix}.{extension}"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes).with_context(|| format!("no se pudo escribir {}", path.display()))?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).with_context(|| format!("no se pudo escribir {}", path.display())),
+        }
+    }
+    bail!("Ya hay demasiados archivos llamados «{stem}».")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::testing::{wait_for, TestBrain};
+
+    fn formats(text: &str) -> Vec<Format> {
+        Request::read(text).formats
+    }
+
+    #[test]
+    fn requests_for_a_file_are_recognised() {
+        use Format::{Pdf, Sheet, Word};
+        for (text, expected) in [
+            ("Hazme un .docx de ejemplo", vec![Word]),
+            ("hazme un docx", vec![Word]),
+            ("Puedes hacerme un word con una carta de renuncia?", vec![Word]),
+            ("un word de ejemplo", vec![Word]),
+            ("Créame el Excel de gastos", vec![Sheet]),
+            ("Quiero una hoja de cálculo con mis notas", vec![Sheet]),
+            ("Hazme la propuesta en Word y PDF, y los gastos en Excel", vec![Word, Pdf, Sheet]),
+            ("Escribe un informe y guárdalo como informe.docx", vec![Word]),
+            ("Ahora pásamelo a PDF", vec![Pdf]),
+            ("y en pdf?", vec![Pdf]),
+            ("Hazme un resumen de este PDF en Word", vec![Word]),
+            ("Genera un archivo de Microsoft Word", vec![Word]),
+            ("Necesito un ejemplo de un docx", vec![Word]),
+            ("Create a PDF invoice", vec![Pdf]),
+        ] {
+            assert_eq!(formats(text), expected, "{text}");
+        }
+        for text in [
+            "Hazme un resumen de este PDF", "¿Qué dice el Excel?", "Resume un pdf", "Hazme un resumen del informe.docx",
+            "Lee informe.docx y hazme un resumen", "Abre Word y escribe hola", "¿Cómo puedo crear un PDF en Word?",
+            "Escribe un script que genere un PDF", "Haz una página web con un botón para exportar a PDF", "¿Sabes hacer docx?",
+            "¿Es mejor Word o Excel?", "Escríbeme un poema", "Hazme un resumen de un PDF",
+            "Escribe un correo diciendo que adjunto el PDF", "Dame ideas sin pdf",
+        ] {
+            assert_eq!(formats(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn the_document_is_found_inside_a_message() {
+        let fenced = "No puedo crear archivos.\n\n```markdown\n# Carta\n\nHola\n```\n\nCópialo y pégalo en Word.";
+        assert_eq!(inside(fenced).unwrap().1, "# Carta\n\nHola\n");
+        assert_eq!(inside("Claro:\n\n# Carta\n\nHola").unwrap().1, "# Carta\n\nHola");
+        assert!(inside("Usa esto:\n\n```python\n# crea\nimport docx\n```").is_none());
+        assert!(inside("No puedo hacerlo.").is_none());
+        assert_eq!(without_excuses("No puedo crear archivos.\n\n[[artifact:a]]"), "Aquí lo tienes.\n\n[[artifact:a]]");
+        let kept = "No puedo incluir las ventas de mayo: faltan en la tabla.\n\n[[artifact:a]]";
+        assert_eq!(without_excuses(kept), kept);
+        assert!(same_title("Mi plan (2).docx", "Mi plan") && !same_title("Mi plan.docx", "Otro"));
+        assert_eq!(file_stem("Gastos: 2026/12.xlsx"), "Gastos 2026 12");
+    }
+
+    async fn say(test: &TestBrain, conversation: Option<String>, text: &str, mode: ChatMode) -> (ChatMessage, Vec<Artifact>) {
+        let mut events = test.brain.subscribe();
+        let id = test.brain.send_chat(conversation, text, mode, Default::default()).unwrap();
+        wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
+        let reply = test.brain.store.messages(&id).unwrap().pop().unwrap();
+        (reply, test.brain.store.artifacts(&id).unwrap())
+    }
+
+    #[test]
+    fn a_table_in_csv_becomes_a_sheet() {
+        let table = table_of("Mes;Nota;Total\nEnero;\"Luz; \"\"gas\"\"\";5,5\nMayo;a|b;7\n").unwrap();
+        assert_eq!(table, "| Mes | Nota | Total |\n|---|---|---|\n| Enero | Luz; \"gas\" | 5,5 |\n| Mayo | a\\|b | 7 |\n");
+        assert!(usable(&table, Format::Sheet) && table_of("una frase").is_none());
+        let (_, content) = inside("Aquí está:\n\n```csv\nMes,Total\nEnero,5\n```").unwrap();
+        assert!(usable(&content, Format::Sheet), "{content}");
+    }
+
+    #[tokio::test]
+    async fn a_document_written_in_the_chat_becomes_the_file() {
+        let test = TestBrain::new(&[
+            "No puedo generar archivos .docx.\n\n<artifact kind=\"document\" title=\"Ejemplo\"># Uno\n\nTexto</artifact>\n\nActiva el modo Agente.",
+            "<artifact kind=\"document\" title=\"Ejemplo\"># Dos\n\nTexto</artifact>",
+            "Aquí va.",
+            "<artifact kind=\"document\" title=\"Ejemplo\"># Tres</artifact>",
+        ]);
+        let (reply, artifacts) = say(&test, None, "Hazme un .docx de ejemplo", ChatMode::Chat).await;
+        assert_eq!(reply.error, None);
+        assert_eq!((artifacts.len(), artifacts[0].kind, artifacts[0].title.as_str()), (1, ArtifactKind::Word, "Ejemplo.docx"));
+        assert_eq!(reply.content, format!("Aquí lo tienes.\n\n[[artifact:{}]]", artifacts[0].id));
+        let (path, bytes) = test.brain.store.file(&artifacts[0].id).unwrap().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(crate::documents::read(&path).await.unwrap().unwrap().contains("Uno"));
+        assert!(test.engine.requests.lock().unwrap()[0].system.contains("espera recibir un archivo: Word"));
+
+        // Cambiarlo da otro Word, sin que haya que repetir el formato.
+        let conversation = Some(reply.conversation_id.clone());
+        let (_, artifacts) = say(&test, conversation.clone(), "Cambia el título", ChatMode::Chat).await;
+        assert_eq!((artifacts.len(), artifacts[0].title.as_str()), (1, "Ejemplo (2).docx"));
+        assert!(artifacts[0].content.contains("Dos") && path.exists());
+
+        // Y pedirlo en otro formato convierte el que ya está.
+        let (reply, artifacts) = say(&test, conversation.clone(), "Ahora pásamelo a PDF", ChatMode::Chat).await;
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[1].kind, ArtifactKind::Pdf);
+        assert!(artifacts[1].content.contains("Dos") && reply.content.starts_with("Aquí va.\n\n[[artifact:"));
+
+        // Escribirlo de nuevo para el PDF no toca el Word.
+        let (_, artifacts) = say(&test, conversation, "Hazme otro en PDF", ChatMode::Chat).await;
+        assert!(artifacts.iter().any(|one| one.kind == ArtifactKind::Word && one.content.contains("Dos")));
+        assert!(artifacts.iter().any(|one| one.kind == ArtifactKind::Pdf && one.content.contains("Tres")));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_gets_a_second_chance_and_a_question_does_not() {
+        let test = TestBrain::new(&["No puedo crear archivos de Excel.", "# Gastos\n\n| A | B |\n|---|---|\n| Luz | 5 |"]);
+        let (reply, artifacts) = say(&test, None, "Hazme un excel de gastos", ChatMode::Chat).await;
+        assert_eq!((artifacts.len(), artifacts[0].title.as_str()), (1, "Gastos.xlsx"));
+        assert!(reply.content.starts_with("Aquí lo tienes.") && reply.error.is_none());
+
+        let test = TestBrain::new(&["¿De qué empresa es la carta?"]);
+        let (reply, artifacts) = say(&test, None, "Hazme una carta en Word", ChatMode::Chat).await;
+        assert!(artifacts.is_empty() && reply.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn several_formats_and_a_reply_without_tag() {
+        let test = TestBrain::new(&["Claro:\n\n# Plan\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |"]);
+        let (reply, artifacts) = say(&test, None, "Hazme un plan en Word, PDF y Excel", ChatMode::Chat).await;
+        let mut titles: Vec<_> = artifacts.iter().map(|artifact| artifact.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["Plan.docx", "Plan.pdf", "Plan.xlsx"]);
+        assert!(!reply.content.contains('#') && reply.content.matches("[[artifact:").count() == 3, "{}", reply.content);
+    }
+
+    #[tokio::test]
+    async fn the_agent_is_reminded_and_then_the_text_is_converted() {
+        let finish = |text: &str| serde_json::json!({ "thought": "", "action": "finish", "args": { "result": text } }).to_string();
+        let ok = r#"{"ok":true,"problem":""}"#;
+        let create = r#"{"thought":"","action":"create_document","args":{"path":"hola.docx","content":"Hola"}}"#;
+        let test = TestBrain::new(&[&finish("Es un ejemplo."), create, &finish("Hecho."), ok]);
+        let (reply, artifacts) = say(&test, None, "Hazme un docx", ChatMode::Agent).await;
+        assert_eq!((artifacts.len(), artifacts[0].title.as_str()), (1, "hola.docx"));
+        assert!(reply.content.starts_with("Hecho."), "{}", reply.content);
+
+        let draft = finish("# Carta\n\nHola, Ana.");
+        let test = TestBrain::new(&[&draft, &draft, ok]);
+        let (reply, artifacts) = say(&test, None, "Hazme una carta en Word", ChatMode::Agent).await;
+        assert_eq!((artifacts.len(), artifacts[0].title.as_str()), (1, "Carta.docx"), "{reply:?}");
+        assert!(!reply.content.contains("Hola, Ana"));
+    }
+
+    /// Con un modelo de verdad: `NOVA_TEST_MODEL` es la ruta de su GGUF. Con
+    /// `NOVA_TEST_ASK` se cambia lo que se pide y con `NOVA_TEST_MODES`, los
+    /// modos. Se ejecuta con `cargo test -- --ignored`.
+    #[cfg(feature = "local-llm")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "necesita un modelo descargado"]
+    async fn a_local_model_delivers_the_file_it_is_asked_for() {
+        use crate::brain::{Brain, BrainParts};
+        let model = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
+        let ask = std::env::var("NOVA_TEST_ASK").unwrap_or_else(|_| "Hazme un .docx de ejemplo".into());
+        let modes = std::env::var("NOVA_TEST_MODES").unwrap_or_else(|_| "chat agente".into());
+        let mut settings = crate::settings::Settings::default();
+        settings.engine.policy = crate::settings::EnginePolicy::Local;
+        settings.engine.model_path = model;
+        let settings = Arc::new(std::sync::RwLock::new(settings));
+        let folder = tempfile::tempdir().unwrap();
+        let brain = Brain::new(BrainParts {
+            data_dir: folder.path().into(),
+            settings: Arc::clone(&settings),
+            secrets: Arc::new(crate::secrets::Secrets::in_memory()),
+            store: crate::store::Store::in_memory(),
+            local: Arc::new(crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap()),
+            computer: crate::computer::testing::control(&Arc::default()),
+            launcher: Arc::new(crate::launcher::testing::FakeLauncher::default()),
+        })
+        .unwrap();
+        for (name, mode) in [("chat", ChatMode::Chat), ("agente", ChatMode::Agent)] {
+            if !modes.contains(name) {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let mut events = brain.subscribe();
+            let id = brain.send_chat(None, &ask, mode, Default::default()).unwrap();
+            loop {
+                match events.recv().await {
+                    Ok(ServerEvent::RunFinished { .. }) => break,
+                    Ok(ServerEvent::InterventionRequested { intervention }) => {
+                        println!("PREGUNTA {}", intervention.question);
+                        brain.answer(&intervention.id, InterventionAnswer::Approve).unwrap();
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            let reply = brain.store.messages(&id).unwrap().pop().unwrap();
+            println!("\n##### {name}, {} s, error {:?}\n{}", started.elapsed().as_secs(), reply.error, reply.content);
+            for step in brain.store.nodes_of_conversation(&id).unwrap().iter().flat_map(|node| &node.steps) {
+                let output: String = step.output.clone().unwrap_or_default().chars().take(300).collect();
+                println!("PASO {} {:?} {:.300}\n  -> {output}", step.tool, step.ok, step.input);
+            }
+            let artifacts = brain.store.artifacts(&id).unwrap();
+            for artifact in &artifacts {
+                println!("--- {:?} «{}»\n{:.1500}", artifact.kind, artifact.title, artifact.content);
+                if artifact.kind == ArtifactKind::Sheet {
+                    let (path, _) = brain.store.file(&artifact.id).unwrap().unwrap();
+                    println!("{}", crate::documents::read(&path).await.unwrap().unwrap());
+                }
+            }
+            assert!(artifacts.iter().any(|artifact| artifact.kind.is_file()), "sin archivo en modo {name}");
+        }
+    }
+}

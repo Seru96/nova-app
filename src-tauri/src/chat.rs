@@ -3,7 +3,9 @@
 use crate::brain::Brain;
 use crate::attachments::{Attachments, IMAGE_TOKENS};
 use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, ModelEngine, OutputFormat};
+use crate::office::Format;
 use crate::protocol::*;
+use crate::requested_files::{format_of, same_title, Request};
 use crate::stream_parser::{Piece, StreamParser};
 use anyhow::{bail, Result};
 use base64::Engine;
@@ -28,10 +30,10 @@ aparte o reutilizar, escríbelo dentro de una etiqueta:
 <artifact kind=\"code|document|html|email|diagram\" title=\"Título corto\" language=\"lenguaje si es código\">
 contenido completo
 </artifact>
-Los de tipo «document» se escriben en Markdown, y el usuario puede guardarlos desde ahí como Word o PDF, y como Excel \
-si llevan tablas: si pide uno de esos formatos, usa ese tipo. Los de tipo «diagram» se escriben en SVG o en Mermaid. Los de tipo «html» son una página \
+Los de tipo «document» se escriben en Markdown. Si el usuario pide un Word, un Excel o un PDF, usa ese tipo: Nova \
+crea el archivo con lo que escribas. Los de tipo «diagram» se escriben en SVG o en Mermaid. Los de tipo «html» son una página \
 completa, con el CSS y el JavaScript dentro: se ven sin internet, así que no uses bibliotecas ni imágenes de otras \
-direcciones. Una tabla de datos va como «code» con language=\"csv\". No uses \
+direcciones. Una tabla de datos va como «code» con language=\"csv\", salvo que pidan un Excel. No uses \
 la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. Para cambiar un artefacto anterior, \
 escríbelo entero otra vez con el mismo título.
 
@@ -101,6 +103,10 @@ pub struct ReplyWriter {
     artifact: Option<Artifact>,
     known: Vec<Artifact>,
     saved_at: Instant,
+    /// Los archivos que ha pedido el usuario.
+    request: Request,
+    /// Archivos que el modelo está escribiendo de nuevo, y su formato.
+    renewed: Vec<(String, Format)>,
 }
 
 impl ReplyWriter {
@@ -125,7 +131,21 @@ files: Vec::new(),
             parser: StreamParser::default(),
             artifact: None,
             saved_at: Instant::now(),
+            request: Request::default(),
+            renewed: Vec::new(),
         })
+    }
+
+    pub fn expect(&mut self, request: &Request) {
+        self.request = request.clone();
+    }
+
+    /// Entrega los archivos pedidos que el modelo no haya creado.
+    pub async fn deliver(&mut self, cancel: &CancellationToken) -> Result<()> {
+        for piece in self.parser.finish() {
+            self.apply(piece)?;
+        }
+        crate::requested_files::complete(&self.brain, &mut self.message, &self.request, &self.renewed, cancel).await
     }
 
     pub fn push(&mut self, chunk: &str) -> Result<()> {
@@ -157,12 +177,18 @@ files: Vec::new(),
             Piece::Text(text) => self.write(text),
             Piece::ArtifactStart { kind, title, language } => {
                 // El mismo título en la misma conversación es una versión nueva.
-                let id = self
-                    .known
-                    .iter()
-                    .rev()
-                    .find(|artifact| artifact.title == title && !artifact.on_disk())
-                    .map_or_else(new_id, |artifact| artifact.id.clone());
+                let earlier = self.known.iter().rev().find(|artifact| match format_of(artifact.kind) {
+                    // El mismo documento en otro formato es otro archivo.
+                    Some(format) if self.request.is_empty() || self.request.formats.contains(&format) => {
+                        same_title(&artifact.title, &title)
+                    }
+                    Some(_) => false,
+                    None => artifact.title == title && !artifact.on_disk(),
+                });
+                let id = earlier.map_or_else(new_id, |artifact| artifact.id.clone());
+                if let Some(format) = earlier.and_then(|artifact| format_of(artifact.kind)) {
+                    self.renewed.push((id.clone(), format));
+                }
                 let artifact = Artifact {
                     id,
                     conversation_id: self.message.conversation_id.clone(),
@@ -246,7 +272,7 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool, 
                     _ => artifact.content.clone(),
                 };
                 let content = crate::tools::clip(&content, MAX_FILE_CHARS);
-                format!("[archivo guardado en {path}, que el usuario puede abrir y descargar. Contenido:]\n{content}\n[fin del archivo]")
+                format!("[archivo guardado en {path}, que el usuario puede abrir y descargar. Su título es «{}». Contenido:]\n{content}\n[fin del archivo]", artifact.title)
             } else if expanded.contains(&artifact.id.as_str()) {
                 format!("[versión anterior de «{}»]", artifact.title)
             } else {
@@ -366,14 +392,17 @@ async fn generate(
     // Lo que ha escrito el usuario, sin el contenido de sus archivos.
     let question = earlier.iter().rfind(|message| message.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
     let memories = brain.recall(&question, 5).await;
+    let wanted = Request::read(&question);
+    let note = wanted.chat_note(brain, conversation_id)?;
+    writer.expect(&wanted);
     let request = GenerateRequest {
-        system: format!("{PROMPT}\n\n{}\n\n{done}", context_note(&memories)),
+        system: format!("{PROMPT}\n\n{}\n\n{done}{note}", context_note(&memories)),
         messages,
         max_tokens,
         format: OutputFormat::Text,
     };
     let (sink, mut tokens) = mpsc::unbounded_channel::<String>();
-    let work = engine.generate(request, Some(sink), cancel);
+    let work = engine.generate(request, Some(sink), cancel.clone());
     tokio::pin!(work);
     let outcome = loop {
         tokio::select! {
@@ -386,7 +415,8 @@ async fn generate(
     while let Ok(token) = tokens.try_recv() {
         writer.push(&token)?;
     }
-    outcome.map(|_| ())
+    outcome?;
+    writer.deliver(&cancel).await
 }
 
 #[cfg(test)]

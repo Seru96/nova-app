@@ -6,6 +6,7 @@ use crate::computer::permissions::Missing;
 use crate::chat::{context_note, estimate_tokens, file_block, history, ReplyWriter};
 use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, ModelEngine, OutputFormat, CANCELLED};
 use crate::protocol::*;
+use crate::requested_files::{format_of, Request};
 use crate::tools::{self, ToolContext, Toolbox};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
@@ -80,6 +81,8 @@ struct Goal {
     /// Nombres de los archivos adjuntos en la conversación, para el repaso.
     files: Vec<String>,
     context: String,
+    /// Los archivos que espera recibir el usuario.
+    wanted: Request,
     depth: u32,
     parent: Option<String>,
 }
@@ -113,6 +116,8 @@ pub async fn start(
         }
     };
     let state = Arc::new(RunState::default());
+    let wanted = Request::read(goal);
+    writer.expect(&wanted);
     let outcome = async {
         let (toolbox, problems) = Toolbox::load(brain).await?;
         for problem in problems {
@@ -139,22 +144,25 @@ pub async fn start(
             earlier.push_str(&format!("\n\n{}", executor.done_before));
         }
         executor
-            .execute_goal(Goal { text: goal.into(), images, files, context: earlier, depth: 0, parent: None })
+            .execute_goal(Goal { text: goal.into(), wanted, images, files, context: earlier, depth: 0, parent: None })
             .await
     }
     .await;
 
+    let marks: String =
+        state.artifacts.lock().unwrap().iter().map(|id| format!("\n\n[[artifact:{id}]]")).collect();
+    let written = writer.push(&format!("{}{marks}", outcome.as_deref().unwrap_or_default()));
+    let outcome = match outcome {
+        Ok(_) if written.is_err() => written,
+        Ok(_) => writer.deliver(&cancel).await,
+        Err(error) => Err(error),
+    };
     let (status, error) = match outcome {
-        Ok(result) => match writer.push(&result) {
-            Ok(()) => (AgentStatus::Succeeded, None),
-            Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
-        },
+        Ok(()) => (AgentStatus::Succeeded, None),
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    let marks: String =
-        state.artifacts.lock().unwrap().iter().map(|id| format!("\n\n[[artifact:{id}]]")).collect();
-    let finished = writer.push(&marks).and_then(|()| writer.finish(error));
+    let finished = writer.finish(error);
     if let Err(error) = finished {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
         return AgentStatus::Failed;
@@ -352,6 +360,7 @@ impl Executor {
         if !goal.context.trim().is_empty() {
             opening.push_str(&format!("\n\nCONTEXTO:\n{}", goal.context.trim()));
         }
+        opening.push_str(&goal.wanted.agent_note());
         if !goal.images.is_empty() {
             opening.push_str(
                 "\n\nEl usuario ha adjuntado las imágenes de este mensaje. Ya las ves tú y ya las ve él en el chat: para \
@@ -365,6 +374,7 @@ impl Executor {
             vec![EngineMessage { images: goal.images.clone(), ..EngineMessage::user(opening) }];
         let (mut failures, mut rejections, mut engine_errors) = (0_u32, 0_u32, 0_u32);
         let (mut pushed, mut unseen, mut unchecked) = (false, false, false);
+        let mut reminded = false;
         let mut recent: Vec<(String, Value)> = Vec::new();
 
         for step in 0..settings.max_steps {
@@ -435,7 +445,10 @@ impl Executor {
                 let result = text_arg(&decision.args, "result")?;
                 let last_step = step + 1 == settings.max_steps;
                 // Los modelos pequeños se rinden antes de probar: se les empuja una vez.
-                let complaint = if !last_step && !pushed && gives_up(&result) && !has_tried(&node.get().steps) {
+                let complaint = if !last_step && !reminded && !self.delivered(&goal.wanted)? {
+                    reminded = true;
+                    Some(format!("todavía no has creado el archivo que ha pedido.{}", goal.wanted.agent_note()))
+                } else if !last_step && !pushed && gives_up(&result) && !has_tried(&node.get().steps) {
                     pushed = true;
                     Some(format!(
                         "dices que algo no se puede, pero no has probado ninguna herramienta que lo haga. Tienes estas: \
@@ -531,6 +544,15 @@ impl Executor {
         bail!("Se han agotado los {} pasos sin terminar el objetivo.", settings.max_steps)
     }
 
+    /// En este objetivo ya se han creado todos los archivos pedidos.
+    fn delivered(&self, wanted: &Request) -> Result<bool> {
+        let mut made = Vec::new();
+        for id in self.state.artifacts.lock().unwrap().iter() {
+            made.extend(self.brain.store.artifact(id)?.and_then(|artifact| format_of(artifact.kind)));
+        }
+        Ok(wanted.formats.iter().all(|format| made.contains(format)))
+    }
+
     /// Pasa a la nube cuando el modelo local se atasca, si la política deja.
     fn escalate(&self, engine: &mut Arc<dyn ModelEngine>, node: &NodeHandle) -> Result<()> {
         if engine.is_local() {
@@ -616,6 +638,7 @@ impl Executor {
                 images: goal.images.clone(),
                 files: goal.files.clone(),
                 context: item["context"].as_str().unwrap_or_default().to_string(),
+                wanted: Request::default(),
                 depth: goal.depth + 1,
                 parent: Some(parent.clone()),
             };
