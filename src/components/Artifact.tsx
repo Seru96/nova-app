@@ -1,8 +1,10 @@
-import { Check, Copy, Download, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Download, ExternalLink, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { isFile, previewText, saveOptions, type SaveOption, sheetPages, sheetText } from "../lib/documents";
 import type { Artifact } from "../lib/protocol";
 import { useStore } from "../store";
+import { SaveMenu, SheetView } from "./Documents";
 import { Markdown } from "./Markdown";
 import { IconButton } from "./ui";
 
@@ -13,6 +15,9 @@ export const kindNames: Record<Artifact["kind"], string> = {
   email: "Correo",
   diagram: "Diagrama",
   image: "Imagen",
+  word: "Word",
+  pdf: "PDF",
+  sheet: "Excel",
 };
 
 const extensions: Record<string, string> = {
@@ -26,14 +31,16 @@ export function imageSource({ kind, content }: Pick<Artifact, "kind" | "content"
   return kind === "image" && /^data:image\/(png|jpeg);base64,/.test(content) ? content : null;
 }
 
-export function fileName({ title, kind, language, content = "" }: Pick<Artifact, "title" | "kind" | "language"> & { content?: string }): string {
+export function fileName({ title, kind, language, content = "" }: Pick<Artifact, "title" | "kind" | "language"> & { content?: string }, extension?: string): string {
   const base = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").trim().slice(0, 80) || "nova";
   // La imagen guardada puede tener otro formato que la original.
   if (kind === "image") return `${base.replace(/\.[a-z0-9]{1,5}$/i, "")}.${content.startsWith("data:image/png") ? "png" : "jpg"}`;
+  // Un documento se llama como su archivo, que ya trae la extensión.
+  if (extension) return `${isFile(kind) ? base.replace(/\.[a-z0-9]{1,5}$/i, "") : base}.${extension}`;
   if (/\.[a-z0-9]{1,5}$/i.test(base)) return base;
-  const extension =
+  const usual =
     kind === "html" ? "html" : kind === "code" || kind === "diagram" ? extensions[language?.toLowerCase() ?? ""] ?? "txt" : "md";
-  return `${base}.${extension}`;
+  return `${base}.${usual}`;
 }
 
 /** La sirve Nova en un origen aislado: ni red ni acceso a la aplicación. */
@@ -55,12 +62,19 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
   const attempt = useStore((state) => state.attempt);
   const notify = useStore((state) => state.notify);
   const ios = useStore((state) => state.info?.platform === "ios");
+  const local = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
+  const [sheet, setSheet] = useState(0);
   const [source, setSource] = useState(false);
   const [copied, setCopied] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const isSvg = artifact.kind === "diagram" && /^\s*<svg[\s>]/i.test(artifact.content);
   const image = imageSource(artifact);
+  const file = isFile(artifact.kind);
+  const pages = useMemo(() => (artifact.kind === "sheet" ? sheetPages(artifact.content) : []), [artifact.kind, artifact.content]);
+  // Una versión nueva puede tener menos hojas.
+  const page = Math.min(sheet, Math.max(pages.length - 1, 0));
+  const options = saveOptions(artifact);
   const visual = artifact.kind === "html" || isSvg;
   const showPreview = visual && !writing && !source;
 
@@ -72,14 +86,18 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
 
   const copy = () =>
     attempt(async () => {
-      await navigator.clipboard.writeText(artifact.content);
+      await navigator.clipboard.writeText(pages[page] ? sheetText(pages[page]) : artifact.content);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
 
-  const download = () =>
+  const download = (option?: SaveOption) =>
     attempt(async () => {
-      const name = await api.saveArtifact(fileName(artifact), artifact.content);
+      const wanted = fileName(artifact, option?.extension);
+      const name =
+        file || option?.format
+          ? await api.saveDocument(artifact.id, wanted, option?.format)
+          : await api.saveArtifact(wanted, artifact.content);
       notify("info", ios ? `Guardado en Archivos, en la carpeta Nova: ${name}` : `Guardado en Descargas: ${name}`);
     });
 
@@ -103,9 +121,18 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
             {copied ? <Check size={18} /> : <Copy size={18} />}
           </IconButton>
         )}
-        <IconButton label="Guardar archivo" onClick={() => void download()} disabled={writing}>
-          <Download size={18} />
-        </IconButton>
+        {file && local && !writing && (
+          <IconButton label="Abrir en su aplicación" onClick={() => void attempt(() => api.openDocument(artifact.id))}>
+            <ExternalLink size={18} />
+          </IconButton>
+        )}
+        {options.length > 1 ? (
+          <SaveMenu options={options} disabled={writing} onSave={(option) => void download(option)} />
+        ) : (
+          <IconButton label="Guardar archivo" onClick={() => void download()} disabled={writing}>
+            <Download size={18} />
+          </IconButton>
+        )}
         <IconButton label="Cerrar" onClick={() => openArtifact(null)}>
           <X size={18} />
         </IconButton>
@@ -123,9 +150,11 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
           <div className="grid min-h-full place-items-center p-5">
             {image && <img src={image} alt={artifact.title} className="max-h-full max-w-full rounded-lg" />}
           </div>
-        ) : artifact.kind === "document" || artifact.kind === "email" ? (
+        ) : artifact.kind === "sheet" ? (
+          !writing && <SheetView pages={pages} active={page} onSelect={setSheet} />
+        ) : artifact.kind === "document" || artifact.kind === "email" || file ? (
           <div className="mx-auto max-w-2xl px-5 py-6">
-            <Markdown text={artifact.content} />
+            <Markdown text={previewText(artifact.content)} />
           </div>
         ) : (
           <pre className="px-4 py-4 font-mono text-[13px] leading-relaxed">

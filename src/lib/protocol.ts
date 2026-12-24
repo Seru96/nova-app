@@ -2,7 +2,7 @@
 
 export type ChatMode = "chat" | "agent";
 export type Role = "system" | "user" | "assistant";
-export type ArtifactKind = "code" | "document" | "html" | "email" | "diagram" | "image";
+export type ArtifactKind = "code" | "document" | "html" | "email" | "diagram" | "image" | "word" | "pdf" | "sheet";
 export type AgentStatus = "running" | "waiting_user" | "succeeded" | "failed" | "cancelled";
 export type AlertKind = "unanswered" | "critical" | "delivery" | "promotion";
 export type AlertStatus = "pending" | "sending" | "sent" | "drafted" | "ignored";

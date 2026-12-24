@@ -90,3 +90,6 @@
 .prose blockquote { border-left: 1px solid var(--soft); padding-left: 1em; color: var(--soft); }
 .prose .table { overflow-x: auto; }
 .prose th, .prose td { border-bottom: 1px solid var(--line); padding: 0.4em 0.8em 0.4em 0; text-align: left; vertical-align: top; }
+/* Mejor desplazar la tabla que partir palabras y cifras. */
+.prose th, .prose td { overflow-wrap: break-word; }
+.prose th[style*="right"], .prose td[style*="right"] { white-space: nowrap; }

@@ -80,10 +80,18 @@ Actívalo con **Agente**, junto al cuadro de texto.
   [Wikimedia Commons](https://commons.wikimedia.org/), que solo tiene fotos libres.
   Se guardan reducidas con la conversación.
 - **Trabajar con tus archivos:** usa los botones de archivo y carpeta del chat o
-  escribe la ruta. Lee texto, PDF y Word (`.docx`).
+  escribe la ruta. Lee texto, PDF, Word (`.docx`) y Excel (`.xlsx`).
+- **Crear documentos:** «Hazme un presupuesto en Excel y una carta en PDF». Escribe
+  Word, Excel y PDF sin tener Office, y modifica los Word y Excel que ya tienes sin
+  perder su formato. Los nuevos no se preguntan dentro de la carpeta de trabajo;
+  cambiar o sustituir uno tuyo, sí. Se ven en el chat y desde ahí se abren o se
+  descargan, también en el iPhone y el iPad (**Archivos → Nova**).
 - **Carpetas fijas:** añádelas en **Ajustes → Agente → Tus carpetas**. Nova pide
   permiso para cambiar algo, salvo que lo actives en esa carpeta. Aun así pregunta por
   los archivos ocultos, las claves y, si ha leído internet o correo, por los que ya existen.
+
+Sin activar **Agente**, los documentos que escribe Nova en el chat también se pueden
+guardar como Word o PDF, y como Excel si llevan tablas, con el botón de guardar.
 
 ### Control de pantalla
 
@@ -156,6 +164,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `client.rs` | Cliente remoto, compartido con iOS |
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
+| `office/`, `documents.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |
 | `computer/` | Captura, ratón, teclado y seguridad del control de pantalla |
 | `proactive_watcher.rs`, `email/`, `oauth.rs` | Vigilancia del correo |
 | `mobile_bridge.rs`, `telegram.rs` | Avisos |
@@ -169,3 +178,6 @@ El control de pantalla toma ideas de
 [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) y
 [colonelpanic8/freefall](https://github.com/colonelpanic8/freefall), ambos con
 licencia MIT. La inferencia local usa [llama.cpp](https://github.com/ggml-org/llama.cpp), también MIT.
+
+Los PDF llevan dentro las letras Carlito, Liberation Mono y DejaVu Sans; sus
+licencias están en `src-tauri/fonts/LICENSES.txt`.

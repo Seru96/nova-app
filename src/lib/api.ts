@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { DocumentFormat } from "./documents";
 import type {
   AppInfo,
   ClientMessage,
@@ -37,6 +38,9 @@ export const api = {
   pickPaths: (folders: boolean) => invoke<string[]>("pick_paths", { folders }),
   /** Devuelve el nombre con el que se ha guardado. */
   saveArtifact: (name: string, content: string) => invoke<string>("save_artifact", { name, content }),
+  /** Igual, con un documento del Nodo Cerebro. Con `format`, lo convierte antes. */
+  saveDocument: (id: string, name: string, format?: DocumentFormat) =>
+    invoke<string>("save_document", { id, name, format: format ?? null }),
 
   // Nodo Cerebro
   send: (message: ClientMessage) => invoke<void>("brain_send", { message }),
@@ -44,6 +48,7 @@ export const api = {
   sendChat: (message: Extract<ClientMessage, { type: "send_chat" }>) =>
     request<{ conversation_id: string }>("POST", "messages", message),
   post: (message: ClientMessage) => request<void>("POST", "messages", message),
+  openDocument: (id: string) => request<void>("POST", `artifacts/${id}/open`),
   settings: () => request<SettingsReply>("GET", "settings"),
   saveSettings: (settings: Settings) => request<SettingsReply>("PUT", "settings", settings),
   saveSecret: (name: SecretName, value: string) => request<void>("PUT", `secrets/${name}`, { value }),

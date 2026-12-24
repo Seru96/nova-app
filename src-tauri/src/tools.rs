@@ -1549,7 +1549,7 @@ mod tests {
             std::fs::write(&path, crate::office::compose::create("Tengo uno", "t", false).unwrap()).unwrap();
             let asked = answer_all(&test, answer);
             run(&test, "Cámbialo").await;
-            let asked = asked.lock().unwrap();
+            let asked = asked.lock().unwrap().clone();
             // Una vez cambiado con permiso, ya es una versión de Nova.
             assert_eq!(asked.len(), if approved { 1 } else { 2 });
             assert!(asked[0].question.contains("modificar") && asked[0].detail.as_ref().unwrap().contains("dos"));
