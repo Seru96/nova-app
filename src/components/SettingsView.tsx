@@ -686,14 +686,16 @@ function PairingControls({
         </div>
       ) : (
         <p className={hintClass}>
-          No hay direcciones disponibles para otros dispositivos.
+          Ahora mismo solo se puede usar Nova desde este equipo. Para conectar
+          un móvil en la misma Wi-Fi, activa «Exponer en la red local» en el
+          apartado Red de estos ajustes y guarda los cambios.
         </p>
       )}
 
       {!pairing.tailscale && (
         <p className="text-sm leading-5 text-warn">
-          Tailscale no está disponible. Comprueba que esté instalado y
-          conectado si quieres acceder desde fuera de casa.
+          Para conectarte desde fuera de casa, instala Tailscale en este equipo
+          y en el móvil, con la misma cuenta. Ahora no está conectado aquí.
         </p>
       )}
 
@@ -1314,6 +1316,11 @@ export function SettingsView() {
       });
 
       notify("info", "Cambios guardados.");
+
+      if (canManageDevice) {
+        // El nodo tarda un instante en abrir o cerrar direcciones.
+        setTimeout(() => void loadPairing(), 500);
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -2485,7 +2492,7 @@ export function SettingsView() {
 
             <Section
               title="Red"
-              hint="Los cambios de red se aplican al reiniciar Nova."
+              hint="Los cambios se aplican al guardar."
             >
               <div className="min-w-0 space-y-5">
                 <div className={gridClass}>
