@@ -444,6 +444,8 @@ impl ToolContext<'_> {
                 bail!("Es una imagen y el modelo activo no puede verlas. Al usuario sí puedes enseñársela con show_image.");
             }
             let picture = load_picture(&path).await?;
+            // Una imagen también puede llevar órdenes escritas.
+            self.taint();
             return Ok(ToolOutput {
                 text: format!("Imagen de {}×{} píxeles, adjunta.", picture.width, picture.height),
                 image: Some(picture.for_model),
@@ -725,7 +727,11 @@ impl ToolContext<'_> {
             if name.is_empty() { String::new() } else { format!(" · {name}") }
         );
         self.publish(title, ArtifactKind::Image, None, picture.data_url)?;
-        Ok(ToolOutput { text, image: self.model_sees().then_some(picture.for_model) })
+        let image = self.model_sees().then_some(picture.for_model);
+        if image.is_some() {
+            self.taint();
+        }
+        Ok(ToolOutput { text, image })
     }
 
     async fn download_picture(&self, url: Url) -> Result<(Picture, Url)> {

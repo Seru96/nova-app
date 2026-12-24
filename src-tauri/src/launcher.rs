@@ -116,10 +116,11 @@ $target = $env:NOVA_TARGET
 if (-not $app) { Start-Process -FilePath $target; exit 0 }
 $all = @(Get-StartApps | Where-Object { $_.Name -notmatch 'uninstall|desinstalar' })
 $found = @($all | Where-Object { $_.Name -eq $app })
-if (-not $found) { $found = @($all | Where-Object { $_.Name -like "*$app*" } | Sort-Object { $_.Name.Length }) }
+if (-not $found) { $found = @($all | Where-Object { $_.Name -like ('*' + $app + '*') } | Sort-Object { $_.Name.Length }) }
 if (-not $found) { [Console]::Error.WriteLine('No aparece en el menú Inicio.'); exit 1 }
 $place = 'shell:AppsFolder\' + $found[0].AppID
-if ($target) { Start-Process -FilePath $place -ArgumentList ('"' + $target + '"') } else { Start-Process -FilePath $place }
+$quote = [string][char]34
+if ($target) { Start-Process -FilePath $place -ArgumentList ($quote + $target + $quote) } else { Start-Process -FilePath $place }
 "#;
 
 async fn launch_windows(app: Option<&str>, target: Option<&str>) -> Result<()> {
