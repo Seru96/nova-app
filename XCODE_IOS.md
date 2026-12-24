@@ -1,8 +1,8 @@
 # Nova en iPhone y iPad con Xcode
 
 En iOS, Nova es un cliente ligero: se conecta por Tailscale al ordenador donde
-vive tu Nodo Cerebro. El modelo, el correo y el control de pantalla no se
-compilan ni se ejecutan en el iPhone.
+vive tu Nodo Cerebro. El modelo del ordenador, el correo y el control de
+pantalla no se compilan ni se ejecutan en el iPhone.
 
 ## Qué necesitas
 
@@ -104,6 +104,29 @@ puedes aprobar una respuesta. Se configuran en **Ajustes → Avisos**.
 
 El token queda en el llavero del iPhone. Si lo cambias en el ordenador, todos
 los dispositivos tienen que volver a vincularse.
+
+## Usar Nova sin el ordenador
+
+En **Ajustes → Quién contesta**:
+
+| Opción | Qué hace |
+|---|---|
+| Automático | Contesta el ordenador. Sin conexión contesta el iPhone o el iPad, y al volver le pasa la conversación. |
+| Solo este dispositivo | No se conecta al ordenador. Una conversación solo pasa a él si la sigues allí más adelante. |
+| Solo el ordenador | Sin conexión, espera. |
+
+Usa el modelo de Apple Intelligence a través de
+[Foundation Models](https://developer.apple.com/documentation/foundationmodels),
+siempre dentro del dispositivo. Nova no usa Siri ni los servidores de Apple.
+
+- **Dispositivos:** iPhone 15 Pro o posterior, iPad con M1 o A17 Pro o posterior.
+- **Sistema:** iOS o iPadOS 26. La app sigue abriéndose desde iOS 15, sin esta función.
+- **Memoria:** de 4.000 a 8.000 tokens, según el dispositivo. Lo más antiguo de una
+  conversación larga se queda fuera.
+- **No puede:** manejar el ordenador, leer correo, usar internet ni el modo Agente.
+
+El ordenador también necesita esta versión de Nova para recibir lo hablado sin conexión.
+El puente en Swift está en `src-tauri/device-model`. Se compila con Xcode 26 o posterior.
 
 ## Si algo falla
 

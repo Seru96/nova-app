@@ -3,14 +3,17 @@ import { create } from "zustand";
 import { api } from "./lib/api";
 import type {
   AlertAction,
+  AnswerMode,
   AppInfo,
   ChatMode,
   ConnectionState,
+  DeviceState,
   InterventionAnswer,
   NoticeLevel,
   ServerEvent,
 } from "./lib/protocol";
-import { type BrainState, byId, emptyBrain, reduce } from "./lib/state";
+import { answerer, isDeviceRun, neverSent, onlyDevice } from "./lib/device";
+import { type BrainState, byDate, byId, emptyBrain, reduce } from "./lib/state";
 
 export type View = "chat" | "proactive" | "settings";
 
@@ -23,6 +26,10 @@ export interface Toast {
 interface Store {
   info: AppInfo | null;
   connection: ConnectionState | null;
+  /** Recuperando la conexión guardada, al abrir la app. */
+  resuming: boolean;
+  /** Modelo propio del iPhone o el iPad. En el escritorio no hay. */
+  device: DeviceState | null;
   brain: BrainState;
   view: View;
   conversationId: string | null;
@@ -36,7 +43,8 @@ interface Store {
   setMode: (mode: ChatMode) => void;
   openConversation: (id: string | null) => void;
   openArtifact: (id: string | null) => void;
-  loadConversation: (id: string) => Promise<void>;
+  loadConversation: (id: string, fromDevice?: boolean) => Promise<void>;
+  setAnswerMode: (mode: AnswerMode) => Promise<void>;
   sendChat: (text: string) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
@@ -80,6 +88,10 @@ export const useStore = create<Store>((set, get) => {
       // En el móvil taparía el chat: allí se abre desde el mensaje.
       if (window.matchMedia("(min-width: 1024px)").matches) set({ artifactId: event.artifact.id });
     }
+    if (event.type === "run_finished" && isDeviceRun(event.run_id) && get().connection?.state === "connected") {
+      // La conexión volvió mientras contestaba este dispositivo.
+      void catchUp();
+    }
     if (event.type === "snapshot") {
       flush();
       const { conversationId } = get();
@@ -94,6 +106,48 @@ export const useStore = create<Store>((set, get) => {
     }
   };
 
+  // Los avisos de un ordenador sin actualizar se enseñan una sola vez.
+  let syncError = "";
+  /** Pasa al ordenador lo hablado sin conexión y pide su estado completo. */
+  const catchUp = async () => {
+    if (get().device) {
+      try {
+        await api.deviceSync();
+      } catch (error) {
+        if (syncError !== errorText(error)) get().notify("error", (syncError = errorText(error)));
+      }
+      flush();
+    }
+    await get().attempt(() => api.send({ type: "sync" }));
+  };
+
+  const refreshDevice = async () => {
+    const device = await api.deviceState();
+    set((state) => ({
+      // El modo lo cambia la interfaz: aquí puede ir por detrás.
+      device: { ...device, mode: state.device?.mode ?? device.mode },
+      brain: state.device
+        ? state.brain
+        : { ...state.brain, conversations: byDate([...device.conversations, ...state.brain.conversations]) },
+    }));
+  };
+
+  const sendToDevice = async (text: string) => {
+    const { conversationId, brain } = get();
+    const conversation = brain.conversations.find((item) => item.id === conversationId);
+    const seed =
+      conversation && !conversation.on_device
+        ? { conversation, messages: brain.messages[conversation.id] ?? [] }
+        : null;
+    const id = await get().attempt(() => api.deviceSend(text, conversationId, seed));
+    if (!id) return false;
+    if (get().conversationId === conversationId) {
+      if (!conversationId) set({ conversationId: id, artifactId: null, view: "chat" });
+      await get().loadConversation(id, true);
+    }
+    return true;
+  };
+
   const followLink = async () => {
     const link = await api.takeLink();
     const match = link?.match(/^nova:\/\/(alert|conversation)\/([\w-]+)/);
@@ -105,6 +159,8 @@ export const useStore = create<Store>((set, get) => {
   return {
     info: null,
     connection: null,
+    resuming: false,
+    device: null,
     brain: emptyBrain,
     view: "chat",
     conversationId: null,
@@ -116,13 +172,26 @@ export const useStore = create<Store>((set, get) => {
     start: async () => {
       const connect = (connection: ConnectionState) => {
         const before = get().connection?.state;
-        set({ connection });
+        set((state) => ({
+          connection,
+          resuming: connection.state === "connecting" && (before === undefined || state.resuming),
+        }));
         if (connection.state === "connected" && before !== "connected") {
-          void get().attempt(() => api.send({ type: "sync" }));
+          void catchUp();
         }
         if (connection.state === "disconnected") {
-          queue = [];
-          set({ brain: emptyBrain, conversationId: null, artifactId: null, view: "chat" });
+          flush();
+          set(({ brain: before, conversationId, view, device }) => {
+            const brain = onlyDevice(before);
+            const open = brain.conversations.some((item) => item.id === conversationId);
+            return {
+              brain,
+              conversationId: open ? conversationId : null,
+              artifactId: null,
+              // Al elegir «Solo este dispositivo» se sigue en Ajustes.
+              view: device?.mode === "device" ? view : "chat",
+            };
+          });
         }
       };
       const stops = await Promise.all([
@@ -131,10 +200,15 @@ export const useStore = create<Store>((set, get) => {
         listen("nova-link", () => void followLink()),
       ]);
       const wake = () => {
-        if (!document.hidden) void api.wake();
+        if (document.hidden) return;
+        void api.wake();
+        // El modelo puede haber terminado de descargarse mientras tanto.
+        if (get().device) void get().attempt(refreshDevice);
       };
       document.addEventListener("visibilitychange", wake);
-      set({ info: await api.appInfo() });
+      const info = await api.appInfo();
+      if (info.platform === "ios") await get().attempt(refreshDevice);
+      set({ info });
       connect(await api.connectionState());
       await followLink();
       return () => {
@@ -151,8 +225,22 @@ export const useStore = create<Store>((set, get) => {
       if (id) void get().loadConversation(id);
     },
 
-    loadConversation: async (id) => {
-      const detail = await get().attempt(() => api.conversation(id));
+    setAnswerMode: async (mode) => {
+      const { device } = get();
+      if (!device || device.mode === mode) return;
+      set({ device: { ...device, mode } });
+      const done = await get().attempt(async () => {
+        await api.setAnswerMode(mode);
+        return true;
+      });
+      if (!done) set((state) => ({ device: state.device && { ...state.device, mode: device.mode } }));
+    },
+
+    loadConversation: async (id, fromDevice) => {
+      const local = fromDevice || get().brain.conversations.some((item) => item.id === id && item.on_device);
+      // Está en el ordenador: se cargará al volver la conexión.
+      if (!local && get().device && get().connection?.state !== "connected") return;
+      const detail = await get().attempt(() => (local ? api.deviceConversation(id) : api.conversation(id)));
       if (!detail) return;
       flush();
       set(({ brain }) => {
@@ -179,20 +267,40 @@ export const useStore = create<Store>((set, get) => {
     },
 
     sendChat: async (text) => {
-      const { conversationId, mode } = get();
-      const reply = await get().attempt(() =>
-        api.sendChat({ type: "send_chat", text, mode, ...(conversationId && { conversation_id: conversationId }) }),
-      );
+      const { conversationId, mode, device, connection, brain } = get();
+      if (answerer(connection, device) === "device") return sendToDevice(text);
+      let offline = false;
+      const reply = await get().attempt(async () => {
+        try {
+          // El ordenador necesita lo hablado aquí antes de seguir la conversación.
+          if (conversationId && brain.conversations.some((item) => item.id === conversationId && item.on_device)) {
+            await api.deviceSync(conversationId);
+            flush();
+          }
+          return await api.sendChat({ type: "send_chat", text, mode, ...(conversationId && { conversation_id: conversationId }) });
+        } catch (error) {
+          // La conexión se ha perdido y aún no había aviso de ello.
+          offline = device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
+          if (offline) return undefined;
+          throw error;
+        }
+      });
+      if (offline) return sendToDevice(text);
       if (!reply) return false;
       if (!conversationId && !get().conversationId) get().openConversation(reply.conversation_id);
       return true;
     },
 
     deleteConversation: async (id) => {
-      await get().attempt(() => api.post({ type: "delete_conversation", conversation_id: id }));
+      const local = get().brain.conversations.some((item) => item.id === id && item.on_device);
+      await get().attempt(() =>
+        local ? api.deviceDelete(id) : api.post({ type: "delete_conversation", conversation_id: id }),
+      );
     },
     cancelRun: async (runId) => {
-      await get().attempt(() => api.post({ type: "cancel_run", run_id: runId }));
+      await get().attempt(() =>
+        isDeviceRun(runId) ? api.deviceCancel() : api.post({ type: "cancel_run", run_id: runId }),
+      );
     },
     answer: async (interventionId, answer) => {
       await get().attempt(() =>

@@ -1,11 +1,13 @@
 import { ArrowUp, FileText, LoaderCircle, OctagonX, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { answerer, deviceOfRun, isDeviceRun } from "../lib/device";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { kindNames } from "./Artifact";
+import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { Button } from "./ui";
@@ -27,7 +29,16 @@ export function Chat() {
     [nodes, conversationId],
   );
   const waiting = interventions.filter((item) => item.conversation_id === conversationId);
-  const running = messages.findLast((message) => message.run_id && activeRuns.includes(message.run_id))?.run_id ?? null;
+  const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
+  const away = useStore(
+    (state) =>
+      state.device !== null &&
+      state.connection?.state !== "connected" &&
+      !state.brain.conversations.some((item) => item.id === conversationId && item.on_device),
+  );
+  // Lo que el ordenador dejó a medias no impide seguir con este dispositivo.
+  const blocks = (runId: string) => activeRuns.includes(runId) && (!onDevice || isDeviceRun(runId));
+  const running = messages.findLast((message) => message.run_id && blocks(message.run_id))?.run_id ?? null;
 
   useEffect(() => {
     following.current = true;
@@ -47,7 +58,7 @@ export function Chat() {
       >
         {messages.length === 0 ? (
           <div className="mx-auto flex h-full max-w-3xl flex-col justify-center px-5">
-            <h1 className="font-serif text-3xl">{conversationId ? "Cargando la conversación…" : "¿En qué trabajamos?"}</h1>
+            <h1 className="font-serif text-3xl">{!conversationId ? "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
@@ -92,6 +103,9 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
         </p>
       )}
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
+      {isDeviceRun(message.run_id) && !live && (
+        <p className="text-xs text-soft">Contestado por el modelo de Apple en el {deviceOfRun(message.run_id)}</p>
+      )}
     </article>
   );
 }
@@ -141,7 +155,10 @@ function Screen({ frame }: { frame: ComputerFrame }) {
 }
 
 function Composer({ runId }: { runId: string | null }) {
-  const mode = useStore((state) => state.mode);
+  const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
+  const wanted = useStore((state) => state.mode);
+  // El modo Agente necesita el ordenador; al volver la conexión se recupera.
+  const mode = onDevice ? "chat" : wanted;
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
@@ -171,7 +188,8 @@ function Composer({ runId }: { runId: string | null }) {
         void send();
       }}
     >
-      <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
+      <Answering />
+      <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         <textarea
           ref={box}
           rows={1}
@@ -196,8 +214,9 @@ function Composer({ runId }: { runId: string | null }) {
                 type="button"
                 role="radio"
                 aria-checked={mode === option}
+                disabled={onDevice && option === "agent"}
                 onClick={() => setMode(option)}
-                className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
+                className={`min-h-9 rounded-md px-3 text-sm disabled:opacity-40 ${mode === option ? "bg-card font-medium" : "text-soft"}`}
               >
                 {option === "chat" ? "Chat" : "Agente"}
               </button>

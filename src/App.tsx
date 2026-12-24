@@ -2,16 +2,22 @@ import { Menu, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
 import { Chat } from "./components/Chat";
+import { DeviceSettings } from "./components/DeviceModel";
 import { Pairing } from "./components/Pairing";
 import { Proactive } from "./components/Proactive";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { IconButton } from "./components/ui";
+import { answerer } from "./lib/device";
 import { errorText, useStore } from "./store";
 
 export function App() {
   const start = useStore((state) => state.start);
   const connection = useStore((state) => state.connection?.state);
+  // Con un modelo propio, el móvil no tiene que esperar al ordenador.
+  const alone = useStore(
+    ({ device, resuming }) => device?.mode === "device" || (resuming && device?.mode === "auto" && device.status.available),
+  );
 
   useEffect(() => {
     let stopped = false;
@@ -30,7 +36,7 @@ export function App() {
 
   return (
     <>
-      {connection === "connected" || connection === "reconnecting" ? <Workspace /> : <Pairing />}
+      {connection === "connected" || connection === "reconnecting" || (connection && alone) ? <Workspace /> : <Pairing />}
       <Toasts />
     </>
   );
@@ -39,6 +45,9 @@ export function App() {
 function Workspace() {
   const view = useStore((state) => state.view);
   const connection = useStore((state) => state.connection);
+  const device = useStore((state) => state.device);
+  const onDevice = answerer(connection, device) === "device";
+  const paired = connection?.state === "connected" || connection?.state === "reconnecting";
   const title = useStore((state) => state.brain.conversations.find((item) => item.id === state.conversationId)?.title);
   const artifact = useStore((state) => (state.artifactId ? state.brain.artifacts[state.artifactId] : undefined));
   const writing = useStore((state) => state.artifactId !== null && state.brain.writing.includes(state.artifactId));
@@ -77,11 +86,24 @@ function Workspace() {
         </header>
         {connection?.state === "reconnecting" && (
           <p role="status" className="border-b border-line bg-hover px-5 py-2 text-sm">
-            Sin conexión con tu Nova. Reintentando… {connection.error}
+            {onDevice
+              ? `Sin conexión con tu ordenador. Mientras vuelve, contesta este ${device?.status.device}.`
+              : `Sin conexión con tu Nova. Reintentando… ${connection.error}`}
+            {!onDevice && device?.mode === "auto" && ` ${device.status.detail ?? ""}`}
           </p>
         )}
         <main className="min-h-0 flex-1">
-          {view === "chat" ? <Chat /> : view === "proactive" ? <Proactive /> : <SettingsView />}
+          {view === "chat" ? (
+            <Chat />
+          ) : view === "settings" ? (
+            paired ? <SettingsView /> : <DeviceSettings />
+          ) : paired ? (
+            <Proactive />
+          ) : (
+            <p className="mx-auto max-w-2xl px-5 py-8 text-soft">
+              El Centro Proactivo vigila tu correo desde el ordenador. Conéctate a él para ver los avisos.
+            </p>
+          )}
         </main>
       </div>
 

@@ -14,6 +14,8 @@ export interface Conversation {
   id: string;
   title: string;
   updated_at: string;
+  /** Guardada en este iPhone o iPad y aún sin pasar al ordenador. */
+  on_device?: boolean;
 }
 
 export interface ChatMessage {
@@ -198,6 +200,23 @@ export interface AppInfo {
   can_host: boolean;
   remote_url: string | null;
   version: string;
+}
+
+/** Quién contesta en el iPhone o el iPad. */
+export type AnswerMode = "computer" | "device" | "auto";
+
+export interface DeviceState {
+  mode: AnswerMode;
+  status: {
+    /** «iPhone» o «iPad». */
+    device: string;
+    available: boolean;
+    /** Por qué no se puede usar. */
+    detail: string | null;
+    model: string;
+    context_size: number;
+  };
+  conversations: Conversation[];
 }
 
 export interface PairingInfo {

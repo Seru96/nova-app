@@ -77,6 +77,8 @@ pub struct RemoteClient {
     session: Mutex<Option<Session>>,
     state: Mutex<ConnectionState>,
     wake: Notify,
+    /// El ordenador no responde: el socket abierto ya no vale.
+    broken: Notify,
     sink: Arc<dyn ClientSink>,
 }
 
@@ -97,6 +99,7 @@ impl RemoteClient {
             session: Mutex::default(),
             state: Mutex::new(ConnectionState::Disconnected),
             wake: Notify::new(),
+            broken: Notify::new(),
             sink,
         })
     }
@@ -166,6 +169,12 @@ impl RemoteClient {
         self.wake.notify_one();
     }
 
+    /// Cierra la conexión sin olvidar la vinculación.
+    pub fn pause(&self) {
+        self.close();
+        self.set_state(ConnectionState::Disconnected);
+    }
+
     /// Cierra la conexión y olvida la vinculación.
     pub fn forget(&self) -> Result<()> {
         self.close();
@@ -210,10 +219,16 @@ impl RemoteClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| anyhow!("Sin conexión con el Nodo Cerebro: {}", root_cause(&error)))?;
+        let response = request.send().await.map_err(|error| {
+            let cause = root_cause(&error);
+            if error.is_connect() {
+                // La petición no ha salido: la interfaz puede usar otro modelo.
+                self.broken.notify_waiters();
+                anyhow!("Sin conexión con el Nodo Cerebro: {cause}")
+            } else {
+                anyhow!("El Nodo Cerebro no ha terminado de contestar: {cause}")
+            }
+        })?;
         let status = response.status();
         let text = response.text().await?;
         let value =
@@ -307,6 +322,7 @@ impl RemoteClient {
                     }
                     writer.send(Message::text(r#"{"type":"ping"}"#)).await.map_err(lost)?;
                 }
+                _ = self.broken.notified() => return Err(lost("el Nodo Cerebro no responde")),
                 _ = self.wake.notified() => {
                     // Con el socket sano siempre hay noticias cada 20 segundos.
                     if last_seen.elapsed() > PING_EVERY + Duration::from_secs(5) {

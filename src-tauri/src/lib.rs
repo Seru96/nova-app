@@ -1,6 +1,9 @@
 //! Nova: Nodo Cerebro en Windows y macOS, cliente ligero en iOS.
 
+#[cfg(target_os = "ios")]
+mod apple_model;
 pub mod client;
+pub mod device_chat;
 pub mod protocol;
 pub mod secrets;
 
@@ -37,6 +40,7 @@ desktop_modules!(
 );
 
 use client::{ClientSink, ConnectionMode, ConnectionState, RemoteClient, CONNECTION_CHANNEL, EVENT_CHANNEL};
+use device_chat::{AnswerMode, DeviceChat, DeviceState, Seed};
 use secrets::Secrets;
 use serde::Serialize;
 use serde_json::Value;
@@ -177,6 +181,78 @@ async fn brain_request(
 #[tauri::command]
 fn brain_send(client: State<'_, Arc<RemoteClient>>, message: Value) -> CommandResult<()> {
     client.send(message).map_err(shown)
+}
+
+// Conversación con el modelo del propio iPhone o iPad.
+
+#[tauri::command]
+async fn device_state(device: State<'_, Arc<DeviceChat>>) -> CommandResult<DeviceState> {
+    device.describe().await.map_err(shown)
+}
+
+#[tauri::command]
+async fn set_answer_mode(
+    app: AppHandle,
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+    mode: AnswerMode,
+) -> CommandResult<()> {
+    let before = device.mode();
+    device.set_mode(mode).map_err(shown)?;
+    if mode == AnswerMode::Device {
+        client.pause();
+    } else if before == AnswerMode::Device {
+        resume_connection(app).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn device_send(
+    device: State<'_, Arc<DeviceChat>>,
+    conversation_id: Option<String>,
+    seed: Option<Seed>,
+    text: String,
+) -> CommandResult<String> {
+    device.send(conversation_id, seed, &text).await.map_err(shown)
+}
+
+#[tauri::command]
+fn device_conversation(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<Value> {
+    device.conversation(&id).map_err(shown)
+}
+
+#[tauri::command]
+fn device_cancel(device: State<'_, Arc<DeviceChat>>) {
+    device.cancel();
+}
+
+#[tauri::command]
+fn device_delete(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.delete(&id).map_err(shown)
+}
+
+/// Pasa al ordenador lo hablado aquí. Sin `id`, todo lo que no sea privado.
+#[tauri::command]
+async fn device_sync(
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+    id: Option<String>,
+) -> CommandResult<()> {
+    let client = Arc::clone(&client);
+    let post = |path: String, body: Value| {
+        let client = Arc::clone(&client);
+        async move { client.request("POST", &path, Some(body)).await }
+    };
+    device.sync(id.as_deref(), post).await.map_err(|error| {
+        let error = shown(error);
+        if error.contains("No existe esa ruta") {
+            "Tu ordenador tiene una Nova anterior y no puede recibir lo hablado en este dispositivo. Actualízala allí."
+                .into()
+        } else {
+            error
+        }
+    })
 }
 
 #[tauri::command]
@@ -376,6 +452,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&data_dir)?;
     let secrets = Arc::new(Secrets::system());
     let sink = Arc::new(WebViewSink { app: handle.clone() });
+    #[cfg(target_os = "ios")]
+    let model = Arc::new(apple_model::AppleModel(handle.clone()));
+    #[cfg(not(target_os = "ios"))]
+    let model = Arc::new(device_chat::NoModel);
+    let device = Arc::new(DeviceChat::open(model, sink.clone(), data_dir.join("device-chats.json"))?);
+    let alone = device.mode() == AnswerMode::Device;
+    app.manage(device);
     app.manage(Arc::new(RemoteClient::new(Arc::clone(&secrets), data_dir.join("connection.json"), sink)?));
     app.manage(PendingLink::default());
 
@@ -405,7 +488,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             open_link(&opener, link.as_str());
         }
     });
-    tauri::async_runtime::spawn(resume_connection(handle));
+    // En «Solo este dispositivo» no se busca el ordenador.
+    if !alone {
+        tauri::async_runtime::spawn(resume_connection(handle));
+    }
     Ok(())
 }
 
@@ -429,6 +515,9 @@ pub fn run() {
         ))
         .on_window_event(desktop::on_window_event);
 
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_device_model::init());
+
     let app = builder
         .manage(Previews::default())
         .register_uri_scheme_protocol("artifact", |context, request| {
@@ -446,6 +535,13 @@ pub fn run() {
             wake_connection,
             brain_request,
             brain_send,
+            device_state,
+            set_answer_mode,
+            device_send,
+            device_conversation,
+            device_cancel,
+            device_delete,
+            device_sync,
             take_link,
             pairing_info,
             rotate_token,

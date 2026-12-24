@@ -36,14 +36,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count() / 3 + 1
 }
 
-pub fn title_from(text: &str) -> String {
-    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("Conversación").trim();
-    let mut title: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        title.push('…');
-    }
-    title
-}
+pub use crate::protocol::title_from;
 
 /// Construye la respuesta según llega y la reparte entre chat y artefactos.
 pub struct ReplyWriter {

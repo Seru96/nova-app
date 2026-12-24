@@ -1,9 +1,13 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
+  AnswerMode,
   AppInfo,
+  ChatMessage,
   ClientMessage,
   ConnectionState,
+  Conversation,
   ConversationDetail,
+  DeviceState,
   EmailProvider,
   Memory,
   ModelInfo,
@@ -35,6 +39,18 @@ export const api = {
   previewPage: async (html: string) => convertFileSrc(await invoke<string>("preview_page", { html }), "artifact"),
   /** Devuelve el nombre con el que se ha guardado. */
   saveArtifact: (name: string, content: string) => invoke<string>("save_artifact", { name, content }),
+
+  // Modelo de este iPhone o iPad
+  deviceState: () => invoke<DeviceState>("device_state"),
+  setAnswerMode: (mode: AnswerMode) => invoke<void>("set_answer_mode", { mode }),
+  /** `seed` es la conversación del ordenador que se sigue aquí. */
+  deviceSend: (text: string, conversationId: string | null, seed: { conversation: Conversation; messages: ChatMessage[] } | null) =>
+    invoke<string>("device_send", { text, conversationId, seed }),
+  deviceConversation: (id: string) => invoke<ConversationDetail>("device_conversation", { id }),
+  deviceCancel: () => invoke<void>("device_cancel"),
+  deviceDelete: (id: string) => invoke<void>("device_delete", { id }),
+  /** Pasa al ordenador lo hablado aquí. Sin `id`, todo lo que no sea privado. */
+  deviceSync: (id?: string) => invoke<void>("device_sync", { id: id ?? null }),
 
   // Nodo Cerebro
   send: (message: ClientMessage) => invoke<void>("brain_send", { message }),

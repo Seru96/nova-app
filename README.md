@@ -5,8 +5,9 @@ Agentes autónomos que viven en tu ordenador y te acompañan en el iPhone y el i
 - **Nodo Cerebro (Windows y macOS):** modelo local integrado con llama.cpp,
   agente recursivo, control de pantalla, vigilancia de Gmail y Outlook, y
   servidor privado para tus otros dispositivos.
-- **Cliente (iOS y iPadOS):** la misma interfaz, conectada por Tailscale. No
-  ejecuta ningún modelo.
+- **Cliente (iOS y iPadOS):** la misma interfaz, conectada por Tailscale. Sin
+  conexión, o si lo prefieres, contesta el modelo de Apple Intelligence que ya
+  trae el dispositivo.
 
 Hecha con Tauri 2, Rust, React y Tailwind. Sin Python ni servicios externos obligatorios.
 

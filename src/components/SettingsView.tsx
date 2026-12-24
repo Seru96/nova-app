@@ -31,6 +31,7 @@ import type {
   SettingsReply,
 } from "../lib/protocol";
 import { errorText, useStore } from "../store";
+import { DeviceModelSection, DeviceSettings } from "./DeviceModel";
 import {
   Button,
   Field,
@@ -1129,14 +1130,24 @@ export function SettingsView() {
     });
   }, [attempt]);
 
+  // En el móvil sin conexión no se piden: se cargan al volver.
+  const waiting =
+    data === null &&
+    info?.platform === "ios" &&
+    connection?.state !== "connected";
+
   useEffect(() => {
+    if (waiting) {
+      return;
+    }
+
     void load();
 
     return () => {
       loadSequence.current += 1;
       modelSequence.current += 1;
     };
-  }, [load]);
+  }, [load, waiting]);
 
   useEffect(() => {
     if (!canManageDevice) {
@@ -1578,6 +1589,10 @@ export function SettingsView() {
     }
   }
 
+  if (waiting) {
+    return <DeviceSettings />;
+  }
+
   if (loading) {
     return (
       <div className="h-full overflow-y-auto bg-page text-ink">
@@ -1654,6 +1669,8 @@ export function SettingsView() {
             disabled={saving}
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
+            <DeviceModelSection />
+
             <Section title="Este dispositivo">
               <div className="min-w-0 space-y-5">
                 <div className={rowClass}>
