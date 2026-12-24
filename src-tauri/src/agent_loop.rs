@@ -165,7 +165,11 @@ pub async fn resolve(
     let state = Arc::new(RunState::default());
     let wanted = Request::read_in(brain, conversation_id, goal).unwrap_or_else(|_| Request::read(goal));
     writer.expect(&wanted);
+    let handed_over = wanted.needs_no_model();
     let work = async {
+        if handed_over {
+            return Ok("Aquí lo tienes.".into());
+        }
         let (toolbox, problems) = Toolbox::load(brain).await?;
         for problem in problems {
             brain.notice(NoticeLevel::Error, problem);
