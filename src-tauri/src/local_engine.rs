@@ -605,7 +605,7 @@ mod worker {
                 }
             }
             written += 1;
-            if json && written % 64 == 0 && is_looping(&text) {
+            if json && written.is_multiple_of(64) && is_looping(&text) {
                 bail!(LOOPING);
             }
             if position >= limit {
