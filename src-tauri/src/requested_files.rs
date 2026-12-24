@@ -30,10 +30,32 @@ pub struct Request {
     text: String,
     /// Puede bastar con convertir un documento que ya está en la conversación.
     converts: bool,
+    /// Pide un formato que Nova no comprueba, como Markdown o CSV.
+    pub other: bool,
+    /// Se queja de lo que ha recibido, y formatos que no quiere.
+    complains: bool,
+    refused: Vec<Format>,
 }
 
 static MENTION: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"\b(docx|word|xlsx|excel|pdfs?|hojas? de calculo|spreadsheet)\b"));
+    LazyLock::new(|| pattern(r"\b(docx|word|xlsx|excel|pdfs?|hojas? de calculo|spreadsheet|markdown|md|csv|txt|html|json|pptx|powerpoint)\b"));
+/// Lo que va delante de un formato que falta: «eso no es un…», «no me has dado un…».
+static LACKS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"((^|[^\w\s]\s*|\b(eso|esto|este|ese|pero|sigue|aun|todavia|has \w+) )no (es|son|era)|\bsigue sin ser|\bno (me|nos) has \w+) (un |una |el )?(archivo |documento |fichero )?(de |en )?(microsoft )?$",
+    )
+});
+/// Lo que va delante de un formato que no quiere: «no me vale en…», «eso es un…».
+static REFUSES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(\bno ((me|nos|te|lo|la|los|las) )*(vale|valen|sirve|sirven|quiero|queria|necesito|pedi|he pedido|hagas|crees)( que sea)?|(^|[^\w\s]\s*|\b(eso|esto|este|ese|pero|sino|y) )(es|son|sigue siendo|esta)|\b(me|nos) has (dado|hecho|enviado|mandado|creado|generado|pasado)) (en |un |una |el |como )*(archivo |documento |fichero )?(de |en )?$",
+    )
+});
+static NOT_ASKED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"\bno (es|era) (eso )?lo que (te )?(habia |he )?pedi(do)?\b|\bno (es|era|me vale|me sirve)\b[^.]*\b(formato|archivo|fichero)\b")
+});
+/// Habla de un archivo suyo, no de lo que ha hecho Nova.
+static THEIRS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(adjunt\w+|he subido|te paso|mi (archivo|documento|fichero))\b"));
 /// Pedir algo hecho. «Lee», «resume» o «explica» no lo son.
 static ASKS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -101,26 +123,60 @@ impl Request {
         let mut request = Self { text: text.trim().into(), ..Self::default() };
         let plain = simple(&request.text);
         let bare = BARE.is_match(&plain) && plain.split_whitespace().count() <= 12;
-        if ABOUT.is_match(&plain) || !(ASKS.is_match(&plain) || bare) {
+        if ABOUT.is_match(&plain) {
             return request;
         }
+        let asks = ASKS.is_match(&plain) || bare;
+        let theirs = THEIRS.is_match(&plain);
+        request.complains = !theirs && NOT_ASKED.is_match(&plain);
         for found in MENTION.find_iter(&plain) {
             let format = match found.as_str() {
-                "docx" | "word" => Format::Word,
-                "pdf" | "pdfs" => Format::Pdf,
-                _ => Format::Sheet,
+                "docx" | "word" => Some(Format::Word),
+                "pdf" | "pdfs" => Some(Format::Pdf),
+                "markdown" | "md" | "csv" | "txt" | "html" | "json" | "pptx" | "powerpoint" => None,
+                _ => Some(Format::Sheet),
             };
             let mut before = plain[..found.start()].trim_end_matches('.');
             let named = before.len() < found.start() && before.ends_with(|c: char| c.is_alphanumeric());
             if named {
                 before = before.trim_end_matches(|c: char| !c.is_whitespace());
             }
-            if is_target(before, named) && !request.formats.contains(&format) {
-                request.formats.push(format);
+            let lacks = !theirs && LACKS.is_match(before);
+            if !lacks && REFUSES.is_match(before) {
+                request.complains |= !theirs;
+                request.refused.extend(format);
+                continue;
+            }
+            request.complains |= lacks;
+            if lacks || asks && is_target(before, named) {
+                match format {
+                    Some(format) if !request.formats.contains(&format) => request.formats.push(format),
+                    Some(_) => {}
+                    None => request.other = true,
+                }
             }
         }
-        request.converts = !request.formats.is_empty() && CONVERTS.is_match(&plain);
+        request.converts = !request.formats.is_empty() && (request.complains || CONVERTS.is_match(&plain));
         request
+    }
+
+    /// Como `read`, pero una queja como «eso es un Markdown» se refiere al
+    /// formato que se pidió antes en la conversación.
+    pub fn read_in(brain: &Brain, conversation_id: &str, text: &str) -> Result<Self> {
+        let mut request = Self::read(text);
+        if !request.complains || !request.is_empty() || request.other {
+            return Ok(request);
+        }
+        let messages = brain.store.messages(conversation_id)?;
+        // El último es el mensaje que se está leyendo.
+        let asked = messages.iter().rev().filter(|message| message.role == Role::User).skip(1).take(4);
+        if let Some(asked) = asked.map(|message| Self::read(&message.content)).find(|asked| !asked.is_empty() || asked.other) {
+            request.other = asked.other;
+            request.formats = asked.formats;
+            request.formats.retain(|format| !request.refused.contains(format));
+            request.converts = !request.formats.is_empty();
+        }
+        Ok(request)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -630,6 +686,46 @@ mod tests {
             "Escribe un correo diciendo que adjunto el PDF", "Dame ideas sin pdf",
         ] {
             assert_eq!(formats(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn complaints_say_what_is_missing_and_what_is_not_wanted() {
+        use Format::{Pdf, Sheet, Word};
+        for (text, expected) in [
+            ("eso no es un word, es un markdown...", vec![Word]),
+            ("Esto no es un PDF, es un Word", vec![Pdf]),
+            ("No me has dado un excel", vec![Sheet]),
+            ("No me vale en PDF, hazlo en Word", vec![Word]),
+            ("Hazme un Word de 2 páginas, no me vale en markdown", vec![Word]),
+            ("Me has dado un pdf y quiero un excel", vec![Sheet]),
+            ("Lo que quiero es un word", vec![Word]),
+        ] {
+            let request = Request::read(text);
+            assert_eq!(request.formats, expected, "{text}");
+            assert!(!request.other, "{text}");
+        }
+        for text in ["El archivo que te adjunto no es un PDF", "No quiero un PDF", "Eso es un markdown"] {
+            assert_eq!(formats(text), [], "{text}");
+        }
+        assert!(Request::read("Guárdamelo en markdown").other && Request::read("Hazme un CSV").other);
+    }
+
+    /// La conversación del Mac: el repaso tomó la queja por una petición de Markdown.
+    #[tokio::test]
+    async fn a_complaint_about_the_format_ends_in_the_right_file() {
+        let create = r#"{"thought":"","action":"create_document","args":{"path":"mareas.docx","content":"Las mareas"}}"#;
+        let finish = r#"{"thought":"","action":"finish","args":{"result":"Aquí tienes el Word."}}"#;
+        let doubt = r#"{"ok":false,"problem":"El contenido generado es Markdown y el usuario solicitó explícitamente un archivo Markdown"}"#;
+        for complaint in ["eso no es un word, es un markdown...", "eso es un markdown", "No es lo que te pedí"] {
+            let test = TestBrain::new(&["<artifact kind=\"document\" title=\"Mareas\"># Mareas</artifact>", create, finish, doubt]);
+            let (reply, _) = say(&test, None, "Hazme un Word de 2 páginas sobre las mareas, no me vale en markdown", ChatMode::Chat).await;
+            let (reply, artifacts) = say(&test, Some(reply.conversation_id), complaint, ChatMode::Agent).await;
+            assert!(reply.content.ends_with("]]\n\nAquí tienes el Word."), "{complaint}: {reply:?}");
+            assert!(artifacts.iter().any(|one| one.title == "mareas.docx" && one.kind == ArtifactKind::Word));
+            let requests = test.engine.requests.lock().unwrap();
+            assert_eq!(requests.len(), 4, "{complaint}");
+            assert!(requests[1].messages[0].text.contains("espera recibir un archivo: Word"), "{complaint}");
         }
     }
 

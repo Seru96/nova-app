@@ -461,7 +461,7 @@ async fn generate(
     // Lo que ha escrito el usuario, sin el contenido de sus archivos.
     let question = earlier.iter().rfind(|message| message.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
     let memories = brain.recall(&question, 5).await;
-    let wanted = Request::read(&question);
+    let wanted = Request::read_in(brain, conversation_id, &question)?;
     let note = wanted.chat_note(brain, conversation_id)?;
     writer.expect(&wanted);
     let request = GenerateRequest {
