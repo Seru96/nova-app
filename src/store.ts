@@ -14,6 +14,7 @@ import type {
   ServerEvent,
 } from "./lib/protocol";
 import { answerer, isDeviceRun, neverSent, onlyDevice } from "./lib/device";
+import { viewerOf } from "./lib/preview";
 import { type BrainState, byDate, byId, emptyBrain, reduce } from "./lib/state";
 
 export type View = "chat" | "proactive" | "settings";
@@ -89,7 +90,9 @@ export const useStore = create<Store>((set, get) => {
     }
     if (event.type === "artifact_started" && event.artifact.conversation_id === get().conversationId) {
       // En el móvil taparía el chat: allí se abre desde el mensaje.
-      if (window.matchMedia("(min-width: 1024px)").matches) set({ artifactId: event.artifact.id });
+      // Un archivo de código no quita de la vista la página que se está mirando.
+      const aside = event.artifact.path && viewerOf(event.artifact) === "code" && get().artifactId;
+      if (!aside && window.matchMedia("(min-width: 1024px)").matches) set({ artifactId: event.artifact.id });
     }
     if (event.type === "run_finished" && isDeviceRun(event.run_id) && get().connection?.state === "connected") {
       // La conexión volvió mientras contestaba este dispositivo.

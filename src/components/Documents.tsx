@@ -12,7 +12,7 @@ export function SheetView({ pages, active, onSelect }: { pages: SheetPage[]; act
   return (
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1 overflow-auto">
-        {page.rows.length === 0 && <p className="p-5 text-sm text-soft">La hoja está vacía.</p>}
+        {page.rows.length === 0 && <p className="p-5 text-sm text-soft">La tabla está vacía.</p>}
         {page.rows.length > 0 && (
           <table className="border-separate border-spacing-0 text-sm">
             <thead>
@@ -49,7 +49,7 @@ export function SheetView({ pages, active, onSelect }: { pages: SheetPage[]; act
       </div>
       {cut && (
         <p className="border-t border-line px-4 py-2 text-sm text-soft">
-          Aquí solo se ve el principio: la hoja tiene {page.total[0].toLocaleString("es-ES")} filas y {page.total[1]} columnas.
+          Aquí solo se ve el principio: la tabla tiene {page.total[0].toLocaleString("es-ES")} filas y {page.total[1]} columnas.
         </p>
       )}
       {pages.length > 1 && (
