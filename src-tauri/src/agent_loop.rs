@@ -557,6 +557,10 @@ impl Executor {
                 if goal.depth == 0 {
                     *self.state.draft.lock().unwrap() = Some(result.clone());
                 }
+                // El documento ya existe: al cerrar, Nova lo entrega en su formato.
+                if goal.wanted.fixes_earlier() && !self.delivered(&goal.wanted)? {
+                    return Ok(result);
+                }
                 let mut doubt = None;
                 // Los modelos pequeños se rinden antes de probar: se les empuja una vez.
                 let complaint = if !last_step && !reminded && !self.delivered(&goal.wanted)? {
