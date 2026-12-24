@@ -32,6 +32,7 @@ enum Job {
     },
     /// Carga el modelo que digan los ajustes cuando le llegue el turno.
     Load,
+    Lend { ready: oneshot::Sender<()>, until: mpsc::Receiver<()> },
     Unload {
         reply: oneshot::Sender<()>,
     },
@@ -160,6 +161,13 @@ impl ModelEngine for LocalEngine {
         self.submit(job, answer).await?.map(Some)
     }
 
+    async fn lend(&self) -> Result<mpsc::Sender<()>> {
+        let (ready, answer) = oneshot::channel();
+        let (guard, until) = mpsc::channel();
+        self.submit(Job::Lend { ready, until }, answer).await?;
+        Ok(guard)
+    }
+
     async fn unload(&self) {
         let (reply, answer) = oneshot::channel();
         // Si el hilo ya no existe, no queda nada que descargar.
@@ -211,6 +219,10 @@ mod worker {
             match job {
                 Job::Generate { reply, .. } => drop(reply.send(Err(missing()))),
                 Job::Embed { reply, .. } => drop(reply.send(Err(missing()))),
+                Job::Lend { ready, until } => {
+                    let _ = ready.send(());
+                    let _ = until.recv();
+                }
                 Job::Unload { reply } => drop(reply.send(())),
                 Job::Load => {}
             }
@@ -314,6 +326,13 @@ mod worker {
                 }
             };
             match job {
+                Job::Lend { ready, until } => {
+                    chat = None;
+                    embedder = None;
+                    status(EngineState::Idle, None);
+                    let _ = ready.send(());
+                    let _ = until.recv();
+                }
                 Job::Unload { reply } => {
                     chat = None;
                     embedder = None;

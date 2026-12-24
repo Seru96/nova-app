@@ -28,6 +28,7 @@ static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?:lee(?:me)?|leer|mira|mirar|revisa|revisar|comprueba|busca|resume(?:me)?|check|read)\b.{0,40}?\b(?:mis? (?:correos?|e-?mails?|bandeja|buz[oó]n)|my (?:e-?mails?|inbox))\b",
         r"(?:env[ií]a(?:me|le|les)?|enviar|manda(?:me|le|les)?|mandar|send)\s+(?:(?:un|el|este|an?|this)\s+)?(?:correo|e-?mail|mensaje)\b",
         r"(?:ens[eé][nñ]a(?:me)?|ense[nñ]arme|ens[eé][nñ]es|mu[eé]stra(?:me)?|mostrarme|busca(?:me)?|ponme|show me)\s+(?:\S+\s+){0,2}?(?:fotos?|im[aá]gen(?:es)?|pictures?|photos?|images?)\s+(?:de|del|of)\b",
+        r"(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes|dib[uú]ja(?:me)?|dibujar(?:me)?|dibujes)\s+(?:(?:un|una|el|la)\s+)?(?:im[aá]gen(?:es)?|fotos?|fotograf[ií]as?|ilustraci[oó]n|dibujos?|retratos?|logos?|logotipos?|cartel(?:es)?)\b",
         // Documentos en un formato concreto.
         r"(?:cr[eé]a(?:me)?|crear|crearme|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|quiero|necesito|conv[ií]erte(?:lo|la)?|exporta(?:lo|la)?|make|create|generate|write)\b.{0,120}?\b(?:(?:un|una|an?)\s+(?:nuevo\s+|peque[nñ]o\s+|simple\s+)?(?:archivo\s+|fichero\s+|documento\s+|file\s+)?(?:de\s+|en\s+|tipo\s+)?|(?:en|a|como|formato)\s+(?:formato\s+)?)\.?(?:word|docx?|pdf|xlsx?|excel)\b",
     ];
@@ -54,7 +55,10 @@ const LONG_ANSWER: usize = 900;
 /// `true` si el mensaje es una orden evidente. Con adjuntos no se adelanta
 /// nada: «resume el archivo» se contesta leyendo lo que acaba de enviar.
 pub fn is_order(text: &str, attachments: bool) -> bool {
-    !attachments && ORDERS.is_match(text.trim())
+    static TECHNICAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?iu)\b(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes)\s+(?:(?:una|la)\s+)?imagen\s+(?:de\s+)?(?:docker|iso|disco|contenedor)\b").unwrap()
+    });
+    !attachments && ORDERS.is_match(text.trim()) && !TECHNICAL.is_match(text)
 }
 
 /// `true` si la respuesta se rinde ante algo que el agente sí puede intentar.
@@ -67,6 +71,17 @@ pub fn surrenders(reply: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_pictures() {
+        for text in ["hazme una imagen de un búho", "crea una foto", "genera un logo", "dibújame un retrato",
+                     "dibuja un cartel", "crea una ilustración", "haz un dibujo"] {
+            assert!(is_order(text, false), "{text}");
+        }
+        for text in ["dibuja un diagrama de flujo", "crea una imagen de Docker", "¿cómo hago una imagen ISO?"] {
+            assert!(!is_order(text, false), "{text}");
+        }
+    }
 
     #[test]
     fn clear_orders_go_straight_to_the_agent() {

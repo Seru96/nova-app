@@ -82,6 +82,10 @@ pub trait ModelEngine: Send + Sync {
 
     /// Libera la memoria del modelo.
     async fn unload(&self) {}
+
+    async fn lend(&self) -> Result<std::sync::mpsc::Sender<()>> {
+        Ok(std::sync::mpsc::channel().0)
+    }
 }
 
 pub const CANCELLED: &str = "Cancelado";
@@ -211,6 +215,10 @@ impl EngineRouter {
         if self.local.is_available() {
             self.local.preload();
         }
+    }
+
+    pub async fn lend_local(&self) -> Result<std::sync::mpsc::Sender<()>> {
+        self.local.lend().await
     }
 
     pub async fn unload_local(&self) {

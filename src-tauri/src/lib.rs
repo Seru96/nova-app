@@ -24,6 +24,7 @@ desktop_modules!(
     documents,
     downloads,
     email,
+    images,
     intent,
     launcher,
     llama_support,

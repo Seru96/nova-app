@@ -36,6 +36,7 @@ import type {
 import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
 import { DeviceModelSection } from "./DeviceModel";
+import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
 import {
   Button,
@@ -474,7 +475,7 @@ function CopyableText({
   );
 }
 
-function InlineConfirmation({
+export function InlineConfirmation({
   label,
   question,
   confirmLabel,
@@ -542,7 +543,7 @@ function InlineConfirmation({
   );
 }
 
-function SecretField({
+export function SecretField({
   label,
   name,
   saved,
@@ -1146,6 +1147,7 @@ export function SettingsView() {
   const info = useStore((state) => state.info);
   const connection = useStore((state) => state.connection);
   const engineStatus = useStore((state) => state.brain.engine);
+  const protocol = useStore((state) => state.brain.protocol);
   const downloads = useStore((state) => state.brain.downloads);
   const accounts = useStore((state) => state.brain.accounts);
   const attempt = useStore((state) => state.attempt);
@@ -1351,7 +1353,7 @@ export function SettingsView() {
     const previous = previousDownloads.current;
 
     const finished = Object.entries(downloads).some(
-      ([id, progress]) => progress.done && !previous[id]?.done,
+      ([id, progress]) => id !== "images-local" && progress.done && !previous[id]?.done,
     );
 
     previousDownloads.current = Object.fromEntries(
@@ -2181,6 +2183,15 @@ export function SettingsView() {
                 </details>
               </div>
             </Section>
+
+            {protocol >= 5 && draft.images && (
+              <ImagesSection
+                images={draft.images}
+                reply={reply}
+                onChange={(images) => updateDraft({ images })}
+                onSaved={secretSaved}
+              />
+            )}
 
             <Section title="Agente">
               <div className="min-w-0 space-y-5">

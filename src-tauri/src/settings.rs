@@ -9,12 +9,43 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Settings {
     pub node_name: String,
+    pub images: ImageSettings,
     pub engine: EngineSettings,
     pub agent: AgentSettings,
     pub computer: ComputerSettings,
     pub watcher: WatcherSettings,
     pub bridge: BridgeSettings,
     pub server: ServerSettings,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSource {
+    #[default]
+    Auto,
+    Local,
+    Openai,
+    Gemini,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageSettings {
+    pub source: ImageSource,
+    pub openai_model: String,
+    pub gemini_model: String,
+    pub cloud_without_asking: bool,
+}
+
+impl Default for ImageSettings {
+    fn default() -> Self {
+        Self {
+            source: ImageSource::Auto,
+            openai_model: "gpt-image-2.6-flare".into(),
+            gemini_model: "gemini-nano-banana-3".into(),
+            cloud_without_asking: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +377,8 @@ mod tests {
         Settings::default().validate().unwrap();
         let partial: Settings = serde_json::from_str(r#"{"engine":{"gpu_layers":0}}"#).unwrap();
         assert_eq!(partial.engine.gpu_layers, 0);
+        assert_eq!(partial.images.source, ImageSource::Auto);
+        assert!(!partial.images.cloud_without_asking);
         assert_eq!(partial.engine.context_size, 16_384);
         assert_eq!(partial.computer.mode, ComputerMode::DryRun);
         assert!(!partial.agent.auto_mode, "apagado mientras el usuario no lo pida");

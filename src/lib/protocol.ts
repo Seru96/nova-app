@@ -267,7 +267,21 @@ export interface McpServer {
   trusted: boolean;
 }
 
+export interface ImageSettings {
+  source: "auto" | "local" | "openai" | "gemini";
+  openai_model: string;
+  gemini_model: string;
+  cloud_without_asking: boolean;
+}
+
+export interface ImageStatus {
+  local: { supported: boolean; installed: boolean; downloading: boolean; size_mb: number };
+  ready: Exclude<ImageSettings["source"], "auto"> | null;
+  problem: string | null;
+}
+
 export interface Settings {
+  images?: ImageSettings;
   node_name: string;
   engine: {
     policy: "local" | "hybrid" | "cloud";

@@ -91,6 +91,7 @@ impl Desktop {
     }
 
     async fn shut_down(&self) {
+        self.server.brain.images.shutdown();
         self.server.brain.cancel_all();
         self.server.brain.mcp.stop_all().await;
         self.server.brain.engines.unload_local().await;

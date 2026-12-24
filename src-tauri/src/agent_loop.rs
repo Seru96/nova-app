@@ -342,7 +342,8 @@ impl Executor {
              falla, cuenta el error.\n\
              - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
              {{\"app\":\"Safari\",\"search\":\"Mac mini\"}}.\n\
-             - Para enseñar una imagen usa show_image. Las imágenes escritas en Markdown no se ven.\n\
+             - Para inventar una imagen usa create_image. Para enseñar una foto existente usa show_image. Las imágenes \
+             escritas en Markdown no se ven.\n\
              - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
              la página o abre su portada.\n\
              - Si el usuario rechaza una acción, no busques otra forma de hacerla.\n\

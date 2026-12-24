@@ -243,6 +243,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/events", get(events))
         // Las fotos ocupan más que cualquier otra petición.
         .route("/messages", post(message).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
+        .route("/images", get(image_status))
+        .route("/images/local", post(install_images).delete(pause_images))
+        .route("/images/local/files", delete(delete_images))
         .route("/images/{id}", get(image))
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
         .route("/artifacts/{id}/file", get(artifact_file))
@@ -472,6 +475,25 @@ async fn connect_account(State(server): App, Path(provider): Path<String>) -> Ap
 
 async fn delete_account(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
     server.brain.remove_account(&id)?;
+    Ok(Json(json!({})))
+}
+
+async fn image_status(State(server): App) -> Json<Value> {
+    Json(crate::images::status(&server.brain))
+}
+
+async fn install_images(State(server): App) -> Api<Json<Value>> {
+    crate::images::start(&server.brain)?;
+    Ok(Json(json!({})))
+}
+
+async fn pause_images(State(server): App) -> Json<Value> {
+    server.brain.images.pause();
+    Json(json!({}))
+}
+
+async fn delete_images(State(server): App) -> Api<Json<Value>> {
+    crate::images::delete(&server.brain)?;
     Ok(Json(json!({})))
 }
 
@@ -809,7 +831,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        for path in ["status", "snapshot", "settings", "ws", "events", "models", "models/choices"] {
+        for path in ["status", "snapshot", "settings", "ws", "events", "models", "models/choices", "images"] {
             let response = http.get(format!("{url}/api/v1/{path}")).bearer_auth("otro").send().await.unwrap();
             assert_eq!(response.status(), 401, "{path}");
         }

@@ -10,6 +10,7 @@ import type {
   ConversationDetail,
   DeviceState,
   EmailProvider,
+  ImageStatus,
   Memory,
   ModelChoice,
   ModelDetails,
@@ -79,6 +80,10 @@ export const api = {
   deleteAccount: (id: string) => request<void>("DELETE", `accounts/${id}`),
   modelChoices: () => request<ModelChoice[]>("GET", "models/choices"),
   chooseModel: (id: string) => request<ModelChoice[]>("POST", "models/choices", { id }),
+  images: () => request<ImageStatus>("GET", "images"),
+  installImages: () => request<void>("POST", "images/local"),
+  pauseImages: () => request<void>("DELETE", "images/local"),
+  deleteImages: () => request<void>("DELETE", "images/local/files"),
   models: () => request<ModelInfo[]>("GET", "models"),
   searchModels: (text: string, sort: ModelSort) =>
     request<ModelSearch>("GET", `models/search?${new URLSearchParams({ text, sort })}`),
