@@ -375,11 +375,29 @@ async fn pick_paths(app: AppHandle, folders: bool) -> CommandResult<Vec<String>>
 /// Guarda un artefacto en Descargas o, en iOS, en la carpeta de Nova de la app Archivos.
 #[tauri::command]
 fn save_artifact(app: AppHandle, name: String, content: String) -> CommandResult<String> {
+    save_download(&app, &name, &artifact_bytes(&content).map_err(shown)?)
+}
+
+/// Descarga un documento del Nodo Cerebro. Con `format`, convertido antes a Word, PDF o Excel.
+#[tauri::command]
+async fn save_document(
+    app: AppHandle,
+    client: State<'_, Arc<RemoteClient>>,
+    id: String,
+    format: Option<String>,
+    name: String,
+) -> CommandResult<String> {
+    let query = format.map(|format| format!("?format={format}")).unwrap_or_default();
+    let bytes = client.download(&format!("artifacts/{id}/file{query}")).await.map_err(shown)?;
+    save_download(&app, &name, &bytes)
+}
+
+fn save_download(app: &AppHandle, name: &str, bytes: &[u8]) -> CommandResult<String> {
     #[cfg(target_os = "ios")]
     let folder = app.path().document_dir();
     #[cfg(not(target_os = "ios"))]
     let folder = app.path().download_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
-    let path = write_new(&folder.map_err(shown)?, &name, &artifact_bytes(&content).map_err(shown)?).map_err(shown)?;
+    let path = write_new(&folder.map_err(shown)?, name, bytes).map_err(shown)?;
     Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
@@ -536,6 +554,7 @@ pub fn run() {
             pick_paths,
             preview_page,
             save_artifact,
+            save_document,
         ])
         .setup(setup)
         .build(tauri::generate_context!())

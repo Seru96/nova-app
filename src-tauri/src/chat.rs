@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 const MAX_REPLY_TOKENS: u32 = 16_000;
 /// Aunque el modelo admita un millón de tokens, no se manda más historial.
 const MAX_HISTORY_TOKENS: usize = 150_000;
+/// Lo que se recuerda de un archivo al seguir hablando: el agente puede releerlo.
+const MAX_FILE_CHARS: usize = 12_000;
 const SAVE_EVERY: Duration = Duration::from_millis(800);
 
 const PROMPT: &str = "Eres Nova, el asistente personal del usuario, y trabajas en su propio equipo. Responde en su \
@@ -26,7 +28,8 @@ aparte o reutilizar, escríbelo dentro de una etiqueta:
 <artifact kind=\"code|document|html|email|diagram\" title=\"Título corto\" language=\"lenguaje si es código\">
 contenido completo
 </artifact>
-Los de tipo «diagram» se escriben en SVG y los de tipo «html» son una página completa sin recursos externos. No uses \
+Los de tipo «document» se escriben en Markdown, y el usuario puede guardarlos desde ahí como Word o PDF, y como Excel \
+si llevan tablas: si pide uno de esos formatos, usa ese tipo. Los de tipo «diagram» se escriben en SVG y los de tipo «html» son una página completa sin recursos externos. No uses \
 la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. Para cambiar un artefacto anterior, \
 escríbelo entero otra vez con el mismo título.
 
@@ -177,7 +180,7 @@ files: Vec::new(),
                     .known
                     .iter()
                     .rev()
-                    .find(|artifact| artifact.title == title)
+                    .find(|artifact| artifact.title == title && !artifact.kind.is_file())
                     .map_or_else(new_id, |artifact| artifact.id.clone());
                 let artifact = Artifact {
                     id,
@@ -246,6 +249,17 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool, 
             }
             let shown = if artifact.kind == ArtifactKind::Image {
                 format!("[imagen enseñada al usuario: «{}»]", artifact.title)
+            } else if artifact.kind.is_file() && expanded.contains(&artifact.id.as_str()) {
+                format!("[archivo «{}», enseñado también más adelante]", artifact.title)
+            } else if artifact.kind.is_file() {
+                expanded.push(&artifact.id);
+                let path = brain.store.file_path(&artifact.id)?.unwrap_or_default();
+                let content = match artifact.kind {
+                    ArtifactKind::Sheet => crate::office::sheet::grid_text(&artifact.content),
+                    _ => artifact.content.clone(),
+                };
+                let content = crate::tools::clip(&content, MAX_FILE_CHARS);
+                format!("[archivo guardado en {path}, que el usuario puede abrir y descargar. Contenido:]\n{content}\n[fin del archivo]")
             } else if expanded.contains(&artifact.id.as_str()) {
                 format!("[versión anterior de «{}»]", artifact.title)
             } else {

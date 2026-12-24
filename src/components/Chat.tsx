@@ -1,4 +1,4 @@
-import { ArrowUp, File as FileIcon, FileText, Folder, LoaderCircle, OctagonX, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, File as FileIcon, FileSpreadsheet, FileText, Folder, LoaderCircle, OctagonX, Paperclip, Square, X } from "lucide-react";
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
@@ -134,6 +134,7 @@ function ArtifactLink({ id }: { id: string }) {
   const writing = useStore((state) => state.brain.writing.includes(id));
   const openArtifact = useStore((state) => state.openArtifact);
   if (!artifact) return null;
+  const Icon = artifact.kind === "sheet" ? FileSpreadsheet : FileText;
   const image = imageSource(artifact);
   if (image) {
     return (
@@ -151,7 +152,7 @@ function ArtifactLink({ id }: { id: string }) {
       onClick={() => openArtifact(id)}
       className="flex w-full max-w-md items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 text-left hover:bg-hover"
     >
-      {writing ? <LoaderCircle size={20} className="shrink-0 animate-spin text-accent" aria-hidden /> : <FileText size={20} className="shrink-0 text-accent" aria-hidden />}
+      {writing ? <LoaderCircle size={20} className="shrink-0 animate-spin text-accent" aria-hidden /> : <Icon size={20} className="shrink-0 text-accent" aria-hidden />}
       <span className="min-w-0">
         <span className="block truncate font-medium">{artifact.title}</span>
         <span className="block text-sm text-soft">{writing ? "Escribiendo…" : `${kindNames[artifact.kind]}. Ábrelo aquí`}</span>

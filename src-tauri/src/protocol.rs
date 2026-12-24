@@ -180,9 +180,18 @@ pub enum ArtifactKind {
     Diagram,
     /// `content` es una dirección `data:` ya preparada por Nova.
     Image,
+    /// Archivo guardado en el Nodo Cerebro. `content` es su texto en Markdown.
+    Word,
+    Pdf,
+    /// Archivo guardado en el Nodo Cerebro. `content` son sus celdas, en JSON.
+    Sheet,
 }
 
 impl ArtifactKind {
+    pub fn is_file(self) -> bool {
+        matches!(self, Self::Word | Self::Pdf | Self::Sheet)
+    }
+
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "code" | "codigo" | "código" => Self::Code,

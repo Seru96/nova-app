@@ -6,9 +6,11 @@
 use crate::attachments::Attachments;
 use crate::brain::Brain;
 use crate::client::is_tailscale;
+use crate::launcher::{Launch, Target};
 use crate::mobile_bridge::Bridge;
 use crate::model_search::Sort;
 use crate::models::Models;
+use crate::office::Format;
 use crate::protocol::*;
 use crate::secrets::Secrets;
 use crate::settings::{ServerSettings, Settings};
@@ -241,6 +243,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/messages", post(message).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/images/{id}", get(image))
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
+        .route("/artifacts/{id}/file", get(artifact_file))
+        .route("/artifacts/{id}/open", post(open_artifact))
         .route("/settings", get(read_settings).put(write_settings))
         .route("/secrets/{name}", put(write_secret))
         .route("/accounts/{id}", delete(delete_account))
@@ -326,6 +330,48 @@ async fn image(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
 
 async fn delete_conversation(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
     server.brain.handle(ClientMessage::DeleteConversation { conversation_id: id }).await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    format: Option<String>,
+}
+
+/// El archivo de un artefacto, o su texto convertido a Word, PDF o Excel.
+async fn artifact_file(
+    State(server): App,
+    Path(id): Path<String>,
+    Query(wanted): Query<Wanted>,
+) -> Api<impl IntoResponse> {
+    let store = &server.brain.store;
+    let gone = || ApiError(StatusCode::NOT_FOUND, "Ese documento ya no existe.".into());
+    let artifact = store.artifact(&id)?.ok_or_else(gone)?;
+    let bytes = match wanted.format {
+        None => store.file(&id)?.ok_or_else(gone)?.1,
+        Some(format) => {
+            use ArtifactKind::{Document, Email, Pdf, Word};
+            let format = Format::parse(&format)
+                .filter(|_| matches!(artifact.kind, Document | Email | Pdf | Word))
+                .context("No se puede guardar en ese formato.")?;
+            let title = match artifact.title.rsplit_once('.') {
+                Some((stem, _)) if artifact.kind.is_file() => stem.to_string(),
+                _ => artifact.title,
+            };
+            let made = tokio::task::spawn_blocking(move || format.render(&artifact.content, &title, false)).await;
+            made.map_err(|_| anyhow::anyhow!("No se ha podido convertir el documento."))??.bytes
+        }
+    };
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+/// Abre el archivo en la pantalla del Nodo Cerebro, con su programa habitual.
+async fn open_artifact(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    let path = server.brain.store.file(&id)?.context("Ese documento ya no existe.")?.0;
+    if !path.is_file() {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("El archivo ya no está en {}.", path.display())));
+    }
+    server.brain.launcher.launch(&Launch { app: None, target: Some(Target::File(path)) }).await?;
     Ok(Json(json!({})))
 }
 
@@ -641,6 +687,51 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("no ha llegado {kind}"))
+    }
+
+    #[tokio::test]
+    async fn documents_are_downloaded_converted_and_opened() {
+        let test = TestBrain::new(&[]);
+        let (server, url) = start(&test).await;
+        let store = &test.brain.store;
+        let conversation = Conversation { id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
+        store.save_conversation(&conversation).unwrap();
+        let artifact = Artifact {
+            id: "a".into(),
+            conversation_id: "c".into(),
+            title: "informe.docx".into(),
+            kind: ArtifactKind::Word,
+            language: None,
+            content: "# Informe\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |".into(),
+            updated_at: chrono::Utc::now(),
+        };
+        store.save_artifact(&artifact).unwrap();
+        let path = test.folder.path().join("informe.docx");
+        store.save_file("a", &path, b"original").unwrap();
+        store.save_artifact(&Artifact { id: "b".into(), kind: ArtifactKind::Document, ..artifact }).unwrap();
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fetch = |path: &str| http.get(format!("{url}/api/v1/artifacts/{path}")).bearer_auth(server.token()).send();
+        assert_eq!(http.get(format!("{url}/api/v1/artifacts/a/file")).send().await.unwrap().status(), 401);
+        assert_eq!(fetch("a/file").await.unwrap().bytes().await.unwrap().as_ref(), b"original");
+        assert!(fetch("a/file?format=pdf").await.unwrap().bytes().await.unwrap().starts_with(b"%PDF"));
+        for format in ["docx", "xlsx"] {
+            let bytes = fetch(&format!("b/file?format={format}")).await.unwrap().bytes().await.unwrap().to_vec();
+            let text = crate::documents::read_bytes(&format!("x.{format}"), bytes).await.unwrap().unwrap();
+            assert!(text.contains("Enero"), "{text}");
+        }
+        for wrong in ["b/file", "x/file", "b/file?format=exe"] {
+            assert!(fetch(wrong).await.unwrap().status().is_client_error(), "{wrong}");
+        }
+
+        let open = || http.post(format!("{url}/api/v1/artifacts/a/open")).bearer_auth(server.token()).send();
+        assert_eq!(open().await.unwrap().status(), 404, "ya no está en su sitio");
+        std::fs::write(&path, b"original").unwrap();
+        assert_eq!(open().await.unwrap().status(), 200);
+        let opened = test.launcher.log.lock().unwrap();
+        assert_eq!(opened[0].target, Some(Target::File(path)));
+        store.delete_conversation("c").unwrap();
+        assert!(store.file("a").unwrap().is_none());
     }
 
     #[tokio::test]
