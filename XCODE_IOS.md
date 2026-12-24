@@ -29,11 +29,13 @@ git clone https://github.com/Seru96/nova-app.git
 cd nova-app
 npm ci
 cargo tauri ios init
+npm run ios:icons
 cargo tauri ios open
 ```
 
 `ios init` crea el proyecto en `src-tauri/gen/apple`. Esa carpeta no está en Git:
-se puede borrar y volver a crear cuando quieras.
+se puede borrar y volver a crear cuando quieras. `ios init` pone el logotipo de
+Tauri, así que después de cada uno ejecuta `npm run ios:icons` para poner el búho de Nova.
 
 `ios open` abre Xcode y **se queda en marcha en la terminal**. No la cierres
 mientras compilas: Xcode le pide a ese proceso la parte escrita en Rust.
@@ -44,7 +46,7 @@ En Xcode:
 2. Marca **Automatically manage signing** y elige tu equipo en **Team**.
 3. Si Xcode dice que `com.nova.brain` no está disponible, cambia `identifier` en
    `src-tauri/tauri.conf.json` por uno tuyo, borra `src-tauri/gen/apple` y repite
-   `cargo tauri ios init`.
+   `cargo tauri ios init` y `npm run ios:icons`.
 4. Conecta el iPhone, elígelo arriba como destino y pulsa **Run**.
 5. La primera vez, en el iPhone: **Ajustes → Privacidad y seguridad → Modo de
    desarrollador**, y reinicia. Con un Apple ID gratuito, además, confía en tu

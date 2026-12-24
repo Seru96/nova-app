@@ -44,7 +44,7 @@
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser", "languages": ["Spanish", "English"] },
+      "nsis": { "installerIcon": "icons/icon.ico", "uninstallerIcon": "icons/icon.ico", "installMode": "currentUser", "languages": ["Spanish", "English"] },
       "wix": { "language": "es-ES" }
     },
     "iOS": {
