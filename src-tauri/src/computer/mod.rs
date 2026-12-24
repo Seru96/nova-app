@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 const USER_MOVED: i32 = 40;
 /// Menos cambio que esto entre capturas es ruido: un cursor, un reloj.
 const SAME_SCREEN: f64 = 0.0008;
+const MAX_REJECTIONS: usize = 8;
 const SETTLE_STEP: Duration = Duration::from_millis(200);
 const SETTLE_STEPS: u32 = 8;
 const DRAG_STEP: Duration = Duration::from_millis(15);
@@ -197,6 +198,14 @@ pub struct Observation {
     pub image: Option<ImageData>,
 }
 
+/// Algo que se ha buscado de cerca y no estaba.
+struct Rejection {
+    target: String,
+    view: View,
+    /// Cómo era la zona. Si cambia, se vuelve a mirar.
+    print: GrayImage,
+}
+
 struct Session {
     run_id: String,
     /// Cancelar esto para el objetivo entero.
@@ -207,6 +216,7 @@ struct Session {
     monitor: Option<usize>,
     area: Option<Area>,
     seen: Option<GrayImage>,
+    rejections: Vec<Rejection>,
     mouse: Option<(i32, i32)>,
     /// Dónde está la flecha de Nova, en la rejilla 0–1000.
     pointer: Option<(i32, i32)>,
@@ -279,6 +289,7 @@ impl ComputerControl {
             monitor: None,
             area: None,
             seen: None,
+            rejections: Vec::new(),
             mouse: None,
             pointer: None,
         })
@@ -399,7 +410,7 @@ impl ComputerControl {
     /// pulsar, no se pulsa.
     async fn aim(
         &self,
-        session: &Session,
+        session: &mut Session,
         action: &Action,
         settings: &ComputerSettings,
         supervisor: &dyn Supervisor,
@@ -410,11 +421,25 @@ impl ComputerControl {
         self.overlay.play(Cue::Clear);
         tokio::time::sleep(CLEAR_DELAY).await;
         let view = View::around(*x, *y);
-        let zoomed = self.capture(session.monitor, settings).await?.zoomed(view)?;
+        let frame = self.capture(session.monitor, settings).await?;
+        self.park(session, None, settings);
+        session.rejections.retain(|r| difference(&r.print, &frame.fingerprint_of(r.view)) <= SAME_SCREEN);
+        let key = safety::fold(target.trim());
+        if session.rejections.iter().any(|r| r.target == key && r.view.contains(*x, *y)) {
+            bail!(
+                "Ya he mirado ahí y «{target}» no está. No he pulsado. Busca en otra parte de la pantalla, \
+                 usa el buscador o el teclado, o díselo al usuario."
+            )
+        }
+        let zoomed = frame.zoomed(view)?;
         match supervisor.locate(target, zoomed).await {
             Sighting::At(near_x, near_y) => (*x, *y) = view.to_full(near_x, near_y),
             Sighting::Unchecked => {}
             Sighting::Other(seen) => {
+                if session.rejections.len() == MAX_REJECTIONS {
+                    session.rejections.remove(0);
+                }
+                session.rejections.push(Rejection { target: key, view, print: frame.fingerprint_of(view) });
                 bail!("No se ve «{target}» cerca de ({x}, {y}): lo más parecido es «{seen}». No he pulsado. Mira la pantalla y elige otro punto.")
             }
         }
@@ -439,6 +464,20 @@ impl ComputerControl {
         };
         self.overlay.show(area, cue);
         travel + pointer::PAUSE
+    }
+
+    /// Mientras el modelo piensa, la flecha espera donde estaba.
+    fn park(&self, session: &Session, label: Option<String>, settings: &ComputerSettings) {
+        if settings.overlay && session.pointer.is_some() {
+            self.overlay.play(Cue::Move {
+                from: None,
+                to: session.pointer,
+                ms: 0,
+                straight: false,
+                label,
+                dry_run: settings.mode != ComputerMode::Live,
+            });
+        }
     }
 
     /// Enseña la pulsación y devuelve lo que hay que esperar para que se vea.
@@ -581,19 +620,10 @@ impl ComputerControl {
             }
         }
         if session.area.replace(frame.area) != Some(frame.area) {
+            session.rejections.clear();
             session.pointer = None;
         }
-        if settings.overlay && session.pointer.is_some() {
-            // Mientras el modelo piensa, la flecha espera donde estaba.
-            self.overlay.play(Cue::Move {
-                from: None,
-                to: session.pointer,
-                ms: 0,
-                straight: false,
-                label: dry_run.then(|| action.describe()),
-                dry_run: settings.mode != ComputerMode::Live,
-            });
-        }
+        self.park(session, dry_run.then(|| action.describe()), settings);
         supervisor.frame(&frame, action, dry_run);
 
         // Sin la resolución: con ella los modelos calculan en píxeles.
@@ -638,7 +668,7 @@ pub mod testing {
         pub mouse: Mutex<(i32, i32)>,
         /// Como si macOS no diera permiso para ver la pantalla.
         pub denied: AtomicBool,
-        shade: Mutex<u8>,
+        pub(super) shade: Mutex<u8>,
     }
 
     impl FakeDesktop {
@@ -707,6 +737,7 @@ mod tests {
     struct Judge {
         yes: bool,
         sees: Sighting,
+        calls: std::sync::atomic::AtomicUsize,
         asked: Mutex<Vec<String>>,
     }
 
@@ -721,13 +752,14 @@ mod tests {
             }
         }
         async fn locate(&self, _: &str, _: ImageData) -> Sighting {
+            self.calls.fetch_add(1, Ordering::Relaxed);
             self.sees.clone()
         }
         fn frame(&self, _: &Frame, _: &Action, _: bool) {}
     }
 
     fn judge(yes: bool) -> Judge {
-        Judge { yes, sees: Sighting::Unchecked, asked: Mutex::default() }
+        Judge { yes, sees: Sighting::Unchecked, calls: Default::default(), asked: Mutex::default() }
     }
 
     fn settings(mode: ComputerMode) -> ComputerSettings {
@@ -780,6 +812,31 @@ mod tests {
         let error = control.run(click("menú"), &live, "r", &run, &blind).await.unwrap_err();
         assert!(error.to_string().contains("No se ve"));
         assert_eq!(desktop.log.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rejection_only_blocks_the_same_target_in_the_same_view_and_screen() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let (control, live, run) = (control(&desktop), settings(ComputerMode::Live), CancellationToken::new());
+        let blind = Judge { sees: Sighting::Other("icono".into()), ..judge(true) };
+        control.run(Action::Look { monitor: None }, &live, "r", &run, &blind).await.unwrap();
+        let attempt = |action| control.run(action, &live, "r", &run, &blind);
+        let calls = || blind.calls.load(Ordering::Relaxed);
+
+        attempt(click("  MENÚ ")).await.unwrap_err();
+        assert_eq!(calls(), 1);
+        let nearby = Action::Click { x: 510, y: 490, target: "menu".into() };
+        assert!(attempt(nearby).await.unwrap_err().to_string().contains("Ya he mirado"));
+        assert_eq!(calls(), 1);
+
+        attempt(Action::Click { x: 626, y: 500, target: "menú".into() }).await.unwrap_err();
+        assert_eq!(calls(), 2);
+        attempt(click("Archivo")).await.unwrap_err();
+        assert_eq!(calls(), 3);
+        *desktop.shade.lock().unwrap() = 100;
+        attempt(click("menú")).await.unwrap_err();
+        assert_eq!(calls(), 4);
+        assert!(desktop.log.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -869,7 +926,8 @@ mod tests {
         control.run(Action::Look { monitor: None }, &dry, "r", &run, &judge).await.unwrap();
         let far = Action::Click { x: 100, y: 100, target: "Enviar".into() };
         control.run(far, &dry, "r", &run, &judge).await.unwrap();
-        let expected = ["clear", "clear", "travel Some((500, 500)) Some((100, 100)) true", "clear", "park Some((100, 100))"];
+        let expected =
+            ["clear", "clear", "travel Some((500, 500)) Some((100, 100)) true", "clear", "park Some((100, 100))"];
         assert_eq!(*desktop.log.lock().unwrap(), expected);
         assert_eq!(*desktop.mouse.lock().unwrap(), (0, 0));
     }

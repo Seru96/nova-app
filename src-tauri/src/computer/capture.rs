@@ -61,6 +61,11 @@ impl View {
         Self { left: start(x), top: start(y) }
     }
 
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        (self.left..=self.left + Self::SIDE).contains(&x.clamp(0, 1000))
+            && (self.top..=self.top + Self::SIDE).contains(&y.clamp(0, 1000))
+    }
+
     /// Punto de la imagen ampliada a la rejilla de la pantalla completa.
     pub fn to_full(self, x: i32, y: i32) -> (i32, i32) {
         let scale = |value: i32| (value.clamp(0, 1000) * Self::SIDE + 500) / 1000;
@@ -179,12 +184,15 @@ impl Frame {
 
     /// La zona, ampliada hasta el tamaño con el que el modelo ve bien.
     pub fn zoomed(&self, view: View) -> Result<ImageData> {
+        let crop = self.crop(view);
+        Ok(ImageData { jpeg_base64: jpeg_scaled(&crop, model_scale(&crop), 80)? })
+    }
+
+    fn crop(&self, view: View) -> RgbaImage {
         let part = |start: i32, size: u32| (f64::from(start) / 1000.0 * f64::from(size)).round() as u32;
         let (width, height) = self.image.dimensions();
         let (w, h) = (part(View::SIDE, width).max(1), part(View::SIDE, height).max(1));
-        let crop = image::imageops::crop_imm(&self.image, part(view.left, width), part(view.top, height), w, h);
-        let crop = crop.to_image();
-        Ok(ImageData { jpeg_base64: jpeg_scaled(&crop, model_scale(&crop), 80)? })
+        image::imageops::crop_imm(&self.image, part(view.left, width), part(view.top, height), w, h).to_image()
     }
 
     pub fn preview(&self) -> Result<String> {
@@ -192,9 +200,16 @@ impl Frame {
     }
 
     pub fn fingerprint(&self) -> GrayImage {
-        let small = image::imageops::thumbnail(&self.image, GRID.0, GRID.1);
-        DynamicImage::ImageRgba8(small).to_luma8()
+        fingerprint(&self.image)
     }
+
+    pub fn fingerprint_of(&self, view: View) -> GrayImage {
+        fingerprint(&self.crop(view))
+    }
+}
+
+fn fingerprint(image: &RgbaImage) -> GrayImage {
+    DynamicImage::ImageRgba8(image::imageops::thumbnail(image, GRID.0, GRID.1)).to_luma8()
 }
 
 /// Fracción de la pantalla que ha cambiado, de 0 a 1.

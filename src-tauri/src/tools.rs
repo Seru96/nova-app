@@ -170,11 +170,13 @@ const MAIL: &[Spec] = &[
 
 const COMPUTER_USAGE: &str = "controla la pantalla. Las coordenadas no son píxeles: van de 0 a 1000 en \
 cada eje, de borde a borde de la captura; (0,0) es la esquina superior izquierda y (1000,1000) la inferior derecha. \
-Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre por {\"action\":\"look\"}. Después: {\"action\":\"click|double_click|right_click\",\"x\":0,\
-\"y\":0,\"target\":\"qué es\"}, {\"action\":\"type_text\",\"text\":\"…\",\"target\":\"dónde\"}, {\"action\":\"key_combo\",\
+Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre por {\"action\":\"look\"}. Después: {\"action\":\"click|double_click|right_click\",\
+\"target\":\"qué buscas\",\"x\":0,\"y\":0}, {\"action\":\"type_text\",\"text\":\"…\",\"target\":\"dónde\"}, {\"action\":\"key_combo\",\
 \"keys\":\"ctrl+s\",\"target\":\"\"}, {\"action\":\"scroll\",\"x\":0,\"y\":0,\"direction\":\"up|down|left|right\",\"amount\":5}, \
 {\"action\":\"drag\",\"x\":0,\"y\":0,\"to_x\":0,\"to_y\":0,\"target\":\"qué\"}, {\"action\":\"move\",\"x\":0,\"y\":0}, \
-{\"action\":\"wait\",\"seconds\":2}. Tras cada acción recibes la pantalla. Usa otra herramienta si puede hacer lo mismo.";
+{\"action\":\"wait\",\"seconds\":2}. En «target» pon el nombre completo de lo que buscas, y su ventana si hay varias. \
+Si lo que pide el usuario no está, no pulses algo parecido: «Enviar» no es «Enviar más tarde». Búscalo en otro sitio o \
+díselo. Tras cada acción recibes la pantalla. Usa otra herramienta si puede hacer lo mismo.";
 
 /// Herramientas disponibles para un objetivo concreto.
 pub struct Toolbox {
@@ -341,6 +343,8 @@ pub struct ToolContext<'a> {
     pub state: &'a RunState,
     pub node: &'a NodeHandle,
     pub toolbox: &'a Toolbox,
+    /// Lo que se le ha pedido, tal cual.
+    pub task: &'a str,
 }
 
 impl ToolContext<'_> {
@@ -1266,7 +1270,7 @@ impl Supervisor for ToolContext<'_> {
             Ok(engine) if engine.is_local() => engine,
             _ => return Sighting::Unchecked,
         };
-        aim::locate(&*engine, target, zoomed, self.cancel).await.unwrap_or_else(|error| {
+        aim::locate(&*engine, self.task, target, zoomed, self.cancel).await.unwrap_or_else(|error| {
             tracing::warn!(%error, "no se pudo mirar de cerca antes de pulsar");
             Sighting::Unchecked
         })

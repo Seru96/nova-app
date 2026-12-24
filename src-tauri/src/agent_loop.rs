@@ -759,6 +759,7 @@ impl Executor {
             state: &self.state,
             node,
             toolbox: &self.toolbox,
+            task: &goal.text,
         };
         match decision.action.as_str() {
             "ask_user" => {
@@ -1152,16 +1153,43 @@ mod tests {
     /// control de pantalla en simulación: `NOVA_TEST_MODEL`, `NOVA_TEST_MMPROJ` y
     /// `NOVA_TEST_TARGETS="botón Inicio=398,983;…"`, con la posición real de cada cosa en la
     /// rejilla 0–1000. Mira la pantalla; no toca nada.
+    /// Con `NOVA_TEST_SCREENS` lee objetivos.json y filtra los PNG por `NOVA_TEST_ONLY`.
     #[tokio::test]
     #[ignore = "necesita un modelo descargado"]
     async fn a_real_model_points_where_it_should() {
-        use crate::computer::capture::{Frame, Screen};
+        use crate::computer::capture::{Area, Frame, Screen, ScreenSource};
         use crate::computer::{aim, testing::FakeDesktop, Action, ComputerControl, NoOverlay, Sighting, Supervisor};
         use crate::local_engine::LocalEngine;
         use crate::settings::Settings;
 
+        #[derive(serde::Deserialize)]
+        struct Target {
+            nombre: String,
+            rect: Option<[f64; 4]>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Scene {
+            imagen: std::path::PathBuf,
+            objetivos: Vec<Target>,
+        }
+
+        struct Png(image::RgbaImage);
+
+        impl ScreenSource for Png {
+            fn capture(&self, _: Option<usize>, _: bool) -> Result<Frame> {
+                let (width, height) = self.0.dimensions();
+                Ok(Frame {
+                    area: Area { x: 0, y: 0, width, height },
+                    image: self.0.clone(),
+                    focused: None,
+                    monitors: 1,
+                })
+            }
+        }
+
         /// Apunta dónde habría pulsado, ya en coordenadas de la pantalla completa.
-        struct Aim(std::sync::Mutex<Option<(i32, i32)>>, Arc<LocalEngine>);
+        struct Aim(std::sync::Mutex<Option<(i32, i32)>>, Arc<LocalEngine>, std::sync::Mutex<Option<String>>, String);
         #[async_trait::async_trait]
         impl Supervisor for Aim {
             async fn approve(&self, _: &str, _: &str) -> Result<()> {
@@ -1169,7 +1197,13 @@ mod tests {
             }
             async fn locate(&self, target: &str, zoomed: ImageData) -> Sighting {
                 let start = std::time::Instant::now();
-                let sighting = aim::locate(&*self.1, target, zoomed, &CancellationToken::new()).await.unwrap();
+                let sighting = match aim::locate(&*self.1, &self.3, target, zoomed, &CancellationToken::new()).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        *self.2.lock().unwrap() = Some(error.to_string());
+                        return Sighting::Unchecked;
+                    }
+                };
                 println!("  segunda mirada: {sighting:?} en {:.0} s", start.elapsed().as_secs_f32());
                 sighting
             }
@@ -1183,7 +1217,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
         settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ").expect("falta NOVA_TEST_MMPROJ");
-        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap(); let engine = Arc::new(engine);
+        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap();
+        let engine = Arc::new(engine);
 
         let test = TestBrain::with_vision(&[], true);
         let mut settings = test.brain.settings();
@@ -1200,57 +1235,117 @@ mod tests {
             done_before: Default::default(), memories: Arc::default(),
         };
         let system = executor.system_prompt(0, 3);
-        let control = ComputerControl::new(Arc::new(Screen), Arc::new(FakeDesktop::default()), Arc::new(NoOverlay));
-
-        let mut worst = 0;
-        for target in std::env::var("NOVA_TEST_TARGETS").expect("falta NOVA_TEST_TARGETS").split(';') {
-            let (name, point) = target.split_once('=').unwrap();
-            let (x, y) = point.split_once(',').unwrap();
-            let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
-            let (aim, run) = (Aim(Default::default(), Arc::clone(&engine)), new_id());
-            let mut messages = vec![EngineMessage::user(format!(
-                "OBJETIVO: Prueba del control de pantalla en simulación. Usa solo la herramienta computer, sin comandos \
-                 ni archivos. Mira la pantalla y haz clic en {name}. Después termina y di qué has señalado."
-            ))];
-            let mut reply = r#"{"thought":"Debo mirar la pantalla.","action":"computer","args":{"action":"look"}}"#.to_string();
-            let start = std::time::Instant::now();
-            let mut steps = Vec::new();
-            loop {
-                let decision = parse_decision(&reply).unwrap();
-                steps.push(format!("{} {}", decision.action, decision.args));
-                let action: Action = match serde_json::from_value(decision.args) {
-                    Ok(action) => action,
-                    Err(_) => break,
-                };
-                let seen = control.run(action, &settings.computer, &run, &CancellationToken::new(), &aim).await; let (text, image) = seen.map_or_else(|error| (error.to_string(), None), |seen| (seen.text, seen.image));
-                if aim.0.lock().unwrap().is_some() || steps.len() > 4 {
-                    break;
+        let measure = |control: Arc<ComputerControl>, name: String| {
+            let engine = Arc::clone(&engine);
+            let (system, toolbox, computer) = (&system, &executor.toolbox, &settings.computer);
+            async move {
+                let aim = Aim(Default::default(), Arc::clone(&engine), Default::default(), format!("Haz clic en {name}"));
+                let run = new_id();
+                let mut messages = vec![EngineMessage::user(format!(
+                    "OBJETIVO: Prueba del control de pantalla en simulación. Usa solo la herramienta computer, sin \
+                     comandos ni archivos. Mira la pantalla y haz clic en {name}. \
+                     Después termina y di qué has señalado."
+                ))];
+                let mut reply = r#"{"thought":"Debo mirar la pantalla.","action":"computer","args":{"action":"look"}}"#
+                    .to_string();
+                let start = std::time::Instant::now();
+                let mut steps = Vec::new();
+                let result: Result<()> = async {
+                    loop {
+                        let decision = parse_decision(&reply)?;
+                        steps.push(format!("{} {}", decision.action, decision.args));
+                        let action: Action = match serde_json::from_value(decision.args) {
+                            Ok(action) => action,
+                            Err(_) => break,
+                        };
+                        let seen = control.run(action, computer, &run, &CancellationToken::new(), &aim).await;
+                        let (text, image) =
+                            seen.map_or_else(|e| (e.to_string(), None), |seen| (seen.text, seen.image));
+                        if aim.0.lock().unwrap().is_some() || steps.len() > 4 {
+                            break;
+                        }
+                        messages.push(EngineMessage::assistant(reply));
+                        let feedback =
+                            format!("<resultado accion=\"computer\" estado=\"ok\">\n{text}\n</resultado>");
+                        append_user(&mut messages, &feedback);
+                        if let Some(image) = image {
+                            push_image(&mut messages, image);
+                        }
+                        let request = GenerateRequest {
+                            system: system.clone(),
+                            messages: messages.clone(),
+                            max_tokens: 1_000,
+                            format: OutputFormat::Json { grammar: action_grammar(&toolbox.names(), true) },
+                        };
+                        reply = engine.generate(request, None, CancellationToken::new()).await?;
+                    }
+                    Ok(())
                 }
-                messages.push(EngineMessage::assistant(reply));
-                append_user(&mut messages, &format!("<resultado accion=\"computer\" estado=\"ok\">\n{text}\n</resultado>"));
-                if let Some(image) = image {
-                    push_image(&mut messages, image);
+                .await;
+                control.release(&run).await;
+                let hit = *aim.0.lock().unwrap();
+                let error = result.err().map(|e| e.to_string()).or_else(|| aim.2.lock().unwrap().take());
+                if let Some(message) = &error {
+                    steps.push(format!("error {message:?}"));
                 }
-                let request = GenerateRequest {
-                    system: system.clone(),
-                    messages: messages.clone(),
-                    max_tokens: 1_000,
-                    format: OutputFormat::Json { grammar: action_grammar(&executor.toolbox.names(), true) },
-                };
-                reply = engine.generate(request, None, CancellationToken::new()).await.unwrap();
+                (hit, start.elapsed().as_secs_f32(), steps.join(" -> "), error.is_none())
             }
-            control.release(&run).await;
-            let hit = *aim.0.lock().unwrap();
-            let off = hit.map_or(1000, |(got_x, got_y)| (got_x - x).abs().max((got_y - y).abs()));
-            println!(
-                "{name} | esperado {x},{y} | señalado {hit:?} | error {off} | {:.0} s | {}",
-                start.elapsed().as_secs_f32(),
-                steps.join(" -> ")
-            );
-            worst = worst.max(off);
+        };
+        let control = |screen: Arc<dyn ScreenSource>| {
+            Arc::new(ComputerControl::new(screen, Arc::new(FakeDesktop::default()), Arc::new(NoOverlay)))
+        };
+
+        let Some(path) = std::env::var_os("NOVA_TEST_SCREENS") else {
+            let desktop = control(Arc::new(Screen));
+            let mut worst = 0;
+            for target in std::env::var("NOVA_TEST_TARGETS").expect("falta NOVA_TEST_TARGETS").split(';') {
+                let (name, point) = target.split_once('=').unwrap();
+                let (x, y) = point.split_once(',').unwrap();
+                let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
+                let (hit, seconds, steps, ok) = measure(desktop.clone(), name.into()).await;
+                let off = hit.filter(|_| ok).map_or(1000, |(a, b)| (a - x).abs().max((b - y).abs()));
+                println!("{name} | esperado {x},{y} | señalado {hit:?} | error {off} | {seconds:.0} s | {steps}");
+                worst = worst.max(off);
+            }
+            assert!(worst <= 6, "se desvía {worst} de 1000");
+            return;
+        };
+
+        let scenes: Vec<Scene> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let only = std::env::var("NOVA_TEST_ONLY").unwrap_or_default();
+        let mut summary = Vec::new();
+        for scene in scenes {
+            let file = scene.imagen.file_name().unwrap_or_default().to_string_lossy();
+            if !file.contains(&only) {
+                continue;
+            }
+            let screen = image::open(&scene.imagen).map(|img| control(Arc::new(Png(img.into_rgba8()))));
+            let mut hits = 0;
+            for target in &scene.objetivos {
+                let name = &target.nombre;
+                let (point, seconds, steps, ok) = match &screen {
+                    Ok(source) => measure(source.clone(), name.clone()).await,
+                    Err(error) => (None, 0.0, format!("error de imagen {error:?}"), false),
+                };
+                let correct = ok && match (target.rect, point) {
+                    (None, None) => true,
+                    (Some([l, t, r, b]), Some((x, y))) => {
+                        (l..=r).contains(&f64::from(x)) && (t..=b).contains(&f64::from(y))
+                    }
+                    _ => false,
+                };
+                let status = if correct { "bien" } else { "MAL" };
+                hits += usize::from(correct);
+                let rect = serde_json::to_string(&target.rect).unwrap();
+                println!("{status} {file} | {name} | rect {rect} | punto {point:?} | {seconds:.2} s | {steps}");
+            }
+            summary.push((file.into_owned(), hits, scene.objetivos.len()));
         }
-        // Medio icono de la barra de tareas en una pantalla de 3440 píxeles.
-        assert!(worst <= 6, "se desvía {worst} de 1000");
+        for (file, hits, total) in &summary {
+            println!("Resumen {file} | {hits}/{total}");
+        }
+        assert!(!summary.is_empty(), "ninguna escena seleccionada");
+        assert!(summary.iter().all(|(_, hits, total)| hits == total && *total > 0), "hay escenas sin superar");
     }
 
     #[tokio::test]

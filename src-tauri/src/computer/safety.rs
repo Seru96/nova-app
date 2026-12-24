@@ -74,7 +74,7 @@ const CONFIRMED_KEYS: &[(&str, &str)] = &[
 ];
 
 /// Minúsculas y sin tildes, para comparar textos en español y en inglés.
-fn fold(text: &str) -> String {
+pub(super) fn fold(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| match c {
