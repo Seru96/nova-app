@@ -154,6 +154,24 @@ pub fn load(bytes: &[u8]) -> Result<Vec<Sheet>> {
     Ok(sheets)
 }
 
+/// Valor tal como lo enseña un Excel en español.
+pub fn shown(cell: &Cell) -> String {
+    let (number, format) = match &cell.value {
+        Value::Number(_) if cell.format.is_empty() || cell.format == "@" => return bare(&cell.value).replace('.', ","),
+        Value::Number(number) => (*number, cell.format.as_str()),
+        Value::Date(number) => (*number, if cell.format.is_empty() { "dd/mm/yyyy" } else { cell.format.as_str() }),
+        Value::Bool(flag) => return if *flag { "VERDADERO" } else { "FALSO" }.into(),
+        other => return bare(other),
+    };
+    match ironcalc_base::locale::get_locale("es") {
+        Ok(locale) => {
+            let shown = ironcalc_base::formatter::format::format_number(number, format, locale);
+            if shown.error.is_some() { bare(&cell.value) } else { shown.text }
+        }
+        Err(_) => bare(&cell.value),
+    }
+}
+
 /// Valor sin adornos, para que el modelo calcule o lo copie.
 fn bare(value: &Value) -> String {
     match value {
