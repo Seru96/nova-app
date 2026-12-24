@@ -17,7 +17,7 @@ import {
   Sun,
   Trash2,
   X,
-} from "lucide-react";
+} from "./icons";
 
 import { api } from "../lib/api";
 import type {
@@ -1644,7 +1644,7 @@ export function SettingsView() {
     return (
       <div className="h-full overflow-y-auto bg-page text-ink">
         <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center gap-4 px-4 py-12 text-center">
-          <h1 className="text-lg font-semibold">
+          <h1 className="font-serif text-xl">
             No se pudieron cargar los ajustes
           </h1>
 
@@ -1697,7 +1697,7 @@ export function SettingsView() {
       <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col">
         <div className="min-w-0 flex-1 space-y-6 px-4 pt-6 pb-8 sm:px-6 sm:pt-8">
           <header className="space-y-2">
-            <h1 className="text-2xl font-semibold tracking-tight">
+            <h1 className="font-serif text-3xl">
               Ajustes
             </h1>
 
@@ -2733,7 +2733,7 @@ export function DeviceSettings() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Ajustes</h1>
+        <h1 className="font-serif text-3xl">Ajustes</h1>
         <Section title="Tu ordenador"><Computers settings /></Section>
         <DeviceModelSection />
         <Section title="Apariencia">

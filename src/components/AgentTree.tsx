@@ -1,4 +1,4 @@
-import { Check, ChevronRight, CircleHelp, CircleSlash, LoaderCircle, X } from "lucide-react";
+import { Check, ChevronRight, CircleHelp, CircleSlash, LoaderCircle, X } from "./icons";
 import { useEffect, useState } from "react";
 import type { AgentNode, AgentStatus, AgentStep } from "../lib/protocol";
 import type { TreeNode } from "../lib/state";

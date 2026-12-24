@@ -1,4 +1,4 @@
-import { Cpu } from "lucide-react";
+import { Cpu } from "./icons";
 import { answerModes, answerer, providers } from "../lib/device";
 import { DeviceCloud, ManageUsage } from "./DeviceCloud";
 import { api } from "../lib/api";

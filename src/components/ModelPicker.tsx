@@ -1,4 +1,4 @@
-import { Check, ChevronUp, LoaderCircle } from "lucide-react";
+import { Check, ChevronUp, LoaderCircle } from "./icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { modelMenu } from "../lib/choices";

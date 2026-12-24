@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, KeyRound } from "lucide-react";
+import { Check, KeyRound } from "./icons";
 import { api } from "../lib/api";
 import type { SecretName } from "../lib/protocol";
 import { useStore } from "../store";

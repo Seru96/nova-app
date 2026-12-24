@@ -1,4 +1,4 @@
-import { Download } from "lucide-react";
+import { Download } from "./icons";
 import { useEffect, useRef, useState } from "react";
 import { cellText, columnName, type SaveOption, type SheetPage } from "../lib/documents";
 import { IconButton } from "./ui";
