@@ -322,7 +322,7 @@ mod worker {
                 }
                 Job::Load => {
                     let now = settings.read().unwrap().engine.clone();
-                    match ensure_chat(&backend, &mut chat, &now, &status) {
+                    match ensure_chat(&backend, &mut chat, &now, &vision, &status) {
                         Ok(_) => status(EngineState::Ready, None),
                         Err(error) => status(EngineState::Error, Some(format!("{error:#}"))),
                     }
