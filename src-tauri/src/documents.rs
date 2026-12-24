@@ -66,6 +66,30 @@ fn read_pdf(bytes: &[u8]) -> Result<String> {
     Ok(lines.join("\n").trim().to_string())
 }
 
+/// Se escribe aparte y se cambia al final, para no dejar nunca uno a medias.
+pub(crate) async fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let folder = path.parent().context("la ruta no tiene carpeta")?;
+    tokio::fs::create_dir_all(folder).await.with_context(|| format!("no se pudo crear {}", folder.display()))?;
+    let part = folder.join(format!(".nova-{}.tmp", crate::protocol::new_id()));
+    let written = async {
+        tokio::fs::write(&part, bytes).await?;
+        if let Ok(data) = tokio::fs::metadata(path).await {
+            tokio::fs::set_permissions(&part, data.permissions()).await?;
+        }
+        tokio::fs::rename(&part, path).await
+    }
+    .await;
+    if let Err(error) = written {
+        let _ = tokio::fs::remove_file(&part).await;
+        // Word y Excel bloquean en Windows lo que tienen abierto.
+        if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+            bail!("{} está abierto en otro programa o protegido. Pide al usuario que lo cierre.", path.display());
+        }
+        return Err(error).with_context(|| format!("no se pudo escribir {}", path.display()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

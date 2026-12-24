@@ -13,7 +13,13 @@ describe("vista previa", () => {
     expect(view("diagram", "Logo", '<?xml version="1.0"?>\n<!-- a -->\n<svg viewBox="0 0 1 1"/>')).toBe("svg");
     expect(view("diagram", "Flujo", "flowchart TD\n A-->B")).toBe("mermaid");
     expect(view("diagram", "Dibujo", "+--+")).toBe("code");
-    expect(view("document", "Notas de datos.csv", "# Hola")).toBe("text");
+    expect(view("document", "Notas de datos.csv", "# Hola")).toBe("docx");
+    const note = { kind: "document", title: "Hola", language: null, content: "Texto" } as const;
+    expect(viewerOf(note, true)).toBe("text");
+    expect(viewerOf({ ...note, path: "hola.md" })).toBe("text");
+    expect(view("word", "a.docx")).toBe("docx");
+    expect(view("pdf", "a.pdf")).toBe("pdf");
+    expect(view("email", "a")).toBe("text");
     expect(view("code", "app.py")).toBe("code");
   });
 

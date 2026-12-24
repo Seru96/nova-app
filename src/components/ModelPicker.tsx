@@ -167,7 +167,7 @@ export function ModelPicker() {
               {computer && (
                 <button type="button" role="menuitem" className={row} onClick={() => {
                   close();
-                  useStore.setState({ view: "settings", findingModels: true });
+                  useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: true }));
                 }}>
                   Buscar más modelos
                 </button>

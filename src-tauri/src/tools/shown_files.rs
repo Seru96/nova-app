@@ -94,7 +94,7 @@ impl ToolContext<'_> {
     }
 
     /// El mismo archivo en la misma conversación es una versión nueva.
-    fn known(&self, path: &Path) -> Result<Option<Artifact>> {
+    pub(super) fn known(&self, path: &Path) -> Result<Option<Artifact>> {
         let id = self.brain.store.file_artifact(self.conversation_id, path)?;
         let path = path.to_string_lossy();
         let artifacts = self.brain.store.artifacts(self.conversation_id)?;

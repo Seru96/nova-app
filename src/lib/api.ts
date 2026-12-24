@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { DocumentFormat } from "./documents";
 import type {
   AnswerMode,
+  Artifact,
   AppInfo,
   ChatMessage,
   ClientMessage,
@@ -28,6 +29,10 @@ function request<T>(method: string, path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
+  readDocument: (id: string, format?: "docx") => invoke<ArrayBuffer>("read_document", { id, format }),
+  setEditing: (editing: boolean) => invoke<void>("set_editing", { editing }),
+  updateWord: (id: string, base: string, base64: string, copy: boolean) =>
+    request<Artifact>("PUT", `artifacts/${id}/file`, { base, base64, copy }),
   // Este dispositivo
   appInfo: () => invoke<AppInfo>("app_info"),
   connectionState: () => invoke<ConnectionState>("connection_state"),

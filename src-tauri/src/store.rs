@@ -310,6 +310,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn forget_file(&self, id: &str) -> Result<()> {
+        self.db().execute("DELETE FROM artifact_files WHERE artifact_id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn file(&self, artifact_id: &str) -> Result<Option<(PathBuf, Vec<u8>)>> {
         let found = self
             .db()

@@ -245,7 +245,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/messages", post(message).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/images/{id}", get(image))
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
-        .route("/artifacts/{id}/file", get(artifact_file))
+        .route("/artifacts/{id}/file", get(artifact_file).put(update_word).layer(DefaultBodyLimit::max(WORD_BODY)))
         .route("/artifacts/{id}/open", post(open_artifact))
         .route("/conversations/{id}/import", post(import_conversation))
         .route("/settings", get(read_settings).put(write_settings))
@@ -374,6 +374,95 @@ async fn artifact_file(
         }
     };
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+const WORD_BODY: usize = (crate::documents::MAX_DOCUMENT_BYTES as usize).div_ceil(3) * 4 + 1024;
+
+#[derive(Deserialize)]
+struct WordUpdate {
+    base64: String,
+    base: String,
+    #[serde(default)]
+    copy: bool,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+async fn update_word(State(server): App, Path(id): Path<String>, Json(edit): Json<WordUpdate>) -> Api<Json<Artifact>> {
+    use crate::documents::{replace_file, MAX_DOCUMENT_BYTES};
+    use base64::engine::general_purpose::STANDARD;
+
+    let invalid = || ApiError(StatusCode::BAD_REQUEST, "No es un documento de Word válido.".into());
+    let gone = || ApiError(StatusCode::NOT_FOUND, "Ese documento ya no existe.".into());
+    let changed =
+        || ApiError(StatusCode::CONFLICT, "El documento ha cambiado en el ordenador desde que lo abriste.".into());
+    let bytes = STANDARD.decode(edit.base64).map_err(|_| invalid())?;
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "El documento es demasiado grande.".into()));
+    }
+    let content = crate::office::word::read(&bytes).map_err(|_| invalid())?;
+
+    // Dos dispositivos pueden intentar guardar a partir de la misma versión.
+    static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SAVING.lock().await;
+    let brain = &server.brain;
+    let store = &brain.store;
+    let mut artifact = store.artifact(&id)?.ok_or_else(gone)?;
+    let path = match artifact.kind {
+        ArtifactKind::Word => {
+            let path = PathBuf::from(store.file_path(&id)?.or(artifact.path.take()).ok_or_else(gone)?);
+            if edit.copy {
+                artifact.id = new_id();
+                let folder = path.parent().ok_or_else(gone)?;
+                let stem = path.file_stem().ok_or_else(gone)?.to_string_lossy();
+                crate::write_numbered(folder, &stem, "docx", &bytes, 2)?
+            } else {
+                match tokio::fs::read(&path).await {
+                    Ok(current) if digest(&current) != edit.base => return Err(changed()),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        if store.file(&id)?.is_none_or(|(_, saved)| digest(&saved) != edit.base) {
+                            return Err(gone());
+                        }
+                    }
+                    Err(error) => return Err(anyhow::Error::from(error).into()),
+                }
+                replace_file(&path, &bytes).await?;
+                path
+            }
+        }
+        ArtifactKind::Document if artifact.path.is_none() => {
+            if !edit.copy && digest(artifact.content.as_bytes()) != edit.base {
+                return Err(changed());
+            }
+            if edit.copy {
+                artifact.id = new_id();
+            }
+            let folder = brain.settings().workspace(&brain.data_dir);
+            let title = artifact.title.trim().trim_end_matches(".docx").trim_matches('.');
+            let name: String = title.chars().take(100).collect();
+            crate::write_new(
+                &folder,
+                &format!("{}.docx", if name.is_empty() { "Documento" } else { name.as_str() }),
+                &bytes,
+            )?
+        }
+        _ => return Err(invalid()),
+    };
+    artifact.title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    artifact.path = Some(path.to_string_lossy().into_owned());
+    artifact.external = true;
+    artifact.content = content;
+    artifact.kind = ArtifactKind::Word;
+    artifact.preview = None;
+    artifact.language = None;
+    artifact.updated_at = chrono::Utc::now();
+    store.save_artifact(&artifact)?;
+    store.forget_file(&artifact.id)?;
+    brain.emit(ServerEvent::ArtifactCompleted { artifact: artifact.clone() });
+    Ok(Json(artifact))
 }
 
 /// Abre el archivo en la pantalla del Nodo Cerebro, con su programa habitual.
@@ -754,6 +843,69 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("no ha llegado {kind}"))
+    }
+
+    #[tokio::test]
+    async fn saves_word_without_overwriting_other_edits() {
+        let test = TestBrain::new(&[]);
+        let (server, url) = start(&test).await;
+        let store = &test.brain.store;
+        let conversation = Conversation { id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
+        store.save_conversation(&conversation).unwrap();
+        let artifact = Artifact {
+            id: "a".into(),
+            conversation_id: "c".into(),
+            title: "informe.docx".into(),
+            kind: ArtifactKind::Word,
+            language: None,
+            preview: None,
+            path: None,
+            external: false,
+            content: "# Informe\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |".into(),
+            updated_at: chrono::Utc::now(),
+        };
+        store.save_artifact(&artifact).unwrap();
+        let path = test.folder.path().join("informe.docx");
+        store.save_file("a", &path, b"original").unwrap();
+        store.save_artifact(&Artifact { id: "b".into(), kind: ArtifactKind::Document, ..artifact }).unwrap();
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let data = crate::office::compose::create("Nuevo texto", "t", false).unwrap();
+        let put = |id: &str, base: &[u8], bytes: &[u8], copy: bool| {
+            http.put(format!("{url}/api/v1/artifacts/{id}/file")).json(&json!({
+                "base": digest(base), "base64": base64::engine::general_purpose::STANDARD.encode(bytes), "copy": copy
+            }))
+        };
+        let save = |id: &str, base: &[u8], bytes: &[u8], copy: bool| {
+            put(id, base, bytes, copy).bearer_auth(server.token()).send()
+        };
+        assert_eq!(put("a", b"original", &data, false).send().await.unwrap().status(), 401);
+        assert_eq!(save("a", b"otra", &data, false).await.unwrap().status(), 404);
+        assert_eq!(save("a", b"original", b"roto", false).await.unwrap().status(), 400);
+        assert!(!path.exists());
+        assert_eq!(save("a", b"original", &data, false).await.unwrap().status(), 200);
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert!(store.file("a").unwrap().is_none());
+        std::fs::write(&path, b"externo").unwrap();
+        assert_eq!(save("a", &data, &data, false).await.unwrap().status(), 409);
+        let copy = save("a", b"original", &data, true).await.unwrap().json::<Artifact>().await.unwrap();
+        assert_ne!(copy.id, "a");
+        assert_eq!(copy.title, "informe (2).docx");
+        let another = save("a", &data, &data, true).await.unwrap().json::<Artifact>().await.unwrap();
+        assert_eq!(another.title, "informe (3).docx");
+        assert_eq!(std::fs::read(&path).unwrap(), b"externo");
+        assert_eq!(save("a", b"externo", &data, false).await.unwrap().status(), 200);
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert!(!store.wrote_file(&path, &data).unwrap());
+        assert!(store.file("a").unwrap().is_none());
+        let saved = store.artifact("a").unwrap().unwrap();
+        assert!(saved.external && saved.content.contains("Nuevo texto"));
+        let text = store.artifact("b").unwrap().unwrap().content;
+        assert_eq!(save("b", b"anterior", &data, false).await.unwrap().status(), 409);
+        assert_eq!(save("b", text.as_bytes(), &data, false).await.unwrap().status(), 200);
+        let converted = store.artifact("b").unwrap().unwrap();
+        assert!(converted.external && converted.kind == ArtifactKind::Word);
+        assert_eq!(std::fs::read(converted.path.unwrap()).unwrap(), data);
     }
 
     #[tokio::test]

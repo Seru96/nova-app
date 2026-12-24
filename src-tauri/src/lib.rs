@@ -459,6 +459,25 @@ fn save_artifact(app: AppHandle, name: String, content: String) -> CommandResult
     save_download(&app, &name, &artifact_bytes(&content).map_err(shown)?)
 }
 
+/// Los bytes de un documento, para enseñarlo dentro de Nova.
+#[tauri::command]
+async fn read_document(
+    client: State<'_, Arc<RemoteClient>>,
+    id: String,
+    format: Option<String>,
+) -> CommandResult<tauri::ipc::Response> {
+    let query = format.map(|format| format!("?format={format}")).unwrap_or_default();
+    client.download(&format!("artifacts/{id}/file{query}")).await.map(tauri::ipc::Response::new).map_err(shown)
+}
+
+/// Hay un Word abierto para editar: cerrar la ventana pregunta antes.
+pub static EDITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn set_editing(editing: bool) {
+    EDITING.store(editing, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Descarga un documento del Nodo Cerebro. Con `format`, convertido antes a Word, PDF o Excel.
 #[tauri::command]
 async fn save_document(
@@ -493,7 +512,6 @@ fn artifact_bytes(content: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Nunca pisa un archivo: si el nombre existe, añade un número.
 fn write_new(folder: &std::path::Path, name: &str, content: &[u8]) -> anyhow::Result<std::path::PathBuf> {
-    use std::io::Write;
     let name: String = name
         .chars()
         .map(|character| if character.is_control() || r#"\/:*?"<>|"#.contains(character) { '-' } else { character })
@@ -502,8 +520,19 @@ fn write_new(folder: &std::path::Path, name: &str, content: &[u8]) -> anyhow::Re
     let name = std::path::Path::new(name.trim().trim_matches('.'));
     let stem = name.file_stem().and_then(|stem| stem.to_str()).unwrap_or("nova");
     let extension = name.extension().and_then(|extension| extension.to_str()).unwrap_or("txt");
+    write_numbered(folder, stem, extension, content, 0)
+}
+
+fn write_numbered(
+    folder: &std::path::Path,
+    stem: &str,
+    extension: &str,
+    content: &[u8],
+    first: usize,
+) -> anyhow::Result<std::path::PathBuf> {
+    use std::io::Write;
     std::fs::create_dir_all(folder)?;
-    for number in 0..1000 {
+    for number in first..1000 {
         let suffix = if number == 0 { String::new() } else { format!(" ({number})") };
         let path = folder.join(format!("{stem}{suffix}.{extension}"));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -655,6 +684,8 @@ pub fn run() {
             pick_paths,
             preview_page,
             save_artifact,
+            read_document,
+            set_editing,
             save_document,
         ])
         .setup(setup)
