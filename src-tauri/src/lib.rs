@@ -11,6 +11,7 @@ macro_rules! desktop_modules {
 
 desktop_modules!(
     agent_loop,
+    autonomy,
     brain,
     chat,
     cloud_engines,

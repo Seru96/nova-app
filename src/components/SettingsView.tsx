@@ -1997,11 +1997,28 @@ export function SettingsView() {
                 />
 
                 <Toggle
+                  label="Modo automático"
+                  hint="El agente trabaja sin pedirte permiso en lo cotidiano. Siempre te preguntará antes de borrar, pagar, enviar correos, instalar programas, tocar claves o cambiar archivos tuyos fuera de la carpeta de trabajo. Si no respondes en 15 minutos, no lo hace y sigue con lo demás. Reduce el riesgo, no lo elimina."
+                  checked={agent.auto_mode}
+                  onChange={(auto_mode) =>
+                    updateAgent(
+                      auto_mode
+                        ? { auto_mode, approve_all_commands: false }
+                        : { auto_mode },
+                    )
+                  }
+                />
+
+                <Toggle
                   label="Pedir permiso para todos los comandos"
                   hint="Nova te pedirá confirmación antes de ejecutar cada comando."
                   checked={agent.approve_all_commands}
                   onChange={(approve_all_commands) =>
-                    updateAgent({ approve_all_commands })
+                    updateAgent(
+                      approve_all_commands
+                        ? { approve_all_commands, auto_mode: false }
+                        : { approve_all_commands },
+                    )
                   }
                 />
 

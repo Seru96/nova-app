@@ -33,6 +33,10 @@ pub struct RunState {
     /// Se han leído datos personales.
     pub private: AtomicBool,
     pub approved_hosts: Mutex<HashSet<String>>,
+    /// Comandos exactos que el usuario ya ha aprobado (solo en modo automático).
+    pub approved_commands: Mutex<HashSet<String>>,
+    /// Se han escrito archivos después de leer textos de terceros.
+    pub mixed: AtomicBool,
     pub artifacts: Mutex<Vec<String>>,
 }
 
@@ -203,6 +207,13 @@ impl Executor {
         } else {
             ""
         };
+        let auto = if self.brain.settings().agent.auto_mode {
+            "\n- El usuario ha activado el modo automático y puede no estar delante. No uses ask_user para confirmar ni \
+             para detalles: elige lo más razonable y dilo en el resultado. Si una acción no se permite, sigue con lo \
+             demás y cuenta qué ha quedado pendiente."
+        } else {
+            ""
+        };
         format!(
             "Eres el agente autónomo de Nova y trabajas en el equipo del usuario ({os}). Cumples el objetivo dando un \
              paso cada vez.\n\n\
@@ -223,7 +234,7 @@ impl Executor {
              - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
              la página o abre su portada.\n\
              - Si el usuario rechaza una acción, no busques otra forma de hacerla.\n\
-             - La carpeta de trabajo es {workspace}. Crea ahí los archivos salvo que te pidan otra cosa.\n\n{note}",
+             - La carpeta de trabajo es {workspace}. Crea ahí los archivos salvo que te pidan otra cosa.{auto}\n\n{note}",
             os = std::env::consts::OS,
             tools = self.toolbox.describe(),
             workspace = self.toolbox.workspace.display(),

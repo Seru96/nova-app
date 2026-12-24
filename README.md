@@ -98,6 +98,28 @@ La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.
   de leerlos, las acciones con efectos necesitan tu aprobación.
 - Enviar un correo siempre necesita tu aprobación.
 
+### Modo automático
+
+Se activa en **Ajustes → Agente** y viene apagado. Con él, el agente no pregunta
+en lo cotidiano: comandos habituales dentro de la carpeta de trabajo, compilar y
+probar un proyecto, o crear documentos nuevos en tus carpetas.
+
+Sigue preguntando siempre antes de:
+
+- borrar, o modificar archivos que ya existen fuera de la carpeta de trabajo;
+- pagar, enviar correos o publicar;
+- instalar programas, cambiar el sistema o usar privilegios;
+- leer claves o tocar los ajustes de Nova;
+- abrir una web nueva después de leer datos tuyos;
+- ejecutar código escrito después de leer un correo, una web o la pantalla;
+- usar un servidor MCP que no hayas marcado como de confianza.
+
+Estos límites son reglas fijas (`autonomy.rs`, `tools.rs` y `computer/safety.rs`):
+no los decide el modelo, así que un correo malicioso no puede convencerlo de
+saltárselos. Reconocen los comandos por su forma, así que reducen el riesgo pero
+no lo eliminan. Si no respondes en 15 minutos, la acción no se hace y el agente
+sigue con lo demás. En la pantalla, `Esc` dos veces lo para todo.
+
 El agente ejecuta órdenes con los permisos de tu usuario: no hay un entorno
 aislado. Lee lo que apruebas.
 
@@ -143,6 +165,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `client.rs` | Cliente remoto, compartido con iOS |
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
+| `autonomy.rs` | Límites del modo automático |
 | `computer/` | Captura, ratón, teclado y seguridad del control de pantalla |
 | `proactive_watcher.rs`, `email/`, `oauth.rs` | Vigilancia del correo |
 | `mobile_bridge.rs`, `telegram.rs` | Avisos |
