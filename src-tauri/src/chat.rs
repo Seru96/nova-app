@@ -28,8 +28,9 @@ Los de tipo «diagram» se escriben en SVG y los de tipo «html» son una págin
 la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. Para cambiar un artefacto anterior, \
 escríbelo entero otra vez con el mismo título.
 
-En este modo no puedes ejecutar nada en el equipo. Si hace falta actuar (archivos, comandos, correo, pantalla), dile \
-al usuario que active el modo Agente.";
+En este modo no puedes ejecutar nada en el equipo ni enseñar imágenes de internet. Si hace falta actuar (abrir \
+aplicaciones o páginas, buscar imágenes, archivos, comandos, correo, pantalla), dile al usuario que active el modo \
+Agente, que sí puede hacerlo.";
 
 /// Estimación prudente: en español salen algo más de tres letras por token.
 pub fn estimate_tokens(text: &str) -> usize {
@@ -117,7 +118,11 @@ impl ReplyWriter {
                     id,
                     conversation_id: self.message.conversation_id.clone(),
                     title,
-                    kind: ArtifactKind::parse(&kind),
+                    kind: match ArtifactKind::parse(&kind) {
+                        // Una imagen no se puede escribir como texto.
+                        ArtifactKind::Image => ArtifactKind::Document,
+                        kind => kind,
+                    },
                     language,
                     content: String::new(),
                     updated_at: Utc::now(),
@@ -173,7 +178,9 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize) -> Result<Ve
             if !text.contains(&mark) {
                 continue;
             }
-            let shown = if expanded.contains(&artifact.id.as_str()) {
+            let shown = if artifact.kind == ArtifactKind::Image {
+                format!("[imagen enseñada al usuario: «{}»]", artifact.title)
+            } else if expanded.contains(&artifact.id.as_str()) {
                 format!("[versión anterior de «{}»]", artifact.title)
             } else {
                 expanded.push(&artifact.id);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fileName } from "../components/Artifact";
+import { fileName, imageSource } from "../components/Artifact";
+import { withPaths } from "../components/Chat";
 import type { AgentNode, ChatMessage, ServerEvent, Snapshot } from "./protocol";
 import { buildTrees, emptyBrain, reduce, segments } from "./state";
 
@@ -87,5 +88,20 @@ describe("fileName", () => {
     expect(fileName({ title: "a/b: c", kind: "code", language: "Rust" })).toBe("a-b- c.rs");
     expect(fileName({ title: "main.py", kind: "code", language: null })).toBe("main.py");
     expect(fileName({ title: "Informe", kind: "document", language: null })).toBe("Informe.md");
+  });
+});
+
+describe("imágenes y archivos", () => {
+  it("solo enseña imágenes preparadas por Nova", () => {
+    const content = "data:image/jpeg;base64,AA";
+    expect(imageSource({ kind: "image", content })).toBe(content);
+    expect(imageSource({ kind: "image", content: "https://x.com/a.png" })).toBeNull();
+    expect(imageSource({ kind: "image", content: "data:image/svg+xml;base64,AA" })).toBeNull();
+    expect(fileName({ title: "foto.webp", kind: "image", language: null, content })).toBe("foto.jpg");
+  });
+
+  it("escribe las rutas en el mensaje", () => {
+    expect(withPaths("Resume", [])).toBe("Resume");
+    expect(withPaths("Resume", ["/a/b.pdf"])).toBe("Resume\n\nArchivos y carpetas que te doy:\n- /a/b.pdf");
   });
 });

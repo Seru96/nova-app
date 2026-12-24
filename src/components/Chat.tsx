@@ -1,14 +1,14 @@
-import { ArrowUp, FileText, LoaderCircle, OctagonX, Square } from "lucide-react";
+import { ArrowUp, File, FileText, Folder, LoaderCircle, OctagonX, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
-import { kindNames } from "./Artifact";
+import { imageSource, kindNames } from "./Artifact";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
-import { Button } from "./ui";
+import { Button, IconButton } from "./ui";
 
 const NO_MESSAGES: ChatMessage[] = [];
 
@@ -101,6 +101,17 @@ function ArtifactLink({ id }: { id: string }) {
   const writing = useStore((state) => state.brain.writing.includes(id));
   const openArtifact = useStore((state) => state.openArtifact);
   if (!artifact) return null;
+  const image = imageSource(artifact);
+  if (image) {
+    return (
+      <figure className="w-fit max-w-full space-y-1.5">
+        <button type="button" aria-label={`Ampliar ${artifact.title}`} onClick={() => openArtifact(id)} className="block max-w-full">
+          <img src={image} alt={artifact.title} className="max-h-96 max-w-full rounded-xl border border-line" />
+        </button>
+        <figcaption className="text-sm text-soft">{artifact.title}</figcaption>
+      </figure>
+    );
+  }
   return (
     <button
       type="button"
@@ -140,11 +151,22 @@ function Screen({ frame }: { frame: ComputerFrame }) {
   );
 }
 
+/** Las rutas van escritas en el mensaje: el agente las lee con sus herramientas. */
+export function withPaths(text: string, paths: string[]): string {
+  if (paths.length === 0) return text;
+  const intro = text || "Mira lo que te doy y dime qué contiene.";
+  return `${intro}\n\nArchivos y carpetas que te doy:\n${paths.map((path) => `- ${path}`).join("\n")}`;
+}
+
 function Composer({ runId }: { runId: string | null }) {
   const mode = useStore((state) => state.mode);
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
+  const attempt = useStore((state) => state.attempt);
+  // Desde otro dispositivo, el selector enseñaría los archivos equivocados.
+  const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
+  const [paths, setPaths] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -157,11 +179,23 @@ function Composer({ runId }: { runId: string | null }) {
 
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || runId) return;
+    if ((!message && paths.length === 0) || sending || runId) return;
     setSending(true);
-    if (await sendChat(message)) setText("");
+    if (await sendChat(withPaths(message, paths))) {
+      setText("");
+      setPaths([]);
+    }
     setSending(false);
   };
+
+  const pick = (folders: boolean) =>
+    attempt(async () => {
+      const chosen = await api.pickPaths(folders);
+      if (chosen.length === 0) return;
+      setPaths((known) => [...new Set([...known, ...chosen])]);
+      // Solo el agente puede leer archivos.
+      setMode("agent");
+    });
 
   return (
     <form
@@ -172,6 +206,18 @@ function Composer({ runId }: { runId: string | null }) {
       }}
     >
       <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
+        {paths.length > 0 && (
+          <ul aria-label="Archivos y carpetas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
+            {paths.map((path) => (
+              <li key={path} title={path} className="flex max-w-full items-center rounded-lg border border-line pl-3 text-sm">
+                <span className="truncate">{path.split(/[\\/]/).filter(Boolean).at(-1) ?? path}</span>
+                <IconButton label={`Quitar ${path}`} onClick={() => setPaths(paths.filter((other) => other !== path))}>
+                  <X size={16} />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        )}
         <textarea
           ref={box}
           rows={1}
@@ -189,19 +235,31 @@ function Composer({ runId }: { runId: string | null }) {
           className="block w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-soft"
         />
         <div className="flex items-center justify-between gap-2">
-          <div role="radiogroup" aria-label="Modo" className="flex rounded-lg bg-side p-0.5">
-            {(["chat", "agent"] as const).map((option) => (
-              <button
-                key={option}
-                type="button"
-                role="radio"
-                aria-checked={mode === option}
-                onClick={() => setMode(option)}
-                className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
-              >
-                {option === "chat" ? "Chat" : "Agente"}
-              </button>
-            ))}
+          <div className="flex items-center gap-1">
+            <div role="radiogroup" aria-label="Modo" className="flex rounded-lg bg-side p-0.5">
+              {(["chat", "agent"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === option}
+                  onClick={() => setMode(option)}
+                  className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
+                >
+                  {option === "chat" ? "Chat" : "Agente"}
+                </button>
+              ))}
+            </div>
+            {here && (
+              <>
+                <IconButton label="Dar archivos" onClick={() => void pick(false)}>
+                  <File size={18} />
+                </IconButton>
+                <IconButton label="Dar una carpeta" onClick={() => void pick(true)}>
+                  <Folder size={18} />
+                </IconButton>
+              </>
+            )}
           </div>
           {runId ? (
             <Button variant="secondary" icon={<Square size={14} fill="currentColor" aria-hidden />} onClick={() => cancelRun(runId)}>
@@ -211,7 +269,7 @@ function Composer({ runId }: { runId: string | null }) {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={!text.trim() || sending}
+              disabled={(!text.trim() && paths.length === 0) || sending}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
