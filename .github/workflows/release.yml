@@ -57,6 +57,8 @@ jobs:
             ID="$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
               -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Nova $TAG" \
               -F draft=true -F generate_release_notes=true --jq .id)"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/releases/$ID" -X PATCH -f target_commitish="$GITHUB_SHA" --silent
           fi
           echo "id=$ID" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"

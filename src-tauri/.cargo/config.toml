@@ -1,7 +1,9 @@
 # Windows: el runtime de C va dentro del .exe, así Nova arranca sin instalar
-# Visual C++ Redistributable. LLAMA_STATIC_CRT aplica lo mismo a llama.cpp.
+# Visual C++ Redistributable. llama.cpp tiene que usar el mismo runtime que Rust:
+# LLAMA_STATIC_CRT solo admite "1", y CMake pone el dinámico si no se le indica otro.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [env]
-LLAMA_STATIC_CRT = "true"
+LLAMA_STATIC_CRT = "1"
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
