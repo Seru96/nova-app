@@ -7,13 +7,14 @@ use crate::attachments::Attachments;
 use crate::brain::Brain;
 use crate::client::is_tailscale;
 use crate::mobile_bridge::Bridge;
+use crate::model_search::Sort;
 use crate::models::Models;
 use crate::protocol::*;
 use crate::secrets::Secrets;
 use crate::settings::{ServerSettings, Settings};
 use anyhow::{Context, Result};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -244,7 +245,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/secrets/{name}", put(write_secret))
         .route("/accounts/{id}", delete(delete_account))
         .route("/accounts/{provider}/connect", post(connect_account))
-        .route("/models", get(list_models))
+        .route("/models", get(list_models).post(install_found_model))
+        .route("/models/search", get(search_models))
+        .route("/models/details", get(model_details))
         .route("/models/{id}", post(install_model).delete(cancel_model))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", delete(delete_memory))
@@ -391,6 +394,38 @@ async fn delete_account(State(server): App, Path(id): Path<String>) -> Api<Json<
 
 async fn list_models(State(server): App) -> Api<impl IntoResponse> {
     Ok(Json(server.models.list()?))
+}
+
+#[derive(Deserialize)]
+struct ModelQuery {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    sort: Sort,
+}
+
+async fn search_models(State(server): App, Query(query): Query<ModelQuery>) -> Api<impl IntoResponse> {
+    Ok(Json(server.models.search(&query.text, query.sort).await?))
+}
+
+#[derive(Deserialize)]
+struct RepoQuery {
+    repo: String,
+}
+
+async fn model_details(State(server): App, Query(query): Query<RepoQuery>) -> Api<impl IntoResponse> {
+    Ok(Json(server.models.details(&query.repo).await?))
+}
+
+#[derive(Deserialize)]
+struct FoundModel {
+    repo: String,
+    variant: String,
+}
+
+async fn install_found_model(State(server): App, Json(model): Json<FoundModel>) -> Api<Json<Value>> {
+    let id = server.models.install_found(&model.repo, &model.variant).await?;
+    Ok(Json(json!({ "id": id })))
 }
 
 async fn install_model(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {

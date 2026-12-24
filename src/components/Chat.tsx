@@ -265,6 +265,9 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   // Desde otro dispositivo, el selector enseñaría los archivos equivocados.
   const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
   const [paths, setPaths] = useState<string[]>([]);
+  // Hasta que llega el estado del Nodo Cerebro no se sabe si hay modelo.
+  const noModel = useStore((state) => state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
+  const downloading = useStore((state) => Object.values(state.brain.downloads).some((item) => !item.done));
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -277,7 +280,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
 
   const send = async () => {
     const message = text.trim();
-    if ((!message && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || runId || problem) return;
+    if ((!message && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || runId || noModel || problem) return;
     setSending(true);
     const sent = await sendChat(
       withPaths(message, paths),
@@ -309,6 +312,18 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
         void send();
       }}
     >
+      {noModel && (
+        <div role="status" className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-2 text-sm">
+          <p className="min-w-0 flex-1 basis-60 text-warn">
+            {downloading
+              ? "Nova podrá responderte cuando termine de descargar el modelo."
+              : "Nova necesita un modelo para responderte. Descarga uno o añade una clave de API."}
+          </p>
+          <Button onClick={() => useStore.setState({ view: "settings", findingModels: !downloading })}>
+            {downloading ? "Ver la descarga" : "Elegir modelo"}
+          </Button>
+        </div>
+      )}
       <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         {(attachments.length > 0 || preparing > 0) && (
           <ul aria-label="Adjuntos" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
@@ -426,7 +441,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || problem !== null}
+              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || problem !== null}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
