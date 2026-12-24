@@ -36,7 +36,7 @@ cargo tauri ios open
 
 `ios init` crea el proyecto en `src-tauri/gen/apple`. Esa carpeta no está en Git:
 se puede borrar y volver a crear cuando quieras. `ios init` pone el logotipo de
-Tauri, así que después de cada uno ejecuta `npm run ios:icons` para poner el búho de Nova.
+Tauri, así que después de cada uno ejecuta `npm run ios:icons` para poner el icono de Nova.
 
 `ios open` abre Xcode y **se queda en marcha en la terminal**. No la cierres
 mientras compilas: Xcode le pide a ese proceso la parte escrita en Rust.

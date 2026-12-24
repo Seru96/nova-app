@@ -1,4 +1,4 @@
-// Dibuja el búho de Nova y genera con él todos los iconos: `npm run icons`.
+// Genera todos los iconos de Nova con el dibujo de src/logo.json: `npm run icons`.
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,31 +10,28 @@ const icons = join(root, "src-tauri/icons");
 const cli = join(root, "node_modules/@tauri-apps/cli/tauri.js");
 const work = mkdtempSync(join(tmpdir(), "nova-icons-"));
 
-const BODY =
-  "M272 206C338 250 420 268 512 268S686 250 752 206C784 272 796 352 796 456V542C796 710 670 830 512 830S228 710 228 542V456C228 352 240 272 272 206Z";
+const logo = JSON.parse(readFileSync(join(root, "src/logo.json"), "utf8"));
+const LIGHT = { from: "#fff", to: "#ececee", ink: "#000", edge: "#000" };
+const DARK = { from: "#2a2a2c", to: "#000", ink: "#fff", edge: "#fff" };
 
-const outline = (color, width, shapes) =>
-  `<g fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round">${shapes}</g>`;
+// El trazo original mide 9. En tamaños pequeños se pierde, así que ahí engorda.
+const LARGE_LINE = { stroke: 9, scale: 2.6 };
+const MEDIUM_LINE = { stroke: 12, scale: 2.7 };
+const SMALL_LINE = { stroke: 17, scale: 3.1 };
 
-const owl = (color) =>
-  outline(color, 44, `<path d="${BODY}"/><circle cx="394" cy="452" r="82"/><circle cx="630" cy="452" r="82"/>`) +
-  `<path d="M480 560H544L512 604Z" fill="${color}" stroke="${color}" stroke-width="24" stroke-linejoin="round"/>`;
-
-// Por debajo de 48 px los aros se emborronan: trazo más grueso y ojos macizos.
-const smallOwl = (color) =>
-  outline(color, 78, `<path d="${BODY}"/>`) +
-  `<g fill="${color}"><circle cx="388" cy="470" r="76"/><circle cx="636" cy="470" r="76"/>` +
-  `<path d="M476 590H548L512 640Z" stroke="${color}" stroke-width="30" stroke-linejoin="round"/></g>`;
-
-/** Coloca el búho, centrado y a escala, sobre un fondo opcional. */
-function svg(drawing, { scale, tile }) {
+/** Coloca el dibujo, centrado, sobre una baldosa opcional. */
+function svg({ stroke, scale }, { colors = LIGHT, tile } = {}) {
+  const box = tile && `x="${tile.inset}" y="${tile.inset}" width="${1024 - 2 * tile.inset}" height="${1024 - 2 * tile.inset}" rx="${tile.radius}"`;
+  // El borde separa la baldosa de un fondo de su mismo color; iOS recorta la suya.
+  const edge = tile?.radius ? ` stroke="${colors.edge}" stroke-opacity=".12" stroke-width="6"` : "";
   const background = tile
-    ? `<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#2a2a2c"/><stop offset="1"/></linearGradient></defs>` +
-      `<rect x="${tile.inset}" y="${tile.inset}" width="${1024 - 2 * tile.inset}" height="${1024 - 2 * tile.inset}" rx="${tile.radius}" fill="url(#g)"/>`
+    ? `<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="${colors.from}"/><stop offset="1" stop-color="${colors.to}"/></linearGradient></defs>` +
+      `<rect ${box} fill="url(#g)"${edge}/>`
     : "";
+  const [x, y] = logo.center;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${background}` +
-    `<g transform="translate(512 512) scale(${scale}) translate(-512 -518)">${drawing}</g></svg>\n`
+    `<path transform="translate(512 512) scale(${scale}) translate(${-x} ${-y})" d="${logo.path}" fill="none" stroke="${colors.ink}" stroke-width="${stroke}" stroke-miterlimit="10"/></svg>\n`
   );
 }
 
@@ -68,40 +65,76 @@ function ico(images) {
   return Buffer.concat([header, ...images.map(({ data }) => data)]);
 }
 
+/** Un .icns es una cabecera y bloques de tipo, longitud y datos. */
+function icnsBlocks(file) {
+  const data = readFileSync(file);
+  const blocks = [];
+  for (let at = 8; at < data.length; at += data.readUInt32BE(at + 4)) {
+    blocks.push(data.subarray(at, at + data.readUInt32BE(at + 4)));
+  }
+  return blocks;
+}
+
 try {
-  const rounded = { inset: 0, radius: 229 };
-  const app = svg(owl("#fff"), { scale: 0.9, tile: rounded });
+  const rounded = { inset: 3, radius: 226 };
   const SMALL = [16, 20, 24, 32, 40];
-  const LARGE = [48, 64, 128, 256];
+  const MEDIUM = [48, 64];
+  const LARGE = [128, 256];
 
   // Windows y Linux: baldosa redondeada.
-  const base = render("app", app);
-  const large = render("large", app, ...pngs(LARGE));
-  const small = render("small", svg(smallOwl("#fff"), { scale: 1.2, tile: rounded }), ...pngs(SMALL));
-  for (const file of ["32x32", "64x64", "128x128", "128x128@2x", "icon", "StoreLogo", ...[30, 44, 71, 89, 107, 142, 150, 284, 310].map((n) => `Square${n}x${n}Logo`)]) {
-    cpSync(join(base, `${file}.png`), join(icons, `${file}.png`));
+  const base = render("app", svg(LARGE_LINE, { tile: rounded }));
+  const medium = render("medium", svg(MEDIUM_LINE, { tile: rounded }));
+  const small = render("small", svg(SMALL_LINE, { tile: rounded }));
+  const pick = (size) => (size <= 40 ? small : size <= 89 ? medium : base);
+  for (const [file, size] of [["32x32", 32], ["64x64", 64], ["128x128", 128], ["128x128@2x", 256], ["icon", 512], ["StoreLogo", 50], ...[30, 44, 71, 89, 107, 142, 150, 284, 310].map((n) => [`Square${n}x${n}Logo`, n])]) {
+    cpSync(join(pick(size), `${file}.png`), join(icons, `${file}.png`));
   }
-  cpSync(join(small, "32x32.png"), join(icons, "32x32.png"));
+  const frame = Object.fromEntries([
+    ...[["small-ico", SMALL_LINE, SMALL], ["medium-ico", MEDIUM_LINE, MEDIUM], ["large-ico", LARGE_LINE, LARGE]].flatMap(([name, line, sizes]) => {
+      const out = render(name, svg(line, { tile: rounded }), ...pngs(sizes));
+      return sizes.map((size) => [size, readFileSync(join(out, `${size}x${size}.png`))]);
+    }),
+  ]);
   // Tauri usa la primera imagen del .ico en la ventana y en la bandeja: 32 px.
-  const frames = [32, ...SMALL.filter((size) => size !== 32), ...LARGE];
-  writeFileSync(
-    join(icons, "icon.ico"),
-    ico(frames.map((size) => ({ size, data: readFileSync(join(SMALL.includes(size) ? small : large, `${size}x${size}.png`)) }))),
-  );
+  writeFileSync(join(icons, "icon.ico"), ico([32, 16, 20, 24, 40, ...MEDIUM, ...LARGE].map((size) => ({ size, data: frame[size] }))));
 
   // macOS no recorta el icono: la baldosa lleva el margen de la plantilla de Apple.
-  const mac = render("mac", svg(owl("#fff"), { scale: 0.725, tile: { inset: 100, radius: 185 } }));
-  cpSync(join(mac, "icon.icns"), join(icons, "icon.icns"));
+  const macTile = { inset: 100, radius: 185 };
+  const mac = (name, line) => icnsBlocks(join(render(name, svg({ ...line, scale: line.scale * 0.805 }, { tile: macTile })), "icon.icns"));
+  const thick = new Map(mac("mac-small", SMALL_LINE).map((block) => [block.toString("latin1", 0, 4), block]));
+  const blocks = mac("mac", LARGE_LINE).map((block) => {
+    const type = block.toString("latin1", 0, 4);
+    return ["is32", "s8mk", "il32", "l8mk", "ic11", "ic12"].includes(type) ? thick.get(type) : block;
+  });
+  const header = Buffer.from("icns\0\0\0\0", "latin1");
+  header.writeUInt32BE(blocks.reduce((total, block) => total + block.length, 8), 4);
+  writeFileSync(join(icons, "icon.icns"), Buffer.concat([header, ...blocks]));
 
-  // iOS sí lo recorta: cuadrado completo y sin transparencia.
-  const ios = render("ios", svg(owl("#fff"), { scale: 0.9, tile: { inset: 0, radius: 0 } }), "--ios-color", "#000");
-  cpSync(join(ios, "ios"), join(icons, "ios"), { recursive: true });
+  // iOS recorta la baldosa y elige la clara o la oscura según el aspecto del sistema.
+  rmSync(join(icons, "ios"), { recursive: true, force: true });
+  mkdirSync(join(icons, "ios"));
+  const square = { inset: 0, radius: 0 };
+  for (const [name, colors] of [["AppIcon", LIGHT], ["AppIcon-dark", DARK]]) {
+    const out = render(name, svg(LARGE_LINE, { colors, tile: square }), "--ios-color", colors.to);
+    cpSync(join(out, "ios/AppIcon-512@2x.png"), join(icons, `ios/${name}.png`));
+  }
+  const image = (filename, appearance) => ({
+    filename,
+    idiom: "universal",
+    platform: "ios",
+    size: "1024x1024",
+    ...(appearance && { appearances: [{ appearance: "luminosity", value: appearance }] }),
+  });
+  writeFileSync(
+    join(icons, "ios/Contents.json"),
+    `${JSON.stringify({ images: [image("AppIcon.png"), image("AppIcon-dark.png", "dark"), image("AppIcon-dark.png", "tinted")], info: { author: "xcode", version: 1 } }, null, 2)}\n`,
+  );
 
   // Barra de menús de macOS: silueta que el sistema tiñe según el fondo.
-  const tray = render("tray", svg(smallOwl("#000"), { scale: 1.42 }), ...pngs([36]));
+  const tray = render("tray", svg({ stroke: 17, scale: 3.55 }), ...pngs([36]));
   cpSync(join(tray, "36x36.png"), join(icons, "tray-macos.png"));
 
-  writeFileSync(join(root, "public/nova.svg"), app);
+  writeFileSync(join(root, "public/nova.svg"), svg(MEDIUM_LINE, { tile: rounded }));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { answerer } from "../lib/device";
 import type { EngineStatus } from "../lib/protocol";
 import { useStore } from "../store";
+import { Logo } from "./Logo";
 import { Button, IconButton } from "./ui";
 
 export function engineText(engine: EngineStatus): string {
@@ -43,7 +44,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
     <nav aria-label="Principal" className="safe-top safe-bottom flex h-full flex-col bg-side">
       <div className="space-y-0.5 p-3">
         <p className="flex items-center gap-2.5 px-3 pt-1 pb-3 font-serif text-2xl">
-          <img src="/nova.svg" alt="" className="size-7" />
+          <Logo stroke={18} className="size-7" />
           Nova
         </p>
         <Item icon={<MessageSquarePlus size={18} aria-hidden />} active={view === "chat" && !conversationId} onClick={go(() => openConversation(null))}>

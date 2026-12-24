@@ -1,6 +1,7 @@
 import { Cpu } from "lucide-react";
 import { useStore } from "../store";
 import { Computers } from "./Computers";
+import { Logo } from "./Logo";
 import { Button, Spinner } from "./ui";
 
 export function Pairing() {
@@ -20,7 +21,7 @@ export function Pairing() {
     <main className="safe-top safe-bottom h-full overflow-y-auto">
       <div className="mx-auto flex min-h-full max-w-md flex-col justify-center gap-8 px-5 py-10">
         <header className="space-y-3">
-          <img src="/nova.svg" alt="" className="size-12" />
+          <Logo stroke={12} className="size-14" />
           <h1 className="font-serif text-3xl">Conecta con tu Nova</h1>
           <p className="text-soft">
             {info.can_host
