@@ -120,6 +120,8 @@ Viene en **Simulación**: decide y señala, pero no toca nada. **Control real** 
 el ratón y el teclado.
 
 - `Esc` dos veces seguidas lo detiene desde cualquier aplicación.
+- El ratón de Nova se ve como una flecha con resplandor azul que va hasta cada sitio
+  y marca dónde pulsa. Se quita en Ajustes y no sale en las capturas del modelo.
 - Antes de comprar, enviar o borrar se para y te pregunta.
 - En macOS hay que autorizar **Grabación de pantalla** y **Accesibilidad**
   (en algunas versiones, **Control de dispositivos y acceso a datos**).

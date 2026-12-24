@@ -8,6 +8,7 @@ pub mod capture;
 pub mod input;
 pub mod panic_key;
 pub mod permissions;
+pub mod pointer;
 pub mod safety;
 
 use crate::model_engine::ImageData;
@@ -17,6 +18,8 @@ use async_trait::async_trait;
 use capture::{difference, Area, Frame, ScreenSource};
 use image::GrayImage;
 use input::{InputBackend, MouseButton};
+use pointer::Cue;
+pub use pointer::{NoOverlay, Overlay};
 use safety::Verdict;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +33,10 @@ const USER_MOVED: i32 = 40;
 const SAME_SCREEN: f64 = 0.0008;
 const SETTLE_STEP: Duration = Duration::from_millis(200);
 const SETTLE_STEPS: u32 = 8;
+const DRAG_STEP: Duration = Duration::from_millis(15);
+const DRAG_STEPS: i32 = 12;
+/// Lo que tarda la flecha de Nova en desaparecer de la pantalla.
+const CLEAR_DELAY: Duration = Duration::from_millis(60);
 
 fn default_amount() -> i32 {
     5
@@ -157,22 +164,6 @@ pub trait Supervisor: Send + Sync {
     fn frame(&self, frame: &Frame, action: &Action, dry_run: bool);
 }
 
-/// Indicador en pantalla de dónde se va a actuar.
-pub trait Overlay: Send + Sync {
-    fn show(&self, area: Area, point: Option<(i32, i32)>, label: &str, dry_run: bool);
-    /// Se oculta antes de cada captura para no salir en ella.
-    fn clear(&self);
-    fn close(&self);
-}
-
-pub struct NoOverlay;
-
-impl Overlay for NoOverlay {
-    fn show(&self, _: Area, _: Option<(i32, i32)>, _: &str, _: bool) {}
-    fn clear(&self) {}
-    fn close(&self) {}
-}
-
 #[derive(Debug)]
 pub struct Observation {
     pub text: String,
@@ -191,6 +182,8 @@ struct Session {
     area: Option<Area>,
     seen: Option<GrayImage>,
     mouse: Option<(i32, i32)>,
+    /// Dónde está la flecha de Nova, en la rejilla 0–1000.
+    pointer: Option<(i32, i32)>,
 }
 
 pub struct ComputerControl {
@@ -261,6 +254,7 @@ impl ComputerControl {
             area: None,
             seen: None,
             mouse: None,
+            pointer: None,
         })
     }
 
@@ -294,6 +288,9 @@ impl ComputerControl {
         }
         if slot.is_none() {
             *slot = Some(self.open_session(run_id, run, settings)?);
+            if settings.overlay {
+                self.overlay.prepare();
+            }
         }
         let session = slot.as_mut().context("sesión de pantalla cerrada")?;
         let outcome = tokio::select! {
@@ -303,7 +300,7 @@ impl ComputerControl {
         };
         if run.is_cancelled() {
             // La acción pudo quedar a medias con una tecla pulsada.
-            self.overlay.clear();
+            self.overlay.play(Cue::Clear);
             if settings.mode == ComputerMode::Live {
                 self.blocking(|input| {
                     input.release_all();
@@ -331,7 +328,8 @@ impl ComputerControl {
             if session.actions > settings.max_actions {
                 bail!("Se ha llegado al límite de {} acciones de pantalla por objetivo.", settings.max_actions);
             }
-            self.overlay.show(area, action.point(), &action.describe(), dry_run);
+            // La flecha sale ya: si hay que pedir permiso, señala sobre qué.
+            let arrival = tokio::time::Instant::now() + self.point_at(session, area, action, settings);
             match safety::judge(action) {
                 Verdict::Allow => {}
                 Verdict::Deny(reason) => bail!("{reason}."),
@@ -340,6 +338,7 @@ impl ComputerControl {
                     supervisor.approve(&format!("{}. {reason}.", action.describe()), &action.describe()).await?;
                 }
             }
+            tokio::time::sleep_until(arrival).await;
             if dry_run {
                 let mut observation = self.observe(session, action, settings, supervisor, true).await?;
                 observation.text = format!(
@@ -351,11 +350,9 @@ impl ComputerControl {
                 return Ok(observation);
             }
             self.check_user_is_away(session, supervisor).await?;
-            // Un instante para que se vea dónde se va a actuar.
-            if settings.overlay {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
+            let linger = if settings.overlay { self.show_press(session, action) } else { Duration::ZERO };
             self.act(area, action).await?;
+            tokio::time::sleep(linger).await;
             session.mouse = Some(self.blocking(|input| input.position()).await?);
         }
         if let Action::Wait { seconds } = action {
@@ -369,6 +366,47 @@ impl ComputerControl {
             session.seen = None;
         }
         self.observe(session, action, settings, supervisor, false).await
+    }
+
+    /// Lleva la flecha de Nova al sitio de la acción y devuelve lo que tarda.
+    fn point_at(&self, session: &mut Session, area: Area, action: &Action, settings: &ComputerSettings) -> Duration {
+        if !settings.overlay {
+            return Duration::ZERO;
+        }
+        let from = session.pointer.unwrap_or(pointer::START);
+        session.pointer = action.point().or(session.pointer);
+        let travel = session.pointer.map_or(Duration::ZERO, |to| pointer::travel_time(area, from, to));
+        let cue = Cue::Move {
+            from: Some(from),
+            to: session.pointer,
+            ms: travel.as_millis() as u64,
+            straight: false,
+            label: Some(action.describe()),
+            dry_run: settings.mode != ComputerMode::Live,
+        };
+        self.overlay.show(area, cue);
+        travel + pointer::PAUSE
+    }
+
+    /// Enseña la pulsación y devuelve lo que hay que esperar para que se vea.
+    fn show_press(&self, session: &mut Session, action: &Action) -> Duration {
+        match *action {
+            Action::Click { .. } | Action::RightClick { .. } => self.overlay.play(Cue::Press { times: 1 }),
+            Action::DoubleClick { .. } => self.overlay.play(Cue::Press { times: 2 }),
+            Action::Drag { to_x, to_y, .. } => {
+                let from = session.pointer.replace((to_x, to_y));
+                self.overlay.play(Cue::Move {
+                    from,
+                    to: session.pointer,
+                    ms: (DRAG_STEP * DRAG_STEPS as u32).as_millis() as u64,
+                    straight: true,
+                    label: Some(action.describe()),
+                    dry_run: false,
+                });
+            }
+            _ => return Duration::ZERO,
+        }
+        pointer::LINGER
     }
 
     /// Si el usuario ha cogido el ratón, manda él.
@@ -419,9 +457,12 @@ impl ComputerControl {
                     input.move_to(from.0, from.1)?;
                     input.press(true)?;
                     // Pasos intermedios: muchos programas ignoran un salto.
-                    let moved = (1..=12).try_for_each(|step| {
-                        std::thread::sleep(Duration::from_millis(15));
-                        input.move_to(from.0 + (to.0 - from.0) * step / 12, from.1 + (to.1 - from.1) * step / 12)
+                    let moved = (1..=DRAG_STEPS).try_for_each(|step| {
+                        std::thread::sleep(DRAG_STEP);
+                        input.move_to(
+                            from.0 + (to.0 - from.0) * step / DRAG_STEPS,
+                            from.1 + (to.1 - from.1) * step / DRAG_STEPS,
+                        )
                     });
                     let released = input.press(false);
                     moved.and(released)
@@ -469,10 +510,9 @@ impl ComputerControl {
         supervisor: &dyn Supervisor,
         dry_run: bool,
     ) -> Result<Observation> {
-        if !dry_run {
-            self.overlay.clear();
-            tokio::time::sleep(Duration::from_millis(60)).await;
-        }
+        // El modelo no debe ver la flecha: la tomaría por parte de la pantalla.
+        self.overlay.play(Cue::Clear);
+        tokio::time::sleep(CLEAR_DELAY).await;
         let mut frame = self.capture(session.monitor, settings).await?;
         let mut print = frame.fingerprint();
         if action.touches() && !dry_run {
@@ -487,7 +527,20 @@ impl ComputerControl {
                 }
             }
         }
-        session.area = Some(frame.area);
+        if session.area.replace(frame.area) != Some(frame.area) {
+            session.pointer = None;
+        }
+        if settings.overlay && session.pointer.is_some() {
+            // Mientras el modelo piensa, la flecha espera donde estaba.
+            self.overlay.play(Cue::Move {
+                from: None,
+                to: session.pointer,
+                ms: 0,
+                straight: false,
+                label: dry_run.then(|| action.describe()),
+                dry_run: settings.mode != ComputerMode::Live,
+            });
+        }
         supervisor.frame(&frame, action, dry_run);
 
         // Sin la resolución: con ella los modelos calculan en píxeles.
@@ -514,6 +567,8 @@ impl ComputerControl {
     /// Captura suelta para comprobar permisos desde Ajustes.
     pub async fn preview(&self, settings: &ComputerSettings) -> Result<String> {
         permissions::request(false)?;
+        self.overlay.play(Cue::Clear);
+        tokio::time::sleep(CLEAR_DELAY).await;
         self.capture(None, settings).await?.preview()
     }
 }
@@ -685,6 +740,82 @@ mod tests {
         assert!(control.run(click("menú"), &live, "r", &run, &yes).await.is_err());
         assert!(yes.asked.lock().unwrap()[0].contains("movido el ratón"));
         assert_eq!(desktop.log.lock().unwrap().len(), 1);
+    }
+
+    /// Apunta en el mismo registro lo que se pinta y lo que se hace.
+    struct Recorder(Arc<FakeDesktop>);
+
+    impl Overlay for Recorder {
+        fn show(&self, _: Area, cue: Cue) {
+            self.play(cue);
+        }
+        fn play(&self, cue: Cue) {
+            let note = match cue {
+                Cue::Move { to, ms: 0, .. } => format!("park {to:?}"),
+                Cue::Move { from, to, dry_run, .. } => format!("travel {from:?} {to:?} {dry_run}"),
+                Cue::Press { times } => format!("ripple {times}"),
+                Cue::Clear => "clear".into(),
+            };
+            self.0.log.lock().unwrap().push(note);
+        }
+    }
+
+    fn drawn(desktop: &Arc<FakeDesktop>, mode: ComputerMode) -> (ComputerControl, ComputerSettings) {
+        let mut control = control(desktop);
+        control.overlay = Arc::new(Recorder(desktop.clone()));
+        (control, ComputerSettings { overlay: true, ..settings(mode) })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_arrow_arrives_before_the_click_and_hides_for_the_capture() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let ((control, live), run) = (drawn(&desktop, ComputerMode::Live), CancellationToken::new());
+        let judge = judge(true);
+        control.run(Action::Look { monitor: None }, &live, "r", &run, &judge).await.unwrap();
+        let far = Action::Click { x: 100, y: 100, target: "menú".into() };
+        control.run(far, &live, "r", &run, &judge).await.unwrap();
+        assert_eq!(
+            *desktop.log.lock().unwrap(),
+            [
+                "clear",
+                "travel Some((500, 500)) Some((100, 100)) false",
+                "ripple 1",
+                "click Left x1 100,50",
+                "clear",
+                "park Some((100, 100))"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dry_run_moves_only_the_arrow() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let ((control, dry), run) = (drawn(&desktop, ComputerMode::DryRun), CancellationToken::new());
+        let judge = judge(false);
+        control.run(Action::Look { monitor: None }, &dry, "r", &run, &judge).await.unwrap();
+        let far = Action::Click { x: 100, y: 100, target: "Enviar".into() };
+        control.run(far, &dry, "r", &run, &judge).await.unwrap();
+        let expected = ["clear", "travel Some((500, 500)) Some((100, 100)) true", "clear", "park Some((100, 100))"];
+        assert_eq!(*desktop.log.lock().unwrap(), expected);
+        assert_eq!(*desktop.mouse.lock().unwrap(), (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_while_the_arrow_travels_prevents_the_click() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let ((control, live), run) = (drawn(&desktop, ComputerMode::Live), CancellationToken::new());
+        let judge = judge(true);
+        control.run(Action::Look { monitor: None }, &live, "r", &run, &judge).await.unwrap();
+        let far = Action::Click { x: 0, y: 0, target: "menú".into() };
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            control.stop();
+        };
+        let (outcome, ()) = tokio::join!(control.run(far, &live, "r", &run, &judge), stop);
+        assert!(outcome.is_err());
+        let log = desktop.log.lock().unwrap();
+        assert!(!log.iter().any(|entry| entry.starts_with("click")), "{log:?}");
+        assert_eq!(log[log.len() - 2..], ["clear", "release"]);
     }
 
     #[tokio::test(start_paused = true)]

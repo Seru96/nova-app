@@ -2288,8 +2288,8 @@ export function SettingsView() {
 
                 <div className={dividerClass}>
                   <Toggle
-                    label="Mostrar indicador de control"
-                    hint="Muestra un aviso mientras Nova controla la pantalla."
+                    label="Mostrar el ratón de Nova"
+                    hint="Una flecha con resplandor azul enseña por dónde va y dónde pulsa."
                     checked={computer.overlay}
                     onChange={(overlay) => updateComputer({ overlay })}
                   />
