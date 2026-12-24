@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+import { fileName } from "../components/Artifact";
+import type { AgentNode, ChatMessage, ServerEvent, Snapshot } from "./protocol";
+import { buildTrees, emptyBrain, reduce, segments } from "./state";
+
+const at = "2026-12-24T10:00:00Z";
+const play = (...events: ServerEvent[]) => events.reduce(reduce, emptyBrain);
+
+function message(patch: Partial<ChatMessage> = {}): ChatMessage {
+  return { id: "m", conversation_id: "c", role: "assistant", content: "", run_id: "r", error: null, created_at: at, ...patch };
+}
+
+function node(id: string, parent_id: string | null, started_at = at): AgentNode {
+  return {
+    id, parent_id, started_at, run_id: "r", conversation_id: "c", depth: 0, goal: id, status: "running",
+    engine: "", steps: [], result: null, finished_at: null,
+  };
+}
+
+describe("reduce", () => {
+  it("une los tokens y deja el texto definitivo", () => {
+    const streaming = play(
+      { type: "message_started", message: message() },
+      { type: "token_delta", conversation_id: "c", message_id: "m", delta: "Ho" },
+      { type: "token_delta", conversation_id: "c", message_id: "m", delta: "la" },
+    );
+    expect(streaming.messages.c?.[0]?.content).toBe("Hola");
+    expect(streaming.activeRuns).toEqual(["r"]);
+
+    const done = [
+      { type: "message_completed", message: message({ content: "Hola." }) },
+      { type: "run_finished", run_id: "r", status: "succeeded" },
+    ].reduce((state, event) => reduce(state, event as ServerEvent), streaming);
+    expect(done.messages.c).toHaveLength(1);
+    expect(done.messages.c?.[0]?.content).toBe("Hola.");
+    expect(done.activeRuns).toEqual([]);
+  });
+
+  it("ignora tokens de mensajes que no conoce", () => {
+    expect(play({ type: "token_delta", conversation_id: "x", message_id: "y", delta: "z" })).toEqual(emptyBrain);
+  });
+
+  it("escribe artefactos en directo", () => {
+    const artifact = { id: "a", conversation_id: "c", title: "Página", kind: "html" as const, language: null, content: "", updated_at: at };
+    const writing = play({ type: "artifact_started", artifact }, { type: "artifact_delta", artifact_id: "a", delta: "<p>" });
+    expect(writing.artifacts.a?.content).toBe("<p>");
+    expect(writing.writing).toEqual(["a"]);
+    expect(reduce(writing, { type: "artifact_completed", artifact }).writing).toEqual([]);
+  });
+
+  it("un estado completo cierra lo que ya no está en marcha", () => {
+    const snapshot: Snapshot = {
+      protocol_version: 1, node_name: "PC", conversations: [], nodes: [], interventions: [], alerts: [], accounts: [],
+      engine: emptyBrain.engine, watcher: emptyBrain.watcher, active_runs: [],
+    };
+    const state = play({ type: "message_started", message: message() }, { type: "snapshot", snapshot });
+    expect(state.activeRuns).toEqual([]);
+    expect(state.revision).toBe(1);
+    expect(state.messages.c).toHaveLength(1);
+  });
+});
+
+describe("buildTrees", () => {
+  it("anida los subobjetivos aunque lleguen desordenados", () => {
+    const [newest, oldest] = buildTrees([
+      node("nieto", "hijo", "2026-12-24T10:02:00Z"),
+      node("hijo", "raíz", "2026-12-24T10:01:00Z"),
+      node("otra", null, "2026-12-24T11:00:00Z"),
+      node("raíz", null),
+    ]);
+    expect(newest?.node.id).toBe("otra");
+    expect(oldest?.children[0]?.children[0]?.node.id).toBe("nieto");
+  });
+});
+
+describe("segments", () => {
+  it("separa texto y artefactos", () => {
+    expect(segments("Aquí va:\n[[artifact:a-1]]\n")).toEqual([
+      { kind: "text", text: "Aquí va:\n" },
+      { kind: "artifact", id: "a-1" },
+    ]);
+  });
+});
+
+describe("fileName", () => {
+  it("da una extensión útil y un nombre válido en Windows", () => {
+    expect(fileName({ title: "a/b: c", kind: "code", language: "Rust" })).toBe("a-b- c.rs");
+    expect(fileName({ title: "main.py", kind: "code", language: null })).toBe("main.py");
+    expect(fileName({ title: "Informe", kind: "document", language: null })).toBe("Informe.md");
+  });
+});

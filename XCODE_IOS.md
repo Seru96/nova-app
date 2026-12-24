@@ -1,0 +1,123 @@
+# Nova en iPhone y iPad con Xcode
+
+En iOS, Nova es un cliente ligero: se conecta por Tailscale al ordenador donde
+vive tu Nodo Cerebro. El modelo, el correo y el control de pantalla no se
+compilan ni se ejecutan en el iPhone.
+
+## Qué necesitas
+
+- Un Mac con macOS y Xcode actuales. Abre Xcode una vez y acepta su licencia.
+- Un Apple ID. Uno gratuito sirve para tus propios dispositivos, pero la app
+  caduca a los 7 días y hay que volver a instalarla. Con el Apple Developer
+  Program dura un año y puedes usar TestFlight.
+- [Tailscale](https://tailscale.com/download) en el iPhone y en el ordenador, con la misma cuenta.
+
+```bash
+xcode-select --install
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+xcodebuild -runFirstLaunch
+brew install cocoapods node rustup
+rustup default stable
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+cargo install tauri-cli --version "^2" --locked
+```
+
+## Compilar
+
+```bash
+git clone https://github.com/Seru96/nova-app.git
+cd nova-app
+npm ci
+cargo tauri ios init
+cargo tauri ios open
+```
+
+`ios init` crea el proyecto en `src-tauri/gen/apple`. Esa carpeta no está en Git:
+se puede borrar y volver a crear cuando quieras.
+
+`ios open` abre Xcode y **se queda en marcha en la terminal**. No la cierres
+mientras compilas: Xcode le pide a ese proceso la parte escrita en Rust.
+
+En Xcode:
+
+1. Selecciona `nova_iOS` en el panel izquierdo y abre **Signing & Capabilities**.
+2. Marca **Automatically manage signing** y elige tu equipo en **Team**.
+3. Si Xcode dice que `com.nova.brain` no está disponible, cambia `identifier` en
+   `src-tauri/tauri.conf.json` por uno tuyo, borra `src-tauri/gen/apple` y repite
+   `cargo tauri ios init`.
+4. Conecta el iPhone, elígelo arriba como destino y pulsa **Run**.
+5. La primera vez, en el iPhone: **Ajustes → Privacidad y seguridad → Modo de
+   desarrollador**, y reinicia. Con un Apple ID gratuito, además, confía en tu
+   perfil en **Ajustes → General → VPN y gestión de dispositivos**.
+
+Para no elegir el equipo cada vez que recreas el proyecto:
+
+```bash
+export APPLE_DEVELOPMENT_TEAM=TU_TEAM_ID
+```
+
+Otras órdenes útiles:
+
+```bash
+cargo tauri ios dev "iPhone 17"                          # simulador, con recarga
+cargo tauri ios dev --host                               # iPhone por cable
+cargo tauri ios build --export-method debugging          # .ipa para tus dispositivos
+cargo tauri ios build --export-method app-store-connect  # TestFlight
+```
+
+## Info.plist
+
+Está en `src-tauri/Info.ios.plist` y Tauri lo une al generado en cada
+compilación. No edites el de `gen/apple`: se pierde al recrear el proyecto.
+
+```xml
+<key>NSLocalNetworkUsageDescription</key>
+<string>Nova usa la red local para conectarse con tu Nodo Cerebro.</string>
+<key>UIFileSharingEnabled</key>
+<true/>
+<key>LSSupportsOpeningDocumentsInPlace</key>
+<true/>
+```
+
+| Función | Qué hace falta |
+|---|---|
+| Tailscale | Nada. La VPN la pone la app de Tailscale; Nova no necesita Network Extension. |
+| Red local sin Tailscale | `NSLocalNetworkUsageDescription`. iOS pregunta la primera vez. |
+| `http://` hacia tu ordenador | Nada. La conexión la hace Rust y App Transport Security no interviene. |
+| Notificaciones locales | Ninguna clave: iOS pide permiso al usarlas. |
+| Guardar artefactos | Las dos claves de archivos: aparecen en Archivos, en la carpeta Nova. |
+| Enlaces `nova://` | Los registra Tauri a partir de `tauri.conf.json`. |
+
+No añadas **Push Notifications**, **Background Modes** ni **Network
+Extensions**: Nova no las usa y con un Apple ID gratuito impiden firmar.
+
+## Avisos con la app cerrada
+
+iOS suspende la app poco después de salir de ella, y entonces no puede mostrar
+avisos propios. Con Nova cerrada te llegan por Telegram o ntfy, desde donde
+puedes aprobar una respuesta. Se configuran en **Ajustes → Avisos**.
+
+## Conectar el iPhone
+
+1. En el ordenador, abre **Ajustes → Este dispositivo** y copia la dirección y el token.
+2. Con Tailscale activo en el iPhone, abre Nova y escríbelos.
+
+El token queda en el llavero del iPhone. Si lo cambias en el ordenador, todos
+los dispositivos tienen que volver a vincularse.
+
+## Si algo falla
+
+| Mensaje | Solución |
+|---|---|
+| `Signing for "nova_iOS" requires a development team` | Elige **Team** en Signing & Capabilities. |
+| `No profiles for 'com.nova.brain' were found` | Cambia el identificador (paso 3) y conecta el iPhone antes de compilar. |
+| `Sandbox: bash deny(1) file-write-create` | En **Build Settings**, pon **User Script Sandboxing** en **No**. |
+| `Connection refused` o `failed to read CLI options` en **Build Rust Code** | Vuelve a lanzar `cargo tauri ios open` y deja abierta la terminal. |
+| `cargo: command not found` en **Build Rust Code** | Abre Xcode con `cargo tauri ios open`, no desde el Dock. |
+| `can't find crate for core` | `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
+| La app no llega al ordenador | Abre `http://IP-DE-TAILSCALE:8787/api/v1/status` en Safari. Si responde «Token no válido», la red funciona. Si no carga, comprueba que Tailscale está activo en los dos equipos y que **Exponer en Tailscale** está marcado. |
+| La app deja de abrirse a los 7 días | Es el límite del Apple ID gratuito. Pulsa **Run** otra vez. |
+
+La compilación para el simulador se comprueba en GitHub Actions. La firma y la
+instalación en un iPhone real dependen de tu cuenta de Apple y solo se pueden
+probar en tu Mac.

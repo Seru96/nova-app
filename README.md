@@ -1,0 +1,152 @@
+# Nova
+
+Agentes autónomos que viven en tu ordenador y te acompañan en el iPhone y el iPad.
+
+- **Nodo Cerebro (Windows y macOS):** modelo local integrado con llama.cpp,
+  agente recursivo, control de pantalla, vigilancia de Gmail y Outlook, y
+  servidor privado para tus otros dispositivos.
+- **Cliente (iOS y iPadOS):** la misma interfaz, conectada por Tailscale. No
+  ejecuta ningún modelo.
+
+Hecha con Tauri 2, Rust, React y Tailwind. Sin Python ni servicios externos obligatorios.
+
+## Instalar
+
+Los instaladores están en **Releases**:
+
+| Sistema | Archivo | La primera vez |
+|---|---|---|
+| Windows 10/11 x64 | `.exe` o `.msi` | No está firmado: en SmartScreen pulsa **Más información → Ejecutar de todas formas**. |
+| macOS 13+, Apple Silicon | `.dmg` | No está notarizado: **Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente**. |
+| iPhone y iPad, iOS 15+ | Con Xcode | [XCODE_IOS.md](XCODE_IOS.md) |
+
+En Windows, la aceleración por GPU usa Vulkan y necesita el controlador normal
+de NVIDIA, AMD o Intel.
+
+## Primeros pasos
+
+1. Abre Nova en el ordenador y elige **Usar este ordenador**.
+2. En **Ajustes → Modelo**, instala un modelo local o añade una clave de Claude, OpenAI o Gemini.
+3. Para usarla en el móvil, copia la dirección y el token de **Ajustes → Este dispositivo**.
+
+### Modelo
+
+| Política | Qué sale de tu equipo |
+|---|---|
+| Local | Nada. |
+| Híbrida | Lo complejo del chat y los agentes, al proveedor que elijas. |
+| Nube | El chat y los agentes. |
+
+El correo se analiza siempre con el modelo local, salvo que actives lo contrario.
+
+Con Claude se usa `claude-opus-5-6`, que exige retención de datos de 30 días en
+tu organización. Si sus filtros rechazan una petición, la API la reintenta con
+otro modelo de Claude.
+
+### Gmail
+
+1. En [Google Cloud Console](https://console.cloud.google.com/) crea un proyecto y activa **Gmail API**.
+2. En **Google Auth Platform**, configura la app como externa y añádete como usuario de prueba.
+3. Crea un cliente OAuth de tipo **Aplicación de escritorio**.
+4. Copia el ID y el secreto en **Ajustes → Correo**, guarda y pulsa **Conectar Gmail**.
+
+Mientras la app de Google esté «en prueba», el permiso caduca a los 7 días.
+Publícala en **Audience** para evitarlo; para uso personal no hace falta
+verificarla, aunque Google mostrará un aviso.
+
+### Outlook
+
+1. En [Microsoft Entra](https://entra.microsoft.com/) registra una aplicación que
+   admita cuentas personales y de organización.
+2. Añade la plataforma **Aplicaciones móviles y de escritorio** con la URI `http://localhost`.
+3. En permisos delegados de Microsoft Graph añade `Mail.ReadWrite`, `Mail.Send`,
+   `User.Read` y `offline_access`.
+4. Copia el ID de aplicación en **Ajustes → Correo**, guarda y pulsa **Conectar Outlook**.
+
+### Avisos en el móvil
+
+- **Telegram:** crea un bot con [@BotFather](https://t.me/BotFather), pega su token y pulsa **Vincular**.
+  Desde el chat puedes aprobar, guardar o descartar cada respuesta. Los
+  mensajes de los bots no van cifrados de extremo a extremo.
+- **ntfy:** los avisos solo llevan un texto genérico y un enlace que abre Nova.
+
+### Control de pantalla
+
+Viene apagado. **Simulación** decide y señala, pero no toca nada. **Real** usa el
+ratón y el teclado.
+
+- `Esc` dos veces seguidas lo detiene desde cualquier aplicación.
+- Antes de comprar, enviar o borrar se para y te pregunta.
+- En macOS hay que autorizar **Grabación de pantalla** y **Accesibilidad**. Como
+  la app no lleva firma de desarrollador, puede volver a pedirlo tras cada actualización.
+- En Windows no puede manejar ventanas abiertas como administrador.
+
+La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.
+
+## Seguridad
+
+- Tokens y claves se guardan en el llavero del sistema.
+- El servidor solo escucha en este equipo y en Tailscale. La red local es
+  opcional y ahí el tráfico viaja sin cifrar.
+- Lo que Nova lee en correos, páginas y pantallas se trata como datos. Después
+  de leerlos, las acciones con efectos necesitan tu aprobación.
+- Enviar un correo siempre necesita tu aprobación.
+
+El agente ejecuta órdenes con los permisos de tu usuario: no hay un entorno
+aislado. Lee lo que apruebas.
+
+## Desarrollo
+
+### Requisitos
+
+- [Node.js](https://nodejs.org/) 22 o posterior, [Rust](https://rustup.rs/) estable, Git, [GitHub CLI](https://cli.github.com/), CMake y LLVM (libclang).
+- **Windows:** Visual Studio Build Tools con «Desarrollo para el escritorio con C++».
+  Para la GPU, el [SDK de Vulkan](https://vulkan.lunarg.com/).
+- **macOS:** Xcode y sus herramientas de línea de comandos.
+
+```bash
+npm ci
+npm run tauri dev                              # desarrollo
+npm run tauri build                            # instalador local
+npm run tauri build -- --features gpu-vulkan   # Windows, con GPU
+npm run tauri build -- --features gpu-cuda     # NVIDIA, con el CUDA Toolkit
+npm run tauri dev -- --no-default-features     # sin modelo local: compila mucho antes
+
+npm test
+cd src-tauri && cargo test
+```
+
+### Publicar una versión
+
+Cambia `version` en `package.json` y sube la etiqueta correspondiente:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions compila Windows y macOS a la vez, comprueba el cliente de iOS y
+publica la versión si todo termina bien. En un repositorio privado, los minutos
+de macOS cuentan ×10 y los de Windows ×2.
+
+### Estructura
+
+| Archivo de `src-tauri/src` | Función |
+|---|---|
+| `protocol.rs` | Mensajes entre el Nodo Cerebro y los clientes |
+| `client.rs` | Cliente remoto, compartido con iOS |
+| `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
+| `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
+| `computer/` | Captura, ratón, teclado y seguridad del control de pantalla |
+| `proactive_watcher.rs`, `email/`, `oauth.rs` | Vigilancia del correo |
+| `mobile_bridge.rs`, `telegram.rs` | Avisos |
+| `server.rs` | API REST, WebSocket y SSE |
+
+La interfaz está en `src/`.
+
+## Créditos
+
+El control de pantalla toma ideas de
+[walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) y
+[colonelpanic8/freefall](https://github.com/colonelpanic8/freefall), ambos con
+licencia MIT. La inferencia local usa [llama.cpp](https://github.com/ggml-org/llama.cpp), también MIT.

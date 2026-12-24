@@ -3,10 +3,10 @@
   Inicializa Nova: comprueba herramientas, instala dependencias, crea el
   repositorio en GitHub con GitHub CLI y hace el primer push.
 .EXAMPLE
-  .\init_repo.ps1 -RepoName nova -Visibility private
+  .\init_repo.ps1 -RepoName nova-app -Visibility private
 #>
 param(
-  [string]$RepoName = "nova",
+  [string]$RepoName = "nova-app",
   [ValidateSet("private", "public")][string]$Visibility = "private"
 )
 

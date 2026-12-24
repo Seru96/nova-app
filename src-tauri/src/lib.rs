@@ -39,6 +39,7 @@ use client::{ClientSink, ConnectionMode, ConnectionState, RemoteClient, CONNECTI
 use secrets::Secrets;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -251,6 +252,92 @@ fn set_autostart(app: AppHandle, enabled: bool) -> CommandResult<()> {
     }
 }
 
+/// Páginas generadas que se están enseñando. Se sirven en un origen aparte
+/// porque un marco incrustado heredaría la CSP de Nova y no ejecutaría sus scripts.
+#[derive(Default)]
+struct Previews(Mutex<VecDeque<(String, String)>>);
+
+const MAX_PREVIEWS: usize = 4;
+/// La página puede ejecutar código, pero no usar la red ni tocar Nova.
+const PREVIEW_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+     img-src data: blob:; font-src data:; media-src data: blob:; sandbox allow-scripts";
+
+/// Prepara una página para verla y devuelve su identificador.
+#[tauri::command]
+fn preview_page(previews: State<'_, Previews>, html: String) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut pages = previews.0.lock().unwrap();
+    pages.push_back((id.clone(), html));
+    if pages.len() > MAX_PREVIEWS {
+        pages.pop_front();
+    }
+    id
+}
+
+fn serve_preview(app: &AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
+    let id = path.trim_start_matches('/');
+    let pages = app.state::<Previews>();
+    let page = pages.0.lock().unwrap().iter().find(|(known, _)| known == id).map(|(_, html)| html.clone());
+    tauri::http::Response::builder()
+        .status(if page.is_some() { 200 } else { 404 })
+        .header("content-type", "text/html; charset=utf-8")
+        .header("content-security-policy", PREVIEW_POLICY)
+        .body(page.unwrap_or_default().into_bytes())
+        .expect("respuesta fija")
+}
+
+/// Abre un enlace del chat fuera de Nova.
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> CommandResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !is_external(&url) {
+        return Err("Nova no abre este tipo de enlace.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(shown)
+}
+
+fn is_external(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
+}
+
+/// Guarda un artefacto en Descargas o, en iOS, en la carpeta de Nova de la app Archivos.
+#[tauri::command]
+fn save_artifact(app: AppHandle, name: String, content: String) -> CommandResult<String> {
+    #[cfg(target_os = "ios")]
+    let folder = app.path().document_dir();
+    #[cfg(not(target_os = "ios"))]
+    let folder = app.path().download_dir();
+    let path = write_new(&folder.map_err(shown)?, &name, content.as_bytes()).map_err(shown)?;
+    Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// Nunca pisa un archivo: si el nombre existe, añade un número.
+fn write_new(folder: &std::path::Path, name: &str, content: &[u8]) -> anyhow::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let name: String = name
+        .chars()
+        .map(|character| if character.is_control() || r#"\/:*?"<>|"#.contains(character) { '-' } else { character })
+        .take(120)
+        .collect();
+    let name = std::path::Path::new(name.trim().trim_matches('.'));
+    let stem = name.file_stem().and_then(|stem| stem.to_str()).unwrap_or("nova");
+    let extension = name.extension().and_then(|extension| extension.to_str()).unwrap_or("txt");
+    std::fs::create_dir_all(folder)?;
+    for number in 0..1000 {
+        let suffix = if number == 0 { String::new() } else { format!(" ({number})") };
+        let path = folder.join(format!("{stem}{suffix}.{extension}"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(content)?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("Hay demasiados archivos con ese nombre.")
+}
+
 fn open_link(app: &AppHandle, link: &str) {
     if !link.starts_with("nova://") {
         return;
@@ -342,8 +429,13 @@ pub fn run() {
         .on_window_event(desktop::on_window_event);
 
     let app = builder
+        .manage(Previews::default())
+        .register_uri_scheme_protocol("artifact", |context, request| {
+            serve_preview(context.app_handle(), request.uri().path())
+        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             app_info,
             connection_state,
@@ -357,6 +449,9 @@ pub fn run() {
             pairing_info,
             rotate_token,
             set_autostart,
+            open_external,
+            preview_page,
+            save_artifact,
         ])
         .setup(setup)
         .build(tauri::generate_context!())
@@ -369,4 +464,29 @@ pub fn run() {
             desktop::show_window(_app);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_and_mail_links_leave_the_app() {
+        assert!(is_external("https://example.com/a?b=c"));
+        assert!(is_external("mailto:ana@example.com"));
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "nova://alert/1", "ms-settings:", "C:\\Windows"] {
+            assert!(!is_external(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn saved_files_stay_in_their_folder_and_never_overwrite() {
+        let folder = std::env::temp_dir().join(format!("nova-save-{}", uuid::Uuid::new_v4()));
+        let first = write_new(&folder, "../../informe.md", b"uno").unwrap();
+        let second = write_new(&folder, "../../informe.md", b"dos").unwrap();
+        assert_eq!(first.parent(), Some(folder.as_path()));
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"uno");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

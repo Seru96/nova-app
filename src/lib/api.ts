@@ -1,0 +1,60 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type {
+  AppInfo,
+  ClientMessage,
+  ConnectionState,
+  ConversationDetail,
+  EmailProvider,
+  Memory,
+  ModelInfo,
+  PairingInfo,
+  SecretName,
+  Settings,
+  SettingsReply,
+} from "./protocol";
+
+/** Petición al Nodo Cerebro. La red y el token viven en Rust. */
+function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return invoke<T>("brain_request", { method, path, body: body ?? null });
+}
+
+export const api = {
+  // Este dispositivo
+  appInfo: () => invoke<AppInfo>("app_info"),
+  connectionState: () => invoke<ConnectionState>("connection_state"),
+  connectLocal: () => invoke<void>("connect_local"),
+  connectRemote: (url: string, token: string) => invoke<void>("connect_remote", { url, token }),
+  forgetConnection: () => invoke<void>("forget_connection"),
+  wake: () => invoke<void>("wake_connection"),
+  takeLink: () => invoke<string | null>("take_link"),
+  pairingInfo: () => invoke<PairingInfo>("pairing_info"),
+  rotateToken: () => invoke<void>("rotate_token"),
+  setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
+  openExternal: (url: string) => invoke<void>("open_external", { url }),
+  /** Dirección aislada en la que ver una página generada. */
+  previewPage: async (html: string) => convertFileSrc(await invoke<string>("preview_page", { html }), "artifact"),
+  /** Devuelve el nombre con el que se ha guardado. */
+  saveArtifact: (name: string, content: string) => invoke<string>("save_artifact", { name, content }),
+
+  // Nodo Cerebro
+  send: (message: ClientMessage) => invoke<void>("brain_send", { message }),
+  conversation: (id: string) => request<ConversationDetail>("GET", `conversations/${id}`),
+  sendChat: (message: Extract<ClientMessage, { type: "send_chat" }>) =>
+    request<{ conversation_id: string }>("POST", "messages", message),
+  post: (message: ClientMessage) => request<void>("POST", "messages", message),
+  settings: () => request<SettingsReply>("GET", "settings"),
+  saveSettings: (settings: Settings) => request<SettingsReply>("PUT", "settings", settings),
+  saveSecret: (name: SecretName, value: string) => request<void>("PUT", `secrets/${name}`, { value }),
+  connectAccount: (provider: EmailProvider) => request<void>("POST", `accounts/${provider}/connect`),
+  deleteAccount: (id: string) => request<void>("DELETE", `accounts/${id}`),
+  models: () => request<ModelInfo[]>("GET", "models"),
+  installModel: (id: string) => request<void>("POST", `models/${id}`),
+  cancelModel: (id: string) => request<void>("DELETE", `models/${id}`),
+  memories: () => request<Memory[]>("GET", "memories"),
+  addMemory: (text: string) => request<void>("POST", "memories", { text }),
+  deleteMemory: (id: number) => request<void>("DELETE", `memories/${id}`),
+  pairTelegram: () => request<{ bot: string; code: string; url: string }>("POST", "telegram/pair"),
+  testNotifications: () => request<void>("POST", "notifications/test"),
+  runWatcher: () => request<void>("POST", "watcher/run"),
+  previewScreen: () => request<{ jpeg_base64: string }>("POST", "computer/preview"),
+};

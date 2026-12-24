@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Nova</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+      #ring {
+        position: absolute; width: 44px; height: 44px; margin: -24px 0 0 -24px;
+        border: 3px solid #d97757; border-radius: 50%;
+        box-shadow: 0 0 0 3px rgb(255 255 255 / 0.85), 0 2px 14px rgb(0 0 0 / 0.35);
+        animation: pulse 0.9s ease-in-out infinite alternate;
+      }
+      #ring.dry { border-style: dashed; }
+      #label {
+        position: absolute; left: 50%; top: 18px; transform: translateX(-50%); max-width: 70%;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        padding: 9px 16px; border-radius: 999px; background: #262624; color: #faf9f5;
+        font: 500 14px system-ui, sans-serif; box-shadow: 0 4px 18px rgb(0 0 0 / 0.35);
+      }
+      #label small { margin-left: 10px; opacity: 0.7; font-size: 12px; }
+      [hidden] { display: none; }
+      @keyframes pulse { to { transform: scale(1.18); } }
+      @media (prefers-reduced-motion: reduce) { #ring { animation: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="ring" hidden></div>
+    <div id="label" hidden></div>
+    <script type="module" src="/src/overlay.ts"></script>
+  </body>
+</html>

@@ -4,5 +4,10 @@
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Nova usa la red local para conectarse con tu Nodo Cerebro.</string>
+  <!-- Los artefactos guardados aparecen en la app Archivos. -->
+  <key>UIFileSharingEnabled</key>
+  <true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key>
+  <true/>
 </dict>
 </plist>

@@ -1,0 +1,112 @@
+import { Menu, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArtifactPanel } from "./components/Artifact";
+import { Chat } from "./components/Chat";
+import { Pairing } from "./components/Pairing";
+import { Proactive } from "./components/Proactive";
+import { SettingsView } from "./components/SettingsView";
+import { Sidebar } from "./components/Sidebar";
+import { IconButton } from "./components/ui";
+import { errorText, useStore } from "./store";
+
+export function App() {
+  const start = useStore((state) => state.start);
+  const connection = useStore((state) => state.connection?.state);
+
+  useEffect(() => {
+    let stopped = false;
+    let stop: (() => void) | undefined;
+    start()
+      .then((cleanup) => {
+        if (stopped) cleanup();
+        else stop = cleanup;
+      })
+      .catch((error: unknown) => useStore.getState().notify("error", errorText(error)));
+    return () => {
+      stopped = true;
+      stop?.();
+    };
+  }, [start]);
+
+  return (
+    <>
+      {connection === "connected" || connection === "reconnecting" ? <Workspace /> : <Pairing />}
+      <Toasts />
+    </>
+  );
+}
+
+function Workspace() {
+  const view = useStore((state) => state.view);
+  const connection = useStore((state) => state.connection);
+  const title = useStore((state) => state.brain.conversations.find((item) => item.id === state.conversationId)?.title);
+  const artifact = useStore((state) => (state.artifactId ? state.brain.artifacts[state.artifactId] : undefined));
+  const writing = useStore((state) => state.artifactId !== null && state.brain.writing.includes(state.artifactId));
+  const [menu, setMenu] = useState(false);
+  const split = view === "chat" && artifact;
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: KeyboardEvent) => event.key === "Escape" && setMenu(false);
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [menu]);
+
+  return (
+    <div className="flex h-full">
+      <div className="hidden w-64 shrink-0 border-r border-line md:block">
+        <Sidebar onNavigate={() => {}} />
+      </div>
+      {menu && (
+        <div className="fixed inset-0 z-30 md:hidden">
+          <button type="button" aria-label="Cerrar el menú" className="absolute inset-0 bg-black/40" onClick={() => setMenu(false)} />
+          <div className="relative h-full w-72 max-w-[85vw]">
+            <Sidebar onNavigate={() => setMenu(false)} />
+          </div>
+        </div>
+      )}
+
+      <div className="safe-top flex min-w-0 flex-1 flex-col">
+        <header className={`flex min-h-12 items-center gap-1 border-b border-line px-2 md:px-5 ${view === "chat" ? "" : "md:hidden"}`}>
+          <IconButton label="Abrir el menú" className="md:hidden" onClick={() => setMenu(true)}>
+            <Menu size={20} />
+          </IconButton>
+          <p className="truncate text-sm font-medium">
+            {view === "chat" ? (title ?? "Nueva conversación") : view === "settings" ? "Ajustes" : "Centro Proactivo"}
+          </p>
+        </header>
+        {connection?.state === "reconnecting" && (
+          <p role="status" className="border-b border-line bg-hover px-5 py-2 text-sm">
+            Sin conexión con tu Nova. Reintentando… {connection.error}
+          </p>
+        )}
+        <main className="min-h-0 flex-1">
+          {view === "chat" ? <Chat /> : view === "proactive" ? <Proactive /> : <SettingsView />}
+        </main>
+      </div>
+
+      {split && (
+        <div className="safe-top safe-bottom fixed inset-0 z-20 bg-card lg:static lg:w-1/2 lg:max-w-4xl lg:shrink-0 lg:border-l lg:border-line">
+          <ArtifactPanel key={artifact.id} artifact={artifact} writing={writing} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Toasts() {
+  const toasts = useStore((state) => state.toasts);
+  const dismiss = useStore((state) => state.dismiss);
+  return (
+    <div role="status" className="safe-top pointer-events-none fixed inset-x-0 top-3 z-40 flex flex-col items-center gap-2 px-4">
+      {toasts.map((toast) => (
+        <div key={toast.id} className="pointer-events-auto flex max-w-lg items-center gap-2 rounded-lg border border-line bg-card py-1 pr-1 pl-4 text-sm">
+          <span className={`min-w-0 break-words ${toast.level === "error" ? "text-bad" : ""}`}>{toast.message}</span>
+          <IconButton label="Cerrar" onClick={() => dismiss(toast.id)}>
+            <X size={16} />
+          </IconButton>
+        </div>
+      ))}
+    </div>
+  );
+}

@@ -1,0 +1,311 @@
+/** Espejo de `src-tauri/src/protocol.rs` y `settings.rs`. */
+
+export type ChatMode = "chat" | "agent";
+export type Role = "system" | "user" | "assistant";
+export type ArtifactKind = "code" | "document" | "html" | "email" | "diagram";
+export type AgentStatus = "running" | "waiting_user" | "succeeded" | "failed" | "cancelled";
+export type AlertKind = "unanswered" | "critical" | "delivery" | "promotion";
+export type AlertStatus = "pending" | "sending" | "sent" | "drafted" | "ignored";
+export type AlertAction = "approve_and_send" | "save_draft" | "ignore";
+export type EmailProvider = "gmail" | "outlook";
+export type EngineState = "unconfigured" | "idle" | "loading" | "ready" | "generating" | "error";
+
+export interface Conversation {
+  id: string;
+  title: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  role: Role;
+  /** Los artefactos aparecen como `[[artifact:ID]]`. */
+  content: string;
+  run_id: string | null;
+  error: string | null;
+  created_at: string;
+}
+
+export interface Artifact {
+  id: string;
+  conversation_id: string;
+  title: string;
+  kind: ArtifactKind;
+  language: string | null;
+  content: string;
+  updated_at: string;
+}
+
+export interface AgentStep {
+  thought: string;
+  tool: string;
+  input: string;
+  output: string | null;
+  ok: boolean | null;
+  at: string;
+}
+
+export interface AgentNode {
+  id: string;
+  run_id: string;
+  parent_id: string | null;
+  conversation_id: string;
+  depth: number;
+  goal: string;
+  status: AgentStatus;
+  engine: string;
+  steps: AgentStep[];
+  result: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface Intervention {
+  id: string;
+  run_id: string;
+  node_id: string;
+  conversation_id: string;
+  kind: "question" | "approval";
+  question: string;
+  detail: string | null;
+  options: string[];
+  created_at: string;
+}
+
+export type InterventionAnswer =
+  | { kind: "approve" }
+  | { kind: "reject"; reason?: string }
+  | { kind: "text"; text: string };
+
+export interface EmailAccount {
+  id: string;
+  provider: EmailProvider;
+  email: string;
+  last_sync: string | null;
+  error: string | null;
+}
+
+export interface ProactiveAlert {
+  id: string;
+  kind: AlertKind;
+  status: AlertStatus;
+  title: string;
+  summary: string;
+  account_id: string;
+  account_email: string;
+  from: string;
+  reply_to: string;
+  subject: string;
+  message_id: string;
+  thread_id: string;
+  draft: string | null;
+  error: string | null;
+  received_at: string;
+  created_at: string;
+}
+
+export interface EngineStatus {
+  state: EngineState;
+  engine: string;
+  vision: boolean;
+  detail: string | null;
+}
+
+export interface WatcherStatus {
+  enabled: boolean;
+  running: boolean;
+  last_run: string | null;
+  pending_triage: number;
+  error: string | null;
+}
+
+export interface DownloadProgress {
+  id: string;
+  file: string;
+  received: number;
+  total: number | null;
+  done: boolean;
+  error: string | null;
+}
+
+export interface ComputerFrame {
+  run_id: string;
+  jpeg_base64: string;
+  mark: [number, number] | null;
+  action: string;
+  dry_run: boolean;
+}
+
+export interface Snapshot {
+  protocol_version: number;
+  node_name: string;
+  conversations: Conversation[];
+  nodes: AgentNode[];
+  interventions: Intervention[];
+  alerts: ProactiveAlert[];
+  accounts: EmailAccount[];
+  engine: EngineStatus;
+  watcher: WatcherStatus;
+  active_runs: string[];
+}
+
+export type NoticeLevel = "info" | "error";
+
+export type ServerEvent =
+  | { type: "pong" }
+  | { type: "snapshot"; snapshot: Snapshot }
+  | { type: "conversation_upserted"; conversation: Conversation }
+  | { type: "conversation_deleted"; conversation_id: string }
+  | { type: "message_started"; message: ChatMessage }
+  | { type: "token_delta"; conversation_id: string; message_id: string; delta: string }
+  | { type: "message_completed"; message: ChatMessage }
+  | { type: "artifact_started"; artifact: Artifact }
+  | { type: "artifact_delta"; artifact_id: string; delta: string }
+  | { type: "artifact_completed"; artifact: Artifact }
+  | { type: "agent_node_updated"; node: AgentNode }
+  | { type: "run_finished"; run_id: string; status: AgentStatus }
+  | { type: "intervention_requested"; intervention: Intervention }
+  | { type: "intervention_resolved"; intervention_id: string }
+  | { type: "alert_upserted"; alert: ProactiveAlert }
+  | { type: "engine_status"; status: EngineStatus }
+  | { type: "watcher_status"; status: WatcherStatus }
+  | { type: "accounts_changed"; accounts: EmailAccount[] }
+  | { type: "download_progress"; download: DownloadProgress }
+  | { type: "computer_frame"; frame: ComputerFrame }
+  | { type: "notice"; level: NoticeLevel; message: string };
+
+export type ClientMessage =
+  | { type: "sync" }
+  | { type: "send_chat"; conversation_id?: string; text: string; mode: ChatMode }
+  | { type: "cancel_run"; run_id: string }
+  | { type: "answer_intervention"; intervention_id: string; answer: InterventionAnswer }
+  | { type: "resolve_alert"; alert_id: string; action: AlertAction; draft?: string }
+  | { type: "delete_conversation"; conversation_id: string }
+  | { type: "stop_computer" };
+
+export type ConnectionMode = "local" | "remote";
+
+export type ConnectionState =
+  | { state: "disconnected" }
+  | { state: "connecting" }
+  | { state: "connected"; mode: ConnectionMode; url: string }
+  | { state: "reconnecting"; error: string }
+  | { state: "rejected" };
+
+export interface AppInfo {
+  platform: string;
+  can_host: boolean;
+  remote_url: string | null;
+  version: string;
+}
+
+export interface PairingInfo {
+  token: string;
+  urls: string[];
+  tailscale: boolean;
+  autostart: boolean;
+}
+
+// ---------------------------------------------------------------- Ajustes ---
+
+export interface McpServer {
+  name: string;
+  command: string;
+  args: string[];
+  enabled: boolean;
+  trusted: boolean;
+}
+
+export interface Settings {
+  node_name: string;
+  engine: {
+    policy: "local" | "hybrid" | "cloud";
+    model_path: string;
+    mmproj_path: string;
+    embedding_model_path: string;
+    context_size: number;
+    gpu_layers: number;
+    idle_unload_secs: number;
+    cloud_provider: "claude" | "openai" | "gemini";
+    claude_model: string;
+    openai_model: string;
+    openai_base_url: string;
+    gemini_model: string;
+  };
+  agent: {
+    max_depth: number;
+    max_steps: number;
+    workspace: string;
+    shell_timeout_secs: number;
+    approve_all_commands: boolean;
+    mcp_servers: McpServer[];
+  };
+  computer: {
+    mode: "off" | "dry_run" | "live";
+    overlay: boolean;
+    max_actions: number;
+    hide_password_managers: boolean;
+  };
+  watcher: {
+    enabled: boolean;
+    interval_minutes: number;
+    unanswered_hours: number;
+    interests: string[];
+    vip_senders: string[];
+    rules: string[];
+    allow_cloud_email: boolean;
+    gmail_client_id: string;
+    outlook_client_id: string;
+    outlook_tenant: string;
+  };
+  bridge: {
+    telegram_enabled: boolean;
+    telegram_chat_id: number | null;
+    ntfy_enabled: boolean;
+    ntfy_url: string;
+    ntfy_topic: string;
+  };
+  server: { port: number; expose_tailscale: boolean; expose_lan: boolean };
+}
+
+export type SecretName =
+  | "claude_api_key"
+  | "openai_api_key"
+  | "gemini_api_key"
+  | "google_client_secret"
+  | "telegram_bot_token"
+  | "ntfy_token";
+
+export interface SettingsReply {
+  settings: Settings;
+  secrets: Record<SecretName, boolean>;
+  workspace: string;
+  platform: string;
+  public_url: string | null;
+  local_engine: boolean;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  description: string;
+  memory_gb: number;
+  size_mb: number;
+  installed: boolean;
+  active: boolean;
+  downloading: boolean;
+}
+
+export interface Memory {
+  id: number;
+  text: string;
+  created_at: string;
+}
+
+export interface ConversationDetail {
+  conversation: Conversation;
+  messages: ChatMessage[];
+  artifacts: Artifact[];
+  nodes: AgentNode[];
+}

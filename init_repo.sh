@@ -5,7 +5,7 @@
 # Uso: ./init_repo.sh [nombre-del-repo] [private|public]
 set -euo pipefail
 
-REPO_NAME="${1:-nova}"
+REPO_NAME="${1:-nova-app}"
 VISIBILITY="${2:-private}"
 cd "$(dirname "$0")"
 
