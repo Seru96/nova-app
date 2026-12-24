@@ -1,4 +1,4 @@
-import { Check, ChevronUp, Plus } from "lucide-react";
+import { Check, ChevronUp, Plus } from "./icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { Computer, ComputerProfile, ConnectionState } from "../lib/protocol";

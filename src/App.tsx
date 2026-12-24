@@ -1,5 +1,5 @@
 import { Computers } from "./components/Computers";
-import { Menu, X } from "lucide-react";
+import { Menu, X } from "./components/icons";
 import { useEffect, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
 import { Chat } from "./components/Chat";
@@ -84,7 +84,7 @@ function Workspace() {
 
   return (
     <div className="flex h-full">
-      <div className="hidden w-64 shrink-0 border-r border-line md:block">
+      <div className="hidden w-64 shrink-0 md:block">
         <Sidebar onNavigate={() => {}} />
       </div>
       {menu && (
@@ -97,11 +97,11 @@ function Workspace() {
       )}
 
       <div className="safe-top flex min-w-0 flex-1 flex-col">
-        <header className={`flex min-h-12 items-center gap-1 border-b border-line px-2 md:px-5 ${view === "chat" ? "" : "md:hidden"}`}>
+        <header className={`flex min-h-12 items-center gap-1 architrave relative z-10 px-2 md:px-5 ${view === "chat" ? "" : "md:hidden"}`}>
           <IconButton label="Abrir el menú" className="md:hidden" onClick={() => setMenu(true)}>
             <Menu size={20} />
           </IconButton>
-          <p className="truncate text-sm font-medium">
+          <p className="truncate font-serif text-lg">
             {view === "chat" ? (title ?? "Nueva conversación") : view === "settings" ? "Ajustes" : "Centro Proactivo"}
           </p>
         </header>

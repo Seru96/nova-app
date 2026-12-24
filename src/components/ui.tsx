@@ -1,10 +1,10 @@
-import { LoaderCircle, RotateCw } from "lucide-react";
+import { LoaderCircle, RotateCw } from "./icons";
 import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../store";
 
 const variants = {
-  primary: "bg-accent text-accent-ink hover:opacity-90",
+  primary: "bg-fill text-fill-ink hover:opacity-90",
   secondary: "border border-line bg-card hover:bg-hover",
   ghost: "text-soft hover:bg-hover hover:text-ink",
   danger: "border border-line bg-card text-bad hover:bg-hover",
@@ -146,7 +146,7 @@ export function Section({ title, hint, children }: { title: string; hint?: React
   return (
     <section className="space-y-4 border-t border-line pt-6 first:border-t-0 first:pt-0">
       <div>
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <h2 className="font-serif text-xl">{title}</h2>
         {hint && <p className="mt-1 text-sm text-soft">{hint}</p>}
       </div>
       {children}

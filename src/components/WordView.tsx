@@ -2,7 +2,7 @@ import { packagedFonts } from "@docx-editor.dev/fonts";
 import { es } from "@docx-editor.dev/i18n/es";
 import { DocxEditor, LocaleProvider, useDocxEditor, useEditorCommand, useEditorState, useFonts } from "@docx-editor.dev/react";
 import "@docx-editor.dev/react/styles.css";
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, List, ListOrdered, Redo2, Table, Underline, Undo2 } from "lucide-react";
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, List, ListOrdered, Redo2, Table, Underline, Undo2 } from "./icons";
 import { useEffect, useState, type RefObject } from "react";
 import { api } from "../lib/api";
 import type { Artifact } from "../lib/protocol";

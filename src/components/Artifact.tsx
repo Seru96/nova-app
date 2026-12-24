@@ -1,4 +1,4 @@
-import { Check, Copy, Download, ExternalLink, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, X } from "./icons";
 import { Component, lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { isFile, previewText, saveOptions, type SaveOption, sheetPages, sheetText } from "../lib/documents";

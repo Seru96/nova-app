@@ -1,4 +1,4 @@
-import { ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronRight, RefreshCw } from "./icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { AlertKind, AlertStatus, ProactiveAlert, Settings } from "../lib/protocol";
@@ -73,7 +73,7 @@ export function Proactive() {
 
         {done.length > 0 && (
           <section>
-            <h2 className="mb-2 text-lg font-semibold">Resueltos</h2>
+            <h2 className="mb-2 font-serif text-xl">Resueltos</h2>
             <ul className="divide-y divide-line border-y border-line text-sm">
               {done.slice(0, 30).map((alert) => (
                 <li key={alert.id} className="flex items-baseline justify-between gap-4 py-2.5">
@@ -109,7 +109,7 @@ function AlertItem({ alert }: { alert: ProactiveAlert }) {
           <span className={alert.kind === "critical" ? "font-medium text-bad" : "font-medium text-ink"}>{kinds[alert.kind]}</span>
           {`, ${timeAgo(alert.received_at)}, en ${alert.account_email}`}
         </p>
-        <h2 className="mt-1 text-lg font-semibold break-words">{alert.title}</h2>
+        <h2 className="mt-1 font-serif text-xl break-words">{alert.title}</h2>
         <p className="text-sm break-words text-soft">
           {alert.from}: {alert.subject}
         </p>
@@ -175,7 +175,7 @@ function Rules() {
 
   return (
     <details className="group">
-      <summary className="flex min-h-10 list-none items-center gap-2 text-lg font-semibold [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-10 list-none items-center gap-2 font-serif text-xl [&::-webkit-details-marker]:hidden">
         <ChevronRight size={18} className="text-soft group-open:rotate-90" aria-hidden /> Reglas e intereses
       </summary>
       <div className="space-y-6 pt-4">

@@ -1,4 +1,4 @@
-import { FileText, X } from "lucide-react";
+import { FileText, X } from "./icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { sizeText } from "../lib/attachments";

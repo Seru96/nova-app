@@ -1,4 +1,4 @@
-import { ChevronDown, Download, ExternalLink, Search } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, Search } from "./icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { compactNumber, fitText, formatGigabytes, parameterText } from "../lib/models";

@@ -1,7 +1,7 @@
 import {
   ArrowUp, File as FileIcon, FileCode, FileSpreadsheet, FileText, Folder, Globe, Image as ImageIcon, LoaderCircle, OctagonX, Paperclip,
   Square, Workflow, X,
-} from "lucide-react";
+} from "./icons";
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
@@ -12,6 +12,7 @@ import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { imageSource, kindName } from "./Artifact";
+import { Colonnade } from "./Colonnade";
 import { FileCard, MessageImages } from "./Attachments";
 import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
@@ -89,8 +90,9 @@ export function Chat() {
         className="min-h-0 flex-1 overflow-y-auto"
       >
         {messages.length === 0 ? (
-          <div className="mx-auto flex h-full max-w-3xl flex-col justify-center px-5">
-            <h1 className="font-serif text-3xl">{!conversationId ? "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
+          <div className="mx-auto flex h-full flex-col items-center overflow-hidden px-5 pb-6">
+            <Colonnade className="min-h-0 w-full flex-1" />
+            <h1 className="relative mt-6 text-center font-serif text-3xl text-balance md:text-4xl">{!conversationId ? "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
@@ -220,7 +222,7 @@ function Screen({ frame }: { frame: ComputerFrame }) {
         <img src={`data:image/jpeg;base64,${frame.jpeg_base64}`} alt="Pantalla del ordenador" className="block w-full" />
         {frame.mark && (
           <span
-            className="absolute size-6 -translate-1/2 rounded-full border-2 border-white bg-accent/50"
+            className="absolute size-6 -translate-1/2 rounded-full border-2 border-white bg-fill/50"
             style={{ left: `${frame.mark[0] / 10}%`, top: `${frame.mark[1] / 10}%` }}
           />
         )}
@@ -483,7 +485,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               type="submit"
               aria-label="Enviar"
               disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || problem !== null}
-              className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
+              className="grid size-10 place-items-center rounded-full bg-fill text-fill-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
             </button>

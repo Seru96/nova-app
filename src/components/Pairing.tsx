@@ -1,4 +1,4 @@
-import { Cpu } from "lucide-react";
+import { Cpu } from "./icons";
 import { useStore } from "../store";
 import { Computers } from "./Computers";
 import { Logo } from "./Logo";

@@ -1,5 +1,5 @@
 import { ComputerPicker } from "./Computers";
-import { Bell, MessageSquarePlus, Settings, Smartphone, Trash2 } from "lucide-react";
+import { Compass, Quill, Smartphone, Torch, Trash2 } from "./icons";
 import { type ReactNode, useState } from "react";
 import { answerer } from "../lib/device";
 import type { EngineStatus } from "../lib/protocol";
@@ -41,24 +41,24 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   };
 
   return (
-    <nav aria-label="Principal" className="safe-top safe-bottom flex h-full flex-col bg-side">
+    <nav aria-label="Principal" className="safe-top safe-bottom flex h-full flex-col border-r border-line bg-side">
       <div className="space-y-0.5 p-3">
-        <p className="flex items-center gap-2.5 px-3 pt-1 pb-3 font-serif text-2xl">
-          <Logo stroke={18} className="size-7" />
+        <p className="flex items-center gap-3 px-3 pt-2 pb-5 font-serif text-2xl tracking-[0.16em] uppercase">
+          <Logo stroke={18} className="size-8 text-accent" />
           Nova
         </p>
-        <Item icon={<MessageSquarePlus size={18} aria-hidden />} active={view === "chat" && !conversationId} onClick={go(() => openConversation(null))}>
+        <Item icon={<Quill size={20} aria-hidden />} active={view === "chat" && !conversationId} onClick={go(() => openConversation(null))}>
           Nueva conversación
         </Item>
-        <Item icon={<Bell size={18} aria-hidden />} active={view === "proactive"} onClick={go(() => setView("proactive"))}>
+        <Item icon={<Torch size={20} aria-hidden />} active={view === "proactive"} onClick={go(() => setView("proactive"))}>
           Centro Proactivo
           {pending > 0 && (
-            <span className="ml-auto rounded-full bg-accent px-2 text-xs leading-5 font-semibold text-accent-ink" aria-label={`${pending} avisos pendientes`}>
+            <span className="ml-auto rounded-full bg-fill px-2 text-xs leading-5 font-semibold text-fill-ink" aria-label={`${pending} avisos pendientes`}>
               {pending}
             </span>
           )}
         </Item>
-        <Item icon={<Settings size={18} aria-hidden />} active={view === "settings"} onClick={go(() => setView("settings"))}>
+        <Item icon={<Compass size={20} aria-hidden />} active={view === "settings"} onClick={go(() => setView("settings"))}>
           Ajustes
         </Item>
       </div>
