@@ -3,6 +3,7 @@
 //! Escucha siempre en `localhost` y, si se permite, en la IP de Tailscale o en
 //! la red local.
 
+use crate::attachments::Attachments;
 use crate::brain::Brain;
 use crate::client::is_tailscale;
 use crate::mobile_bridge::Bridge;
@@ -31,7 +32,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// Holgado para el máximo de imágenes por mensaje que prepara la app.
+/// Holgado para el máximo de imágenes y archivos por mensaje.
 const MAX_MESSAGE_BYTES: usize = 40_000_000;
 const SERVER_TOKEN: &str = "server_token";
 /// Tailscale puede conectarse después que Nova, o cambiar de red.
@@ -291,8 +292,9 @@ async fn snapshot(State(server): App) -> Api<Json<Snapshot>> {
 
 /// La misma mensajería del WebSocket, para quien solo pueda hacer peticiones.
 async fn message(State(server): App, Json(message): Json<ClientMessage>) -> Api<Json<Value>> {
-    if let ClientMessage::SendChat { conversation_id, text, mode, images } = message {
-        let id = server.brain.send_chat(conversation_id, &text, mode, &images)?;
+    if let ClientMessage::SendChat { conversation_id, text, mode, images, files } = message {
+        let attachments = Attachments::read(images, files).await?;
+        let id = server.brain.send_chat(conversation_id, &text, mode, attachments)?;
         return Ok(Json(json!({ "conversation_id": id })));
     }
     server.brain.handle(message).await?;

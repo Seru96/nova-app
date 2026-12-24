@@ -6,6 +6,7 @@ import type {
   AppInfo,
   ChatMode,
   ConnectionState,
+  FileUpload,
   InterventionAnswer,
   NoticeLevel,
   ServerEvent,
@@ -37,7 +38,7 @@ interface Store {
   openConversation: (id: string | null) => void;
   openArtifact: (id: string | null) => void;
   loadConversation: (id: string) => Promise<void>;
-  sendChat: (text: string, images?: string[]) => Promise<boolean>;
+  sendChat: (text: string, images?: string[], files?: FileUpload[]) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   answer: (interventionId: string, answer: InterventionAnswer) => Promise<void>;
@@ -178,10 +179,10 @@ export const useStore = create<Store>((set, get) => {
       });
     },
 
-    sendChat: async (text, images = []) => {
+    sendChat: async (text, images = [], files = []) => {
       const { conversationId, mode } = get();
       const reply = await get().attempt(() =>
-        api.sendChat({ type: "send_chat", text, mode, images, ...(conversationId && { conversation_id: conversationId }) }),
+        api.sendChat({ type: "send_chat", text, mode, images, files, ...(conversationId && { conversation_id: conversationId }) }),
       );
       if (!reply) return false;
       if (!conversationId && !get().conversationId) get().openConversation(reply.conversation_id);

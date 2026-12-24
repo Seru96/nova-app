@@ -37,8 +37,11 @@ de NVIDIA, AMD o Intel.
 | Híbrida | Lo complejo del chat y los agentes, al proveedor que elijas. |
 | Nube | El chat y los agentes. |
 
-Se pueden adjuntar hasta 6 imágenes por mensaje: con el botón, pegándolas o
-arrastrándolas; en el iPhone y el iPad, también con la cámara. Un modelo local
+Se pueden adjuntar hasta 6 imágenes o archivos por mensaje: con el botón,
+pegándolos o arrastrándolos; en el iPhone y el iPad, también con la cámara.
+Nova lee PDF, Word (`.docx`), Excel (`.xlsx`), CSV, texto y código, hasta 20 MB
+en total. Lo que no cabe en el modelo se rechaza con un aviso; en modo Agente,
+los archivos largos se leen por partes. Para las imágenes, un modelo local
 necesita su archivo `mmproj` (**Ajustes → Modelo**). En modo híbrido, si el local
 no entiende imágenes, van a la API junto con esa conversación.
 

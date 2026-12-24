@@ -1,6 +1,7 @@
 //! El Nodo Cerebro: une almacén, motores, agentes, correo y pantalla, y reparte
 //! los eventos a todos los clientes.
 
+use crate::attachments::Attachments;
 use crate::computer::ComputerControl;
 use crate::email::EmailProvider;
 use crate::mcp::McpHub;
@@ -10,7 +11,7 @@ use crate::protocol::*;
 use crate::secrets::Secrets;
 use crate::settings::Settings;
 use crate::store::Store;
-use crate::{agent_loop, attachments, chat, email, proactive_watcher};
+use crate::{agent_loop, chat, email, proactive_watcher};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use std::collections::HashMap;
@@ -167,8 +168,9 @@ impl Brain {
         match message {
             ClientMessage::Ping => self.emit(ServerEvent::Pong),
             ClientMessage::Sync => self.emit(ServerEvent::Snapshot { snapshot: Box::new(self.snapshot()?) }),
-            ClientMessage::SendChat { conversation_id, text, mode, images } => {
-                self.send_chat(conversation_id, &text, mode, &images)?;
+            ClientMessage::SendChat { conversation_id, text, mode, images, files } => {
+                let attachments = Attachments::read(images, files).await?;
+                self.send_chat(conversation_id, &text, mode, attachments)?;
             }
             ClientMessage::CancelRun { run_id } => self.cancel_run(&run_id),
             ClientMessage::AnswerIntervention { intervention_id, answer } => {
@@ -191,22 +193,25 @@ impl Brain {
         conversation_id: Option<String>,
         text: &str,
         mode: ChatMode,
-        images: &[String],
+        attachments: Attachments,
     ) -> Result<String> {
         let text = text.trim();
-        if text.is_empty() && images.is_empty() {
+        if text.is_empty() && attachments.is_empty() {
             bail!("El mensaje está vacío.");
         }
-        if !images.is_empty() {
-            // Mejor avisar antes de enviar que contestar como si no hubiera imagen.
+        // Mejor avisar antes de enviar que contestar como si no hubiera adjuntos.
+        if !attachments.images.is_empty() {
             self.engines.interactive()?;
             self.engines.vision()?;
         }
-        let images = attachments::read(images)?;
+        if mode == ChatMode::Chat {
+            chat::check_size(self, text, &attachments)?;
+        }
+        let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
         let now = Utc::now();
         let mut conversation = match &conversation_id {
             Some(id) => self.store.conversation(id)?.context("Esa conversación ya no existe.")?,
-            None => Conversation { id: new_id(), title: chat::title_from(if text.is_empty() { "Imagen" } else { text }), updated_at: now },
+            None => Conversation { id: new_id(), title: chat::title_from(&attachments.title(text)), updated_at: now },
         };
         if self.runs.lock().unwrap().values().any(|run| run.conversation_id == conversation.id) {
             bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
@@ -220,12 +225,13 @@ impl Brain {
             conversation_id: conversation.id.clone(),
             role: Role::User,
             content: text.into(),
-            images: images.iter().map(|image| image.info.clone()).collect(),
+            images: attachments.images_info(),
+            files: attachments.files_info(),
             run_id: None,
             error: None,
             created_at: now,
         };
-        self.store.save_message_with_images(&message, &images)?;
+        self.store.save_message_with(&message, &attachments)?;
         self.emit(ServerEvent::MessageCompleted { message });
 
         let run_id = new_id();
@@ -234,7 +240,7 @@ impl Brain {
             run_id.clone(),
             Run { conversation_id: conversation.id.clone(), cancel: cancel.clone() },
         );
-        let (brain, conversation_id, goal) = (Arc::clone(self), conversation.id.clone(), chat::text_or_note(text, images.len()));
+        let (brain, conversation_id, goal) = (Arc::clone(self), conversation.id.clone(), named);
         tokio::spawn(async move {
             // En su propia tarea, para que un fallo interno no deje el objetivo
             // marcado como activo para siempre.

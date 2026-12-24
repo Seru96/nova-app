@@ -1,7 +1,7 @@
 //! Persistencia en SQLite: conversaciones, árbol de agentes, correo revisado,
 //! alertas y memoria del usuario.
 
-use crate::attachments::Attachment;
+use crate::attachments::Attachments;
 use crate::email::EmailMessage;
 use crate::protocol::*;
 use anyhow::{Context, Result};
@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS images (
   jpeg BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
+CREATE TABLE IF NOT EXISTS files (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  text TEXT NOT NULL, data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_by_message ON files(message_id);
 CREATE TABLE IF NOT EXISTS agent_nodes (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -213,8 +219,8 @@ impl Store {
         Ok(())
     }
 
-    /// Guarda un mensaje nuevo con sus imágenes: o todo o nada.
-    pub fn save_message_with_images(&self, message: &ChatMessage, images: &[Attachment]) -> Result<()> {
+    /// Guarda un mensaje nuevo con sus adjuntos: o todo o nada.
+    pub fn save_message_with(&self, message: &ChatMessage, attachments: &Attachments) -> Result<()> {
         let mut db = self.db();
         let transaction = db.transaction()?;
         transaction.execute(
@@ -226,10 +232,16 @@ impl Store {
                 serde_json::to_string(message)?
             ],
         )?;
-        for image in images {
+        for image in &attachments.images {
             transaction.execute(
                 "INSERT INTO images(id, message_id, jpeg) VALUES (?1, ?2, ?3)",
                 params![image.info.id, message.id, image.jpeg],
+            )?;
+        }
+        for file in &attachments.files {
+            transaction.execute(
+                "INSERT INTO files(id, message_id, text, data) VALUES (?1, ?2, ?3, ?4)",
+                params![file.info.id, message.id, file.text, file.data],
             )?;
         }
         transaction.commit()?;
@@ -239,6 +251,16 @@ impl Store {
     /// JPEG de una imagen adjunta.
     pub fn image(&self, id: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.db().query_row("SELECT jpeg FROM images WHERE id = ?1", [id], |row| row.get(0)).optional()?)
+    }
+
+    /// Texto extraído de un archivo adjunto.
+    pub fn file_text(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.db().query_row("SELECT text FROM files WHERE id = ?1", [id], |row| row.get(0)).optional()?)
+    }
+
+    /// El archivo adjunto tal como llegó.
+    pub fn file_data(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.db().query_row("SELECT data FROM files WHERE id = ?1", [id], |row| row.get(0)).optional()?)
     }
 
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<ChatMessage>> {

@@ -17,6 +17,7 @@ desktop_modules!(
     cloud_engines,
     computer,
     desktop,
+    documents,
     downloads,
     email,
     local_engine,

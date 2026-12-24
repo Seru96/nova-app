@@ -1,5 +1,6 @@
 //! Avisos fuera de la app: Telegram en los dos sentidos y ntfy.
 
+use crate::attachments::Attachments;
 use crate::brain::Brain;
 use crate::proactive_watcher::resolve_alert;
 use crate::protocol::*;
@@ -222,7 +223,7 @@ impl Bridge {
                     Some(id) if self.brain.store.conversation(&id)?.is_some() => Some(id),
                     _ => None,
                 };
-                let id = self.brain.send_chat(conversation, text, ChatMode::Agent, &[])?;
+                let id = self.brain.send_chat(conversation, text, ChatMode::Agent, Attachments::default())?;
                 self.chat.lock().unwrap().conversation = Some(id);
             }
         }

@@ -8,6 +8,7 @@
 use crate::secrets::Secrets;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use reqwest::header::CONTENT_TYPE;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,9 @@ use url::{Host, Url};
 pub const EVENT_CHANNEL: &str = "nova-event";
 pub const CONNECTION_CHANNEL: &str = "nova-connection";
 const REMOTE_TOKEN: &str = "remote_token";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bytes por segundo de la conexión más lenta que se espera.
+const SLOWEST_UPLOAD: u64 = 100_000;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Sin noticias del servidor durante este tiempo, la conexión se da por rota.
 const SILENCE_LIMIT: Duration = Duration::from_secs(50);
@@ -88,7 +92,7 @@ impl RemoteClient {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(60))
+            .timeout(REQUEST_TIMEOUT)
             .build()?;
         Ok(Self {
             http,
@@ -208,7 +212,10 @@ impl RemoteClient {
         let method = Method::from_bytes(method.as_bytes()).context("método HTTP no válido")?;
         let mut request = self.http.request(method, url).bearer_auth(token);
         if let Some(body) = body {
-            request = request.json(&body);
+            let body = serde_json::to_vec(&body)?;
+            // Un archivo grande por datos móviles tarda más que el límite normal.
+            let timeout = REQUEST_TIMEOUT + Duration::from_secs(body.len() as u64 / SLOWEST_UPLOAD);
+            request = request.timeout(timeout).header(CONTENT_TYPE, "application/json").body(body);
         }
         let response = request
             .send()

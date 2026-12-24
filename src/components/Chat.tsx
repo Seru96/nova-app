@@ -1,13 +1,13 @@
-import { ArrowUp, FileText, ImagePlus, LoaderCircle, OctagonX, Square, X } from "lucide-react";
+import { ArrowUp, FileText, LoaderCircle, OctagonX, Paperclip, Square, X } from "lucide-react";
 import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { type Attachment, MAX_IMAGES, prepareImage } from "../lib/images";
+import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { kindNames } from "./Artifact";
-import { MessageImages } from "./Images";
+import { FileCard, MessageImages } from "./Attachments";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { Button, IconButton } from "./ui";
@@ -62,7 +62,7 @@ export function Chat() {
     >
       {dropping && (
         <div className="pointer-events-none absolute inset-3 z-10 grid place-items-center rounded-2xl border-2 border-dashed border-accent bg-page/90">
-          <p className="font-medium">Suelta aquí las imágenes</p>
+          <p className="font-medium">Suelta aquí las imágenes o los archivos</p>
         </div>
       )}
       <div
@@ -104,6 +104,7 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
     return (
       <div className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2">
         {message.images && message.images.length > 0 && <MessageImages images={message.images} />}
+        {message.files?.map((file) => <FileCard key={file.id} name={file.name} size={file.size} />)}
         {message.content && <div className="max-w-full rounded-2xl bg-hover px-4 py-2.5 break-words whitespace-pre-wrap">{message.content}</div>}
       </div>
     );
@@ -181,18 +182,25 @@ function useAttachments() {
 
   const add = useCallback(
     async (files: File[]) => {
-      const room = MAX_IMAGES - total.current;
-      if (files.length > room) notify("error", `Se pueden adjuntar hasta ${MAX_IMAGES} imágenes por mensaje.`);
+      const room = MAX_ATTACHMENTS - total.current;
+      if (files.length > room) notify("error", `Se pueden adjuntar hasta ${MAX_ATTACHMENTS} archivos o imágenes por mensaje.`);
       const accepted = files.slice(0, Math.max(room, 0));
       total.current += accepted.length;
       setPreparing((count) => count + accepted.length);
       for (const file of accepted) {
+        const image = isImage(file);
         try {
-          const attachment = await prepareImage(file);
+          if (!image && file.size > MAX_FILES_BYTES) throw new Error("demasiado grande");
+          const attachment = await prepare(file);
           setAttachments((list) => [...list, attachment]);
         } catch {
           total.current -= 1;
-          notify("error", `No se puede abrir «${file.name}» como imagen. Prueba con un JPG o un PNG.`);
+          const reason = image
+            ? "Prueba con un JPG o un PNG."
+            : file.size > MAX_FILES_BYTES
+              ? `Ocupa más de ${MAX_FILES_BYTES / 1_000_000} MB.`
+              : "Está vacío o es una carpeta.";
+          notify("error", `No se puede adjuntar «${file.name}». ${reason}`);
         }
         setPreparing((count) => count - 1);
       }
@@ -220,7 +228,16 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
 }) {
   const setView = useStore((state) => state.setView);
   const sees = useStore((state) => state.brain.engine.vision);
-  const outdated = useStore((state) => state.brain.protocol < 2);
+  const protocol = useStore((state) => state.brain.protocol);
+  const images = attachments.filter((item) => item.kind === "image");
+  const files = attachments.filter((item) => item.kind === "file");
+  const tooHeavy = files.reduce((sum, item) => sum + item.size, 0) > MAX_FILES_BYTES;
+  const problem =
+    (images.length > 0 && protocol < 2) || (files.length > 0 && protocol < 3)
+      ? "El Nova de tu ordenador es una versión anterior y no admite estos adjuntos. Actualízalo para enviarlos."
+      : tooHeavy
+        ? `Los archivos de un mensaje pueden ocupar hasta ${MAX_FILES_BYTES / 1_000_000} MB en total. Quita alguno.`
+        : null;
   const picker = useRef<HTMLInputElement>(null);
   const mode = useStore((state) => state.mode);
   const setMode = useStore((state) => state.setMode);
@@ -239,9 +256,9 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const send = async () => {
     const message = text.trim();
     if ((!message && attachments.length === 0) || preparing > 0 || sending || runId) return;
-    if (attachments.length > 0 && outdated) return;
+    if (problem) return;
     setSending(true);
-    if (await sendChat(message, attachments.map((item) => item.base64))) {
+    if (await sendChat(message, images.map((item) => item.base64), files.map(({ name, base64 }) => ({ name, base64 })))) {
       setText("");
       onSent(attachments);
     }
@@ -258,10 +275,14 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
     >
       <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         {(attachments.length > 0 || preparing > 0) && (
-          <ul aria-label="Imágenes adjuntas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
+          <ul aria-label="Adjuntos" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
             {attachments.map((item) => (
               <li key={item.id} className="relative">
-                <img src={`data:image/jpeg;base64,${item.base64}`} alt={item.name} className="size-20 rounded-lg border border-line object-cover" />
+                {item.kind === "image" ? (
+                  <img src={`data:image/jpeg;base64,${item.base64}`} alt={item.name} className="size-20 rounded-lg border border-line object-cover" />
+                ) : (
+                  <FileCard name={item.name} size={item.size} />
+                )}
                 <button
                   type="button"
                   aria-label={`Quitar ${item.name}`}
@@ -274,17 +295,15 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               </li>
             ))}
             {preparing > 0 && (
-              <li role="status" aria-label="Preparando la imagen" className="grid size-20 place-items-center rounded-lg border border-line text-soft">
+              <li role="status" aria-label="Preparando el adjunto" className="grid size-20 place-items-center rounded-lg border border-line text-soft">
                 <LoaderCircle size={18} className="animate-spin" aria-hidden />
               </li>
             )}
           </ul>
         )}
-        {attachments.length > 0 && (outdated || !sees) && (
+        {(problem || (images.length > 0 && !sees)) && (
           <p role="alert" className="px-2 pb-2 text-sm text-warn">
-            {outdated ? (
-              "El Nova de tu ordenador es una versión anterior y no admite imágenes. Actualízalo para enviarlas."
-            ) : (
+            {problem ?? (
               <>
                 El modelo que usa Nova no entiende imágenes.{" "}
                 <button type="button" className="underline" onClick={() => setView("settings")}>
@@ -302,7 +321,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
           placeholder={mode === "agent" ? "Dale un objetivo a Nova" : "Escribe a Nova"}
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {
-            const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+            const files = [...event.clipboardData.files];
             const { types } = event.clipboardData;
             // Word y Excel copian el texto con formato y además una imagen de él.
             if (files.length === 0 || (types.includes("text/plain") && types.includes("text/html"))) return;
@@ -322,7 +341,6 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
           <input
             ref={picker}
             type="file"
-            accept="image/*"
             multiple
             hidden
             onChange={({ currentTarget: input }) => {
@@ -332,8 +350,8 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               void onAdd(files);
             }}
           />
-          <IconButton label="Adjuntar imágenes" disabled={attachments.length + preparing >= MAX_IMAGES} onClick={() => picker.current?.click()}>
-            <ImagePlus size={20} aria-hidden />
+          <IconButton label="Adjuntar imágenes o archivos" disabled={attachments.length + preparing >= MAX_ATTACHMENTS} onClick={() => picker.current?.click()}>
+            <Paperclip size={20} aria-hidden />
           </IconButton>
           <div role="radiogroup" aria-label="Modo" className="mr-auto flex rounded-lg bg-side p-0.5">
             {(["chat", "agent"] as const).map((option) => (
@@ -357,7 +375,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={(!text.trim() && attachments.length === 0) || preparing > 0 || sending || (attachments.length > 0 && outdated)}
+              disabled={(!text.trim() && attachments.length === 0) || preparing > 0 || sending || problem !== null}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}

@@ -7,8 +7,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// 2: los mensajes del chat admiten imágenes.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 2: los mensajes del chat admiten imágenes. 3: también archivos.
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {
@@ -41,6 +41,8 @@ pub enum ClientMessage {
         /// JPEG o PNG en base64.
         #[serde(default)]
         images: Vec<String>,
+        #[serde(default)]
+        files: Vec<FileUpload>,
     },
     CancelRun {
         run_id: String,
@@ -137,6 +139,21 @@ pub struct MessageImage {
     pub height: u32,
 }
 
+/// Archivo tal como lo envía un cliente.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileUpload {
+    pub name: String,
+    pub base64: String,
+}
+
+/// Archivo adjunto a un mensaje. Su contenido solo lo usa el Nodo Cerebro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageFile {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
@@ -146,6 +163,8 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default)]
     pub images: Vec<MessageImage>,
+    #[serde(default)]
+    pub files: Vec<MessageFile>,
     pub run_id: Option<String>,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,

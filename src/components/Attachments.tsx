@@ -1,6 +1,7 @@
-import { X } from "lucide-react";
+import { FileText, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { sizeText } from "../lib/attachments";
 import type { MessageImage } from "../lib/protocol";
 import { IconButton } from "./ui";
 
@@ -85,5 +86,17 @@ function Viewer({ source, onClose }: { source: string; onClose: () => void }) {
         </IconButton>
       </div>
     </dialog>
+  );
+}
+
+export function FileCard({ name, size }: { name: string; size: number }) {
+  return (
+    <div className="flex h-14 w-56 max-w-full items-center gap-3 rounded-lg border border-line bg-card px-3">
+      <FileText size={20} className="shrink-0 text-accent" aria-hidden />
+      <span className="min-w-0">
+        <span title={name} className="block truncate text-sm font-medium">{name}</span>
+        <span className="block text-sm text-soft">{sizeText(size)}</span>
+      </span>
+    </div>
   );
 }
