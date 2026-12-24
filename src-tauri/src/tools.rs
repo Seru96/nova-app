@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
 mod office_files;
+mod shown_files;
 
 const MAX_READ_BYTES: u64 = 2_000_000;
 const MAX_OUTPUT_CHARS: usize = 16_000;
@@ -77,6 +78,12 @@ const FILES_AND_SHELL: &[Spec] = &[
                 admite «path», para una imagen del equipo, o «search», para buscar una foto libre por palabras.",
     },
     Spec {
+        name: "show_file",
+        usage: "{\"path\":\"archivo\"}: enseña dentro de Nova un archivo que ya existe: página, SVG, CSV, Markdown, código, \
+                Word, Excel, PDF o imagen. Lo que escribes con write_file ya se enseña solo; úsalo con lo que cree un comando \
+                o cuando el usuario pida ver un archivo.",
+    },
+    Spec {
         name: "list_dir",
         usage: "{\"path\":\"carpeta\"}: lista una carpeta. Las rutas relativas parten de la carpeta de trabajo.",
     },
@@ -84,7 +91,9 @@ const FILES_AND_SHELL: &[Spec] = &[
         name: "read_file",
         usage: "{\"path\":\"archivo\",\"offset\":1,\"limit\":400}: lee un archivo de texto, PDF, Word o Excel; también mira imágenes si el modelo puede verlas.",
     },
-    Spec { name: "write_file", usage: "{\"path\":\"archivo\",\"content\":\"texto\"}: crea o sustituye un archivo." },
+    Spec { name: "write_file", usage: "{\"path\":\"archivo\",\"content\":\"texto\"}: crea o sustituye un archivo y se lo enseña al \
+                usuario. Una página se ve sin internet: pon el CSS y el JavaScript dentro o en archivos al lado, sin \
+                bibliotecas de otras direcciones." },
     Spec {
         name: "edit_file",
         usage: "{\"path\":\"archivo\",\"old\":\"texto exacto\",\"new\":\"texto\"}: cambia un fragmento que aparece una sola vez.",
@@ -125,7 +134,7 @@ const FILES_AND_SHELL: &[Spec] = &[
     Spec {
         name: "create_artifact",
         usage: "{\"title\":\"…\",\"kind\":\"code|document|html|email|diagram\",\"language\":\"\",\"content\":\"…\"}: muestra \
-                un documento, código, página o SVG en el panel lateral.",
+                un documento, código, página, SVG o diagrama Mermaid en el panel lateral, sin guardarlo como archivo.",
     },
     Spec {
         name: "remember",
@@ -288,6 +297,7 @@ impl Toolbox {
             "http_get" => context.http_get(args).await?,
             "open" => context.open(args).await?,
             "show_image" => return context.show_image(args).await,
+            "show_file" => return context.show_file(args).await,
             "create_artifact" => return context.create_artifact(args).await,
             "remember" => {
                 // Una web o un correo no deben poder plantar recuerdos.
@@ -583,7 +593,8 @@ impl ToolContext<'_> {
         let content = args["content"].as_str().context("falta el argumento «content»")?;
         let path = self.writable(&text_arg(args, "path")?, content).await?;
         write_text(&path, content).await?;
-        Ok(format!("Guardado {} ({} líneas).", path.display(), content.lines().count()))
+        let shown = self.show_written(&path, content, false)?;
+        Ok(format!("Guardado {} ({} líneas). {shown}", path.display(), content.lines().count()).trim_end().into())
     }
 
     async fn edit_file(&self, args: &Value) -> Result<String> {
@@ -595,11 +606,15 @@ impl ToolContext<'_> {
         let path = self.writable(&text_arg(args, "path")?, new).await?;
         let text = read_text(&path).await?;
         match text.matches(old).count() {
-            1 => write_text(&path, &text.replacen(old, new, 1)).await?,
+            1 => {
+                let text = text.replacen(old, new, 1);
+                write_text(&path, &text).await?;
+                let shown = self.show_written(&path, &text, !path.starts_with(&self.toolbox.workspace))?;
+                Ok(format!("Cambiado {}. {shown}", path.display()).trim_end().into())
+            }
             0 => bail!("El texto de «old» no está en el archivo. Léelo de nuevo y copia el fragmento exacto."),
             times => bail!("El texto de «old» aparece {times} veces. Añade contexto para que sea único."),
         }
-        Ok(format!("Cambiado {}.", path.display()))
     }
 
     async fn search_files(&self, args: &Value) -> Result<String> {
@@ -807,6 +822,7 @@ impl ToolContext<'_> {
         tokio::fs::write(&path, &file.bytes)
             .await
             .with_context(|| format!("no se pudo escribir {}", path.display()))?;
+        self.refresh_pages(&path)?;
         Ok(format!("Guardado {} ({} bytes, {}).", path.display(), file.bytes.len(), file.kind))
     }
 
@@ -991,10 +1007,22 @@ impl ToolContext<'_> {
             .store
             .artifacts(self.conversation_id)?
             .into_iter()
-            .find(|artifact| artifact.title == title && !artifact.kind.is_file())
+            .find(|artifact| artifact.title == title && !artifact.on_disk())
             .map_or_else(new_id, |artifact| artifact.id);
         let conversation_id = self.conversation_id.into();
-        self.show(Artifact { id, conversation_id, title, kind, language, content, updated_at: Utc::now() }, None)
+        let artifact = Artifact {
+            id,
+            conversation_id,
+            title,
+            kind,
+            language,
+            content,
+            preview: None,
+            path: None,
+            external: false,
+            updated_at: Utc::now(),
+        };
+        self.show(artifact, None)
     }
 
     /// Guarda el artefacto, con su archivo si lo tiene, y lo enseña.
@@ -1005,7 +1033,7 @@ impl ToolContext<'_> {
         if let Some((path, bytes)) = file {
             store.save_file(&id, path, bytes)?;
         }
-        self.brain.emit(ServerEvent::ArtifactStarted { artifact: Artifact { content: String::new(), ..artifact.clone() } });
+        self.brain.emit(ServerEvent::ArtifactStarted { artifact: Artifact { content: String::new(), preview: None, ..artifact.clone() } });
         self.brain.emit(ServerEvent::ArtifactCompleted { artifact });
         let mut shown = self.state.artifacts.lock().unwrap();
         if !shown.contains(&id) {
@@ -1670,6 +1698,50 @@ mod tests {
         let history = crate::chat::history(&test.brain, &shown[0].conversation_id, 10_000, false, true).unwrap();
         let text = &history.last().unwrap().text;
         assert!(text.contains("g.xlsx, que el usuario") && text.contains("Agua | 19,50 €"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn written_files_are_shown_and_pages_follow_their_styles() {
+        let write = |path: &str, content: &str| call("write_file", serde_json::json!({ "path": path, "content": content }));
+        let page = write("web/index.html", "<link rel=\"stylesheet\" href=\"estilo.css\"><h1>Hola</h1>");
+        let style = write("web/estilo.css", "h1{color:red}");
+        let table = write("ventas.csv", "mes;total\nenero;5");
+        let hidden = write(".oculto.md", "no");
+        let edit = call("edit_file", serde_json::json!({ "path": "ventas.csv", "old": "5", "new": "7" }));
+        let test = TestBrain::new(&[&page, &style, &table, &hidden, &edit, END, OK]);
+        let steps = run(&test, "Haz una página").await;
+        assert!(steps.iter().all(|step| step.ok == Some(true)), "{steps:?}");
+        let mut shown = artifacts(&test);
+        shown.sort_by_key(|artifact| artifact.title.clone());
+        let titles: Vec<_> = shown.iter().map(|artifact| (artifact.title.as_str(), artifact.kind)).collect();
+        use ArtifactKind::{Code, Html};
+        assert_eq!(titles, [("estilo.css", Code), ("index.html", Html), ("ventas.csv", Code)]);
+        assert_eq!(shown[1].preview.as_deref(), Some("<style>h1{color:red}</style><h1>Hola</h1>"));
+        assert!(shown[1].content.starts_with("<link"), "el código se enseña como está escrito");
+        assert_eq!((shown[2].content.as_str(), shown[2].language.as_deref()), ("mes;total\nenero;7", Some("csv")));
+    }
+
+    #[tokio::test]
+    async fn files_of_the_user_are_shown_without_becoming_ours() {
+        let show = |path: &str| call("show_file", serde_json::json!({ "path": path }));
+        let again = call("create_document", serde_json::json!({ "path": "suyo.docx", "content": "otro" }));
+        let test = TestBrain::new(&[&show("suyo.docx"), &show("datos.csv"), &show("falta.csv"), &again, END, OK]);
+        let folder = test.folder.path().join("workspace");
+        std::fs::create_dir_all(&folder).unwrap();
+        let document = crate::office::compose::create("Tengo uno", "t", false).unwrap();
+        std::fs::write(folder.join("suyo.docx"), &document).unwrap();
+        std::fs::write(folder.join("datos.csv"), "secreto,1").unwrap();
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        let steps = run(&test, "Enséñamelos").await;
+        assert_eq!(steps.iter().map(|step| step.ok).collect::<Vec<_>>(), [Some(true), Some(true), Some(false), Some(false)]);
+        assert_eq!(asked.lock().unwrap().len(), 1, "enseñarlo no da permiso para sustituirlo");
+        assert_eq!(std::fs::read(folder.join("suyo.docx")).unwrap(), document);
+        let shown = artifacts(&test);
+        assert!(shown.len() == 2 && shown.iter().all(|artifact| artifact.external), "{shown:?}");
+        assert!(shown[0].content.contains("Tengo uno"));
+        let history = crate::chat::history(&test.brain, &shown[0].conversation_id, 10_000, false, true).unwrap();
+        let text = &history.last().unwrap().text;
+        assert!(text.contains("datos.csv") && !text.contains("secreto"), "{text}");
     }
 
     #[tokio::test]

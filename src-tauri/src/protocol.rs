@@ -242,7 +242,23 @@ pub struct Artifact {
     pub kind: ArtifactKind,
     pub language: Option<String>,
     pub content: String,
+    /// Una página con sus estilos, programas e imágenes ya dentro, si los tiene en archivos aparte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Dónde está en el Nodo Cerebro, si se enseña un archivo del disco.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// El archivo no lo ha escrito Nova: su texto es de otros.
+    #[serde(default)]
+    pub external: bool,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Artifact {
+    /// Es la vista de un archivo, no algo escrito solo para el panel.
+    pub fn on_disk(&self) -> bool {
+        self.kind.is_file() || self.path.is_some()
+    }
 }
 
 // ----------------------------------------------------------------- Agentes ---
