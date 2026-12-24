@@ -51,5 +51,9 @@ jobs:
       - run: npm run tauri -- ios init --ci
       - run: npm run ios:icons
       - name: Proyecto de Xcode compilado para el simulador (sin firma)
-        # El simulador de la propia máquina: con otro, Tauri intenta archivar y pide firma.
-        run: npm run tauri -- ios build --debug --target x86_64 --ci
+        # Tauri archiva también lo del simulador, y sin equipo de desarrollo Xcode
+        # se niega. Este ajuste vale para todas las llamadas a xcodebuild del paso.
+        run: |
+          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nCODE_SIGN_IDENTITY =\n' > "$RUNNER_TEMP/sin-firma.xcconfig"
+          export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/sin-firma.xcconfig"
+          npm run tauri -- ios build --debug --target x86_64 --ci
