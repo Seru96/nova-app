@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      # Solo mientras `vendor/llama-cpp-sys-2` sustituya al de llama-cpp-rs.
+      - run: git submodule update --init --depth 1
       - uses: actions/setup-node@v7
         with:
           node-version: 22

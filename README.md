@@ -178,6 +178,7 @@ aislado. Lee lo que apruebas.
 - **macOS:** Xcode y sus herramientas de línea de comandos.
 
 ```bash
+git submodule update --init --depth 1             # llama.cpp
 npm ci
 npm run tauri dev                              # desarrollo
 npm run tauri build                            # instalador local
