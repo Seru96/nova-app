@@ -1909,7 +1909,8 @@ export function SettingsView() {
 
                       <NumberField
                         label="Capas de GPU"
-                        min={-1}
+                        hint="Con 999, Nova reparte el modelo entre la GPU y la RAM según quepa."
+                        min={0}
                         value={engine.gpu_layers}
                         onChange={(gpu_layers) =>
                           updateEngine({ gpu_layers })
