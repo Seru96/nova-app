@@ -125,13 +125,19 @@ impl RemoteClient {
         self.secrets.get(REMOTE_TOKEN)
     }
 
-    /// Comprueba la dirección y el token y deja la conexión abierta.
+    /// Comprueba la dirección y el token y deja la conexión abierta. Si algo
+    /// falla, la conexión y la vinculación anteriores siguen como estaban.
     pub async fn connect(self: &Arc<Self>, mode: ConnectionMode, url: &str, token: &str) -> Result<()> {
         let base = normalize_url(url)?;
-        self.close();
-        self.set_state(ConnectionState::Connecting);
+        let before = self.state();
+        let idle = matches!(before, ConnectionState::Disconnected | ConnectionState::Rejected);
+        if idle {
+            self.set_state(ConnectionState::Connecting);
+        }
         if let Err(error) = self.verify(&base, token).await {
-            self.set_state(ConnectionState::Disconnected);
+            if idle {
+                self.set_state(before);
+            }
             return Err(error);
         }
 
@@ -142,6 +148,11 @@ impl RemoteClient {
         std::fs::write(&self.profile_path, serde_json::to_vec_pretty(&profile)?)
             .context("no se pudo guardar la conexión")?;
 
+        if self.close().is_some_and(|previous| previous != base) {
+            // Es otro ordenador: la interfaz no debe conservar nada del anterior.
+            self.set_state(ConnectionState::Disconnected);
+        }
+        self.set_state(ConnectionState::Connecting);
         self.open(mode, base, token);
         Ok(())
     }
@@ -191,10 +202,11 @@ impl RemoteClient {
         self.secrets.delete(REMOTE_TOKEN)
     }
 
-    fn close(&self) {
-        if let Some(session) = self.session.lock().unwrap().take() {
-            session.cancel.cancel();
-        }
+    /// Devuelve la dirección que tenía la conexión.
+    fn close(&self) -> Option<Url> {
+        let session = self.session.lock().unwrap().take()?;
+        session.cancel.cancel();
+        Some(session.base)
     }
 
     async fn verify(&self, base: &Url, token: &str) -> Result<()> {

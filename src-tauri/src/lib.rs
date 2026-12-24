@@ -170,7 +170,12 @@ async fn connect_remote(
     url: String,
     token: String,
 ) -> CommandResult<()> {
-    client.connect(ConnectionMode::Remote, &url, token.trim()).await.map_err(shown)?;
+    // Sin token, el guardado: es el mismo ordenador con otra dirección.
+    let token = match token.trim() {
+        "" => client.saved_remote_token().map_err(shown)?.ok_or("Escribe el token de acceso.")?,
+        token => token.to_string(),
+    };
+    client.connect(ConnectionMode::Remote, &url, &token).await.map_err(shown)?;
     // Sin permiso todo funciona igual, solo que sin avisos del sistema.
     if let Err(error) = app.notification().request_permission() {
         tracing::warn!(%error, "no se pudo pedir permiso para notificar");

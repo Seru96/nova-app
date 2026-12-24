@@ -34,6 +34,7 @@ import type {
 } from "../lib/protocol";
 import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
+import { ComputerSection } from "./Computer";
 import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
@@ -1675,6 +1676,12 @@ export function SettingsView() {
           >
             Reintentar
           </Button>
+
+          {info?.can_host === false && (
+            <div className="w-full text-left">
+              <ComputerSection />
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1723,6 +1730,7 @@ export function SettingsView() {
             disabled={saving}
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
+            {info?.can_host === false && <ComputerSection />}
             <DeviceModelSection />
             <Section title="Apariencia">
               <ThemePicker />
@@ -2763,6 +2771,7 @@ export function DeviceSettings() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight">Ajustes</h1>
+        <ComputerSection />
         <DeviceModelSection />
         <Section title="Apariencia">
           <ThemePicker />
