@@ -221,12 +221,24 @@ export type ClientMessage =
 
 export type ConnectionMode = "local" | "remote";
 
-export type ConnectionState =
+export interface Computer {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface ComputerProfile {
+  mode: ConnectionMode;
+  selected: string | null;
+  computers: Computer[];
+}
+
+export type ConnectionState = { computer?: string | null } & (
   | { state: "disconnected" }
   | { state: "connecting" }
   | { state: "connected"; mode: ConnectionMode; url: string }
   | { state: "reconnecting"; error: string }
-  | { state: "rejected" };
+  | { state: "rejected" });
 
 export interface AppInfo {
   platform: string;

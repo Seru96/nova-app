@@ -1115,40 +1115,10 @@ mod tests {
         // Al cambiar el token, el cliente queda fuera y lo sabe.
         server.rotate_token().unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
-            while !matches!(changes.recv().await.unwrap(), ConnectionState::Rejected) {}
+            while !matches!(changes.recv().await.unwrap(), ConnectionState::Rejected { .. }) {}
         })
         .await
         .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_failed_change_of_computer_keeps_the_previous_one() {
-        let (one, two) = (TestBrain::new(&[]), TestBrain::new(&[]));
-        let ((first, first_url), (second, second_url)) = (start(&one).await, start(&two).await);
-        let (events, mut received) = mpsc::unbounded_channel();
-        let (states, mut changes) = mpsc::unbounded_channel();
-        let secrets = Arc::new(Secrets::in_memory());
-        let profile = one.folder.path().join("conexion.json");
-        let sink = Arc::new(Channel { events, states });
-        let client = Arc::new(RemoteClient::new(secrets, profile, sink).unwrap());
-        client.connect(ConnectionMode::Remote, &first_url, &first.token()).await.unwrap();
-        next(&mut received, "snapshot").await;
-        while changes.try_recv().is_ok() {}
-
-        assert!(client.connect(ConnectionMode::Remote, &second_url, "mal").await.is_err());
-        assert!(client.connect(ConnectionMode::Remote, "http://127.0.0.1:1", &first.token()).await.is_err());
-        assert!(changes.try_recv().is_err(), "la conexión anterior no se toca");
-        assert!(client.request("GET", "status", None).await.is_ok());
-        assert_eq!(client.saved_profile().unwrap().url.unwrap(), format!("{first_url}/"));
-        assert_eq!(client.saved_remote_token().unwrap().unwrap(), first.token());
-
-        client.connect(ConnectionMode::Remote, &second_url, &second.token()).await.unwrap();
-        next(&mut received, "snapshot").await;
-        assert!(matches!(changes.recv().await.unwrap(), ConnectionState::Disconnected));
-        assert!(matches!(changes.recv().await.unwrap(), ConnectionState::Connecting));
-        assert!(matches!(changes.recv().await.unwrap(), ConnectionState::Connected { .. }));
-        assert_eq!(client.saved_profile().unwrap().url.unwrap(), format!("{second_url}/"));
-        assert_eq!(client.saved_remote_token().unwrap().unwrap(), second.token());
     }
 
     #[tokio::test]

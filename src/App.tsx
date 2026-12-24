@@ -1,3 +1,4 @@
+import { Computers } from "./components/Computers";
 import { Menu, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
@@ -36,7 +37,7 @@ export function App() {
 
   return (
     <>
-      {connection === "connected" || connection === "reconnecting" || (connection && alone) ? <Workspace /> : <Pairing />}
+      {connection === "connecting" || connection === "connected" || connection === "reconnecting" || (connection && alone) ? <Workspace /> : <Pairing />}
       <Toasts />
     </>
   );
@@ -59,6 +60,13 @@ function Workspace() {
   const view = useStore((state) => state.view);
   const connection = useStore((state) => state.connection);
   const device = useStore((state) => state.device);
+  const profile = useStore((state) => state.profile);
+  const canHost = useStore((state) => state.info?.can_host);
+  const [choosing, setChoosing] = useState(false);
+  const computer = connection?.computer;
+  const name = profile?.computers.find((c) => c.id === computer)?.name ?? "tu ordenador";
+  const others = (profile?.computers.length ?? 0) + Number(!!canHost) > 1;
+  useEffect(() => setChoosing(false), [connection?.state, computer]);
   const onDevice = answerer(connection, device) === "device";
   const paired = connection?.state === "connected" || connection?.state === "reconnecting";
   const title = useStore((state) => state.brain.conversations.find((item) => item.id === state.conversationId)?.title);
@@ -100,18 +108,24 @@ function Workspace() {
         {connection?.state === "reconnecting" && (
           <p role="status" className="border-b border-line bg-hover px-5 py-2 text-sm">
             {onDevice
-              ? `Sin conexión con tu ordenador. Mientras vuelve, contesta este ${device?.status.device}.`
-              : `Sin conexión con tu Nova. Reintentando… ${connection.error}`}
+              ? `Sin conexión con ${name}. Mientras vuelve, contesta este ${device?.status.device}.`
+              : `Sin conexión con ${name}. Reintentando… ${connection.error}`}
             {!onDevice && device?.mode === "auto" && ` ${device.status.detail ?? ""}`}
+            {others && <button className="ml-2 underline" aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>Elegir otro</button>}
           </p>
+        )}
+        {choosing && connection?.state === "reconnecting" && (
+          <div className="max-h-[55vh] overflow-auto border-b border-line p-3">
+            <Computers onDone={() => setChoosing(false)} />
+          </div>
         )}
         <main className="min-h-0 flex-1">
           {view === "chat" ? (
             <Chat />
           ) : view === "settings" ? (
-            paired ? <SettingsView /> : <DeviceSettings />
+            paired ? <SettingsView key={computer} /> : <DeviceSettings />
           ) : paired ? (
-            <Proactive />
+            <Proactive key={computer} />
           ) : (
             <p className="mx-auto max-w-2xl px-5 py-8 text-soft">
               El Centro Proactivo vigila tu correo desde el ordenador. Conéctate a él para ver los avisos.

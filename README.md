@@ -41,9 +41,12 @@ de NVIDIA, AMD o Intel.
 
 ## Primeros pasos
 
-1. Abre Nova en el ordenador y elige **Usar este ordenador**.
+1. Abre Nova en el ordenador y elige **Este ordenador**.
 2. En **Ajustes → Modelo**, instala un modelo local o añade una clave de Claude, OpenAI o Gemini.
 3. Para usarla en el móvil, copia la dirección y el token de **Ajustes → Este dispositivo**.
+
+Para añadir un segundo equipo, pulsa el nombre del actual al pie del menú y elige **Añadir equipo**.
+Copia la dirección y el token del segundo ordenador desde **Ajustes → Este dispositivo**. En el mismo menú puedes cambiar de equipo, incluso si el actual está apagado.
 
 ### Apariencia
 

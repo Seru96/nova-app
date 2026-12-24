@@ -1,3 +1,4 @@
+import { Computers } from "./Computers";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -7,7 +8,6 @@ import {
   Eye,
   EyeOff,
   Link2,
-  LogOut,
   Monitor,
   Moon,
   Plus,
@@ -34,7 +34,6 @@ import type {
 } from "../lib/protocol";
 import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
-import { ComputerSection } from "./Computer";
 import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
@@ -1147,11 +1146,7 @@ export function SettingsView() {
     });
   }, [attempt]);
 
-  // En el móvil sin conexión no se piden: se cargan al volver.
-  const waiting =
-    data === null &&
-    info?.platform === "ios" &&
-    connection?.state !== "connected";
+  const waiting = data === null && connection?.state !== "connected";
 
   useEffect(() => {
     if (waiting) {
@@ -1371,17 +1366,6 @@ export function SettingsView() {
     );
 
     notify("info", "Cambios descartados.");
-  }
-
-  async function disconnect() {
-    const success = await attempt(async () => {
-      await api.forgetConnection();
-      return true;
-    });
-
-    if (success) {
-      notify("info", "Conexión olvidada.");
-    }
   }
 
   async function installModel(id: string) {
@@ -1676,11 +1660,8 @@ export function SettingsView() {
           >
             Reintentar
           </Button>
-
           {info?.can_host === false && (
-            <div className="w-full text-left">
-              <ComputerSection />
-            </div>
+            <div className="w-full text-left"><Section title="Tu ordenador"><Computers settings /></Section></div>
           )}
         </div>
       </div>
@@ -1730,7 +1711,7 @@ export function SettingsView() {
             disabled={saving}
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
-            {info?.can_host === false && <ComputerSection />}
+            {info?.can_host === false && <Section title="Tu ordenador"><Computers settings /></Section>}
             <DeviceModelSection />
             <Section title="Apariencia">
               <ThemePicker />
@@ -1756,26 +1737,8 @@ export function SettingsView() {
                       {info?.version ? ` · Nova ${info.version}` : ""}
                     </p>
                   </div>
-
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    icon={<LogOut size={16} />}
-                    disabled={
-                      !connection || connection.state === "disconnected"
-                    }
-                    onClick={disconnect}
-                  >
-                    Desconectar
-                  </Button>
                 </div>
-
-                {connection?.state === "connected" &&
-                  connection.mode === "remote" && (
-                    <p className="break-all text-sm text-soft">
-                      {connection.url}
-                    </p>
-                  )}
+                {info?.can_host && <Computers settings />}
 
                 {connection?.state === "reconnecting" && (
                   <p role="alert" className="break-words text-sm text-bad">
@@ -2771,7 +2734,7 @@ export function DeviceSettings() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight">Ajustes</h1>
-        <ComputerSection />
+        <Section title="Tu ordenador"><Computers settings /></Section>
         <DeviceModelSection />
         <Section title="Apariencia">
           <ThemePicker />

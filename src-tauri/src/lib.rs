@@ -5,6 +5,7 @@ mod apple_model;
 pub mod chatgpt;
 pub mod client;
 pub mod cloud_engines;
+pub mod computers;
 pub mod device_chat;
 pub mod device_cloud;
 pub mod engine;
@@ -142,7 +143,7 @@ fn app_info(client: State<'_, Arc<RemoteClient>>) -> AppInfo {
     AppInfo {
         platform: std::env::consts::OS,
         can_host: cfg!(not(target_os = "ios")),
-        remote_url: client.saved_profile().and_then(|profile| profile.url),
+        remote_url: client.saved_profile().and_then(|p| Some(p.find(p.selected.as_deref()?)?.url.clone())),
         version: env!("CARGO_PKG_VERSION"),
     }
 }
@@ -164,18 +165,16 @@ async fn connect_local(app: AppHandle, client: State<'_, Arc<RemoteClient>>) -> 
 }
 
 #[tauri::command]
-async fn connect_remote(
+async fn add_computer(
+    device: State<'_, Arc<DeviceChat>>,
+    id: Option<String>,
     app: AppHandle,
     client: State<'_, Arc<RemoteClient>>,
     url: String,
     token: String,
 ) -> CommandResult<()> {
-    // Sin token, el guardado: es el mismo ordenador con otra dirección.
-    let token = match token.trim() {
-        "" => client.saved_remote_token().map_err(shown)?.ok_or("Escribe el token de acceso.")?,
-        token => token.to_string(),
-    };
-    client.connect(ConnectionMode::Remote, &url, &token).await.map_err(shown)?;
+    client.add(&url, token.trim(), id.as_deref()).await.map_err(shown)?;
+    device.use_computer().map_err(shown)?;
     // Sin permiso todo funciona igual, solo que sin avisos del sistema.
     if let Err(error) = app.notification().request_permission() {
         tracing::warn!(%error, "no se pudo pedir permiso para notificar");
@@ -184,8 +183,39 @@ async fn connect_remote(
 }
 
 #[tauri::command]
-fn forget_connection(client: State<'_, Arc<RemoteClient>>) -> CommandResult<()> {
-    client.forget().map_err(shown)
+fn computers(client: State<'_, Arc<RemoteClient>>) -> CommandResult<computers::Profile> {
+    client.profile().map_err(shown)
+}
+
+#[tauri::command]
+async fn probe_computers(
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+) -> CommandResult<std::collections::HashMap<String, bool>> {
+    if device.mode() == AnswerMode::Device {
+        return Ok(Default::default());
+    }
+    client.probe().await.map_err(shown)
+}
+
+#[tauri::command]
+fn choose_computer(
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+    id: String,
+) -> CommandResult<()> {
+    client.choose(&id).map_err(shown)?;
+    device.use_computer().map_err(shown)
+}
+
+#[tauri::command]
+fn remove_computer(
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+    id: String,
+) -> CommandResult<()> {
+    client.remove(&id).map_err(shown)?;
+    device.detach(&id).map_err(shown)
 }
 
 #[tauri::command]
@@ -295,12 +325,13 @@ async fn set_answer_mode(
 
 #[tauri::command]
 async fn device_send(
+    client: State<'_, Arc<RemoteClient>>,
     device: State<'_, Arc<DeviceChat>>,
     conversation_id: Option<String>,
     seed: Option<Seed>,
     text: String,
 ) -> CommandResult<String> {
-    device.send(conversation_id, seed, &text).await.map_err(shown)
+    device.send(client.profile().map_err(shown)?.selected, conversation_id, seed, &text).await.map_err(shown)
 }
 
 #[tauri::command]
@@ -326,11 +357,14 @@ async fn device_sync(
     id: Option<String>,
 ) -> CommandResult<()> {
     let client = Arc::clone(&client);
+    let computer = client.connected_id().map_err(shown)?;
+    let profile = client.profile().map_err(shown)?;
     let post = |path: String, body: Value| {
+        let target = computer.clone();
         let client = Arc::clone(&client);
-        async move { client.request("POST", &path, Some(body)).await }
+        async move { client.request_to(&target, "POST", &path, Some(body)).await }
     };
-    device.sync(id.as_deref(), post).await.map_err(|error| {
+    device.sync(id.as_deref(), &computer, &profile.computers, post).await.map_err(|error| {
         let error = shown(error);
         if error.contains("No existe esa ruta") {
             "Tu ordenador tiene una Nova anterior y no puede recibir lo hablado en este dispositivo. Actualízala allí."
@@ -664,12 +698,8 @@ fn open_link(app: &AppHandle, link: &str) {
 async fn resume_connection(app: AppHandle) {
     let client = Arc::clone(&app.state::<Arc<RemoteClient>>());
     let Some(profile) = client.saved_profile() else { return };
-    let resumed = match (profile.mode, profile.url) {
-        (ConnectionMode::Remote, Some(url)) => match client.saved_remote_token() {
-            Ok(Some(token)) => client.resume(ConnectionMode::Remote, &url, &token),
-            Ok(None) => Ok(()),
-            Err(error) => Err(error),
-        },
+    let resumed = match (profile.mode, profile.selected) {
+        (ConnectionMode::Remote, Some(id)) => client.choose(&id),
         #[cfg(not(target_os = "ios"))]
         (ConnectionMode::Local, _) => app.state::<desktop::Desktop>().connect(&client).await,
         _ => Ok(()),
@@ -765,8 +795,11 @@ pub fn run() {
             app_info,
             connection_state,
             connect_local,
-            connect_remote,
-            forget_connection,
+            computers,
+            add_computer,
+            choose_computer,
+            remove_computer,
+            probe_computers,
             wake_connection,
             brain_request,
             brain_send,

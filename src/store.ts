@@ -7,6 +7,7 @@ import type {
   AppInfo,
   ChatMode,
   ConnectionState,
+  ComputerProfile,
   DeviceState,
   FileUpload,
   InterventionAnswer,
@@ -33,6 +34,8 @@ export function mayEdit(protocol: number, deviceOnly: boolean) {
 interface Store {
   leaveEditor: null | ((next: () => void) => void);
   navigate: (next: () => void) => void;
+  profile: ComputerProfile | null;
+  refreshComputers: () => Promise<void>;
   info: AppInfo | null;
   connection: ConnectionState | null;
   /** Recuperando la conexión guardada, al abrir la app. */
@@ -77,6 +80,8 @@ export const useStore = create<Store>((set, get) => {
   // Los tokens llegan muy seguidos: se aplican juntos, una vez por fotograma.
   let queue: ServerEvent[] = [];
   let scheduled = false;
+  let generation = 0;
+  let profileRequest = 0;
 
   const flush = () => {
     scheduled = false;
@@ -116,6 +121,10 @@ export const useStore = create<Store>((set, get) => {
     if (event.type === "artifact_completed") void keepPhoto(event.artifact, photos);
     if (event.type === "run_finished") void settleRun(event.run_id, photos);
     if (event.type === "snapshot") {
+      const { connection, profile } = get();
+      if (profile?.computers.some((c) => c.id === connection?.computer && c.name !== event.snapshot.node_name)) {
+        void get().refreshComputers();
+      }
       flush();
       void settlePhotos(event.snapshot.active_runs, photos);
       const { conversationId } = get();
@@ -134,12 +143,15 @@ export const useStore = create<Store>((set, get) => {
   let syncError = "";
   /** Pasa al ordenador lo hablado sin conexión y pide su estado completo. */
   const catchUp = async () => {
+    const started = generation;
     if (get().device) {
       try {
         await api.deviceSync();
       } catch (error) {
+        if (started !== generation || errorText(error) === "Has cambiado de equipo.") return;
         if (syncError !== errorText(error)) get().notify("error", (syncError = errorText(error)));
       }
+      if (started !== generation) return;
       flush();
     }
     await get().attempt(() => api.send({ type: "sync" }));
@@ -187,6 +199,12 @@ export const useStore = create<Store>((set, get) => {
       if (guard) guard(next);
       else next();
     },
+    profile: null,
+    refreshComputers: async () => {
+      const request = ++profileRequest;
+      const profile = await get().attempt(api.computers);
+      if (profile && request === profileRequest) set({ profile });
+    },
     info: null,
     connection: null,
     resuming: false,
@@ -201,28 +219,35 @@ export const useStore = create<Store>((set, get) => {
 
     start: async () => {
       const connect = (connection: ConnectionState) => {
-        const before = get().connection?.state;
-        set((state) => ({
-          connection,
-          resuming: connection.state === "connecting" && (before === undefined || state.resuming),
-        }));
-        if (connection.state === "connected" && before !== "connected") {
-          void catchUp();
+        const previous = get().connection;
+        const before = previous?.state;
+        const changed = (previous?.computer ?? null) !== (connection.computer ?? null);
+        if (changed || connection.state === "connecting") void get().refreshComputers();
+        const reset = changed || connection.state === "disconnected";
+        if (reset) {
+          generation++;
+          queue = [];
+          syncError = "";
         }
-        if (connection.state === "disconnected") {
-          flush();
-          set(({ brain: before, conversationId, view, device }) => {
-            const brain = onlyDevice(before, device?.mode === "device" ? conversationId : null);
-            const open = brain.conversations.some((item) => item.id === conversationId);
-            return {
-              brain,
-              conversationId: open ? conversationId : null,
-              artifactId: null,
-              // Al elegir «Solo este dispositivo» se sigue en Ajustes.
-              view: device?.mode === "device" ? view : "chat",
-            };
-          });
-        }
+        set((state) => {
+          const device = connection.state === "connecting" && connection.computer && state.device?.mode === "device"
+            ? { ...state.device, mode: "auto" as const }
+            : state.device;
+          const resuming = connection.state === "connecting" && (before === undefined || state.resuming);
+          const next = { connection, device, resuming };
+          if (!reset) return next;
+          const { conversationId, view } = state;
+          const brain = onlyDevice(state.brain, !changed && device?.mode === "device" ? conversationId : null);
+          return {
+            ...next,
+            brain,
+            conversationId: brain.conversations.some((item) => item.id === conversationId) ? conversationId : null,
+            artifactId: null,
+            highlightedAlert: null,
+            view: connection.state === "disconnected" && device?.mode !== "device" ? "chat" : view,
+          };
+        });
+        if (connection.state === "connected" && (changed || before !== "connected")) void catchUp();
       };
       const stops = await Promise.all([
         listen<ServerEvent>("nova-event", ({ payload }) => receive(payload)),
@@ -241,8 +266,11 @@ export const useStore = create<Store>((set, get) => {
       document.addEventListener("visibilitychange", wake);
       const info = await api.appInfo();
       if (info.platform === "ios") await get().attempt(refreshDevice);
+      await get().refreshComputers();
       set({ info });
-      connect(await api.connectionState());
+      const previous = get().connection;
+      const current = await api.connectionState();
+      if (previous === get().connection) connect(current);
       await followLink();
       return () => {
         stops.forEach((stop) => stop());
@@ -273,8 +301,9 @@ export const useStore = create<Store>((set, get) => {
       const local = fromDevice || get().brain.conversations.some((item) => item.id === id && item.on_device);
       // Está en el ordenador: se cargará al volver la conexión.
       if (!local && get().device && get().connection?.state !== "connected") return;
+      const started = generation;
       const detail = await get().attempt(() => (local ? api.deviceConversation(id) : api.conversation(id)));
-      if (!detail) return;
+      if (!detail || (!local && started !== generation)) return;
       flush();
       set(({ brain }) => {
         const live = brain.messages[id] ?? [];
@@ -302,12 +331,14 @@ export const useStore = create<Store>((set, get) => {
     sendChat: async (text, images = [], files = [], mode: ChatMode = "chat") => {
       const { conversationId, device, connection, brain } = get();
       if (answerer(connection, device) === "device") return sendToDevice(text);
+      const started = generation;
       let offline = false;
       const reply = await get().attempt(async () => {
         try {
           // El ordenador necesita lo hablado aquí antes de seguir la conversación.
           if (conversationId && brain.conversations.some((item) => item.id === conversationId && item.on_device)) {
             await api.deviceSync(conversationId);
+            if (started !== generation) return undefined;
             flush();
           }
           return await api.sendChat({ type: "send_chat", text, mode, images, files, ...(conversationId && { conversation_id: conversationId }) });
@@ -315,10 +346,11 @@ export const useStore = create<Store>((set, get) => {
           // La conexión se ha perdido y aún no había aviso de ello.
           // El modelo del móvil no lee adjuntos: con ellos, el mensaje se queda sin enviar.
           offline = images.length + files.length === 0 && device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
-          if (offline) return undefined;
+          if (offline || started !== generation) return undefined;
           throw error;
         }
       });
+      if (started !== generation) return false;
       if (offline) return sendToDevice(text);
       if (!reply) return false;
       if (reply.run_id && hasPhotos(get().info)) askedHere(reply.run_id, reply.conversation_id);
@@ -352,7 +384,7 @@ export const useStore = create<Store>((set, get) => {
       try {
         return await action();
       } catch (error) {
-        get().notify("error", errorText(error));
+        if (errorText(error) !== "Has cambiado de equipo.") get().notify("error", errorText(error));
         return undefined;
       }
     },

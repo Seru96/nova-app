@@ -76,6 +76,8 @@ impl DeviceModel for NoModel {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Chat {
+    #[serde(default)]
+    computer: Option<String>,
     conversation: Conversation,
     messages: Vec<ChatMessage>,
     /// Empezada en «Solo este dispositivo»: no pasa al ordenador hasta que el
@@ -160,6 +162,11 @@ impl DeviceChat {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(error) => return Err(error).context("no se pudieron abrir las conversaciones del dispositivo"),
         };
+        for chat in &mut saved.chats {
+            if !chat.private && chat.computer.is_none() {
+                chat.computer = Some("remote".into());
+            }
+        }
         for (engine, model) in Selection::default().models {
             saved.selection.models.entry(engine).or_insert(model);
         }
@@ -209,6 +216,29 @@ impl DeviceChat {
         let mut state = self.state();
         state.saved.mode = mode;
         self.save(&state.saved)
+    }
+
+    pub fn use_computer(&self) -> Result<()> {
+        if self.mode() == AnswerMode::Device {
+            self.set_mode(AnswerMode::Auto)?;
+        }
+        Ok(())
+    }
+
+    pub fn detach(&self, id: &str) -> Result<()> {
+        let mut state = self.state();
+        let mut changed = false;
+        for chat in &mut state.saved.chats {
+            if chat.computer.as_deref() == Some(id) {
+                chat.computer = None;
+                chat.private = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&state.saved)?;
+        }
+        Ok(())
     }
 
     pub fn select(&self, engine: Engine, model: Option<String>) -> Result<()> {
@@ -263,6 +293,7 @@ impl DeviceChat {
     /// Guarda el mensaje y arranca la respuesta. Devuelve la conversación.
     pub async fn send(
         self: &Arc<Self>,
+        computer: Option<String>,
         conversation_id: Option<String>,
         seed: Option<Seed>,
         text: &str,
@@ -294,18 +325,21 @@ impl DeviceChat {
             let index = match (known, seed) {
                 (Some(index), _) => index,
                 (None, Some(seed)) => {
+                    let private = state.saved.mode == AnswerMode::Device || computer.is_none();
                     state.saved.chats.push(Chat {
                         conversation: seed.conversation,
                         messages: seed.messages,
-                        private: false,
+                        private,
+                        computer: if private { None } else { computer },
                     });
                     state.saved.chats.len() - 1
                 }
                 (None, None) if conversation_id.is_some() => bail!("Esa conversación ya no está en este dispositivo."),
                 (None, None) => {
-                    let private = state.saved.mode == AnswerMode::Device;
+                    let private = state.saved.mode == AnswerMode::Device || computer.is_none();
+                    let computer = if private { None } else { computer };
                     let conversation = Conversation { id: new_id(), title: title_from(text), updated_at: Utc::now() };
-                    state.saved.chats.push(Chat { conversation, messages: Vec::new(), private });
+                    state.saved.chats.push(Chat { conversation, messages: Vec::new(), private, computer });
                     state.saved.chats.len() - 1
                 }
             };
@@ -436,7 +470,7 @@ impl DeviceChat {
                 bail!("Para la respuesta en curso antes de borrar la conversación.");
             }
             if let Some(chat) = state.saved.chats.iter().find(|chat| chat.conversation.id == id) {
-                if chat.own_messages().len() < chat.messages.len() {
+                if !chat.private && chat.own_messages().len() < chat.messages.len() {
                     bail!("Esta conversación también está en tu ordenador. Bórrala cuando vuelva la conexión.");
                 }
             }
@@ -451,7 +485,13 @@ impl DeviceChat {
     ///
     /// Con `only` pasa esa conversación aunque sea privada: el usuario acaba de
     /// seguirla con el ordenador.
-    pub async fn sync<F, W>(&self, only: Option<&str>, post: F) -> Result<()>
+    pub async fn sync<F, W>(
+        &self,
+        only: Option<&str>,
+        computer: &str,
+        computers: &[crate::computers::Computer],
+        post: F,
+    ) -> Result<()>
     where
         F: Fn(String, Value) -> W,
         W: Future<Output = Result<Value>>,
@@ -464,22 +504,35 @@ impl DeviceChat {
             }
             let wanted = |chat: &&Chat| match only {
                 Some(id) => chat.conversation.id == id,
-                None => !chat.private && busy != Some(chat.conversation.id.as_str()),
+                None => {
+                    !chat.private
+                        && chat.computer.as_deref() == Some(computer)
+                        && busy != Some(chat.conversation.id.as_str())
+                }
             };
             state.saved.chats.iter().filter(wanted).cloned().collect()
         };
         for chat in pending {
             let id = &chat.conversation.id;
-            let body = json!({ "conversation": chat.conversation, "messages": chat.own_messages() });
+            let own = chat.own_messages();
+            if own.len() != chat.messages.len() && chat.computer.as_deref() != Some(computer) {
+                let Some(origin) = chat.computer.as_deref() else {
+                    bail!("Esta conversación incluye mensajes de otro equipo. Continúala en este dispositivo.");
+                };
+                let name = computers.iter().find(|c| c.id == origin).map_or(origin, |c| c.name.as_str());
+                bail!("Esta conversación sigue en «{name}». Elige ese equipo para continuarla.");
+            }
+            let body = json!({ "conversation": chat.conversation, "messages": own });
             post(format!("conversations/{id}/import"), body).await?;
             {
                 let mut state = self.state();
                 // Si se ha escrito algo mientras tanto, se vuelve a pasar luego:
                 // el ordenador reconoce lo que ya tenía.
-                state
-                    .saved
-                    .chats
-                    .retain(|other| other.conversation.id != *id || other.messages.len() != chat.messages.len());
+                state.saved.chats.retain(|other| {
+                    other.conversation.id != *id
+                        || other.computer != chat.computer
+                        || other.messages.len() != chat.messages.len()
+                });
                 self.save(&state.saved)?;
                 if state.saved.chats.iter().any(|other| other.conversation.id == *id) {
                     continue;
@@ -662,7 +715,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         chat.model.set_key(Engine::Openai, "prueba").await.unwrap();
         chat.select(Engine::Openai, None).unwrap();
-        let id = test.chat.send(None, None, "Saluda").await.unwrap();
+        let id = test.chat.send(Some("remote".into()), None, None, "Saluda").await.unwrap();
         assert!(test.chat.select(Engine::Apple, None).is_err());
         gate.notify_one();
         test.finish().await;
@@ -696,7 +749,7 @@ mod tests {
     #[tokio::test]
     async fn replies_stream_as_the_computer_would_and_survive_a_restart() {
         let mut test = fixture(&["Ho", "Hola", "Buenas"], false);
-        let id = test.chat.send(None, None, "Saluda").await.unwrap();
+        let id = test.chat.send(Some("remote".into()), None, None, "Saluda").await.unwrap();
         let events = test.finish().await;
         let kinds: Vec<&str> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
         assert_eq!(
@@ -725,24 +778,24 @@ mod tests {
     #[tokio::test]
     async fn a_failure_is_explained_and_does_not_block_the_next_message() {
         let mut test = fixture(&[], true);
-        let id = test.chat.send(None, None, "Hola").await.unwrap();
+        let id = test.chat.send(Some("remote".into()), None, None, "Hola").await.unwrap();
         let events = test.finish().await;
         assert_eq!(events.last().unwrap()["status"], "failed");
         assert_eq!(test.chat.conversation(&id).unwrap()["messages"][1]["error"], "sin modelo");
-        test.chat.send(Some(id), None, "¿Y ahora?").await.unwrap();
+        test.chat.send(Some("remote".into()), Some(id), None, "¿Y ahora?").await.unwrap();
     }
 
     #[tokio::test]
     async fn a_computer_chat_goes_on_here_and_only_the_new_part_returns() {
         let mut test = fixture(&["Claro"], false);
-        test.chat.send(Some("pc".into()), Some(computer_chat()), "Resume").await.unwrap();
+        test.chat.send(Some("remote".into()), Some("pc".into()), Some(computer_chat()), "Resume").await.unwrap();
         test.finish().await;
         let history = test.model.seen.lock().unwrap()[0].clone();
         assert_eq!(history[1].1, "Listo: [documento guardado en el ordenador] fin");
         assert!(test.chat.delete("pc").is_err(), "el original está en el ordenador");
 
         // Si el ordenador falla, no se pierde nada.
-        assert!(test.chat.sync(None, |_, _| async { bail!("sin red") }).await.is_err());
+        assert!(test.chat.sync(None, "remote", &[], |_, _| async { bail!("sin red") }).await.is_err());
         assert!(test.chat.conversation("pc").is_ok());
 
         let sent = Mutex::new(Vec::new());
@@ -750,7 +803,7 @@ mod tests {
             sent.lock().unwrap().push((path, body));
             async { Ok(Value::Null) }
         };
-        test.chat.sync(None, post).await.unwrap();
+        test.chat.sync(None, "remote", &[], post).await.unwrap();
         let sent = sent.into_inner().unwrap();
         assert_eq!(sent[0].0, "conversations/pc/import");
         let texts: Vec<&str> =
@@ -764,7 +817,7 @@ mod tests {
     async fn private_chats_stay_until_the_user_takes_them_to_the_computer() {
         let mut test = fixture(&["Vale"], false);
         test.chat.set_mode(AnswerMode::Device).unwrap();
-        let id = test.chat.send(None, None, "Un secreto").await.unwrap();
+        let id = test.chat.send(Some("remote".into()), None, None, "Un secreto").await.unwrap();
         test.finish().await;
         test.chat.set_mode(AnswerMode::Auto).unwrap();
 
@@ -773,10 +826,109 @@ mod tests {
             *count.lock().unwrap() += 1;
             async { Ok(Value::Null) }
         };
-        test.chat.sync(None, post).await.unwrap();
+        test.chat.sync(None, "remote", &[], post).await.unwrap();
         assert_eq!(*count.lock().unwrap(), 0);
-        test.chat.sync(Some(&id), post).await.unwrap();
+        test.chat.sync(Some(&id), "remote", &[], post).await.unwrap();
         assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_chats_belong_to_their_computer() {
+        let mut test = fixture(&["Vale"], false);
+        test.chat.send(Some("a".into()), Some("pc".into()), Some(computer_chat()), "Sigue").await.unwrap();
+        test.finish().await;
+        let mac = crate::computers::Computer { id: "a".into(), name: "Mac".into(), url: String::new() };
+        let never = |_: String, _: Value| async { bail!("No se debe enviar") };
+        test.chat.sync(None, "b", &[], never).await.unwrap();
+        let error = test.chat.sync(Some("pc"), "b", &[mac], never).await.unwrap_err();
+        assert_eq!(error.to_string(), "Esta conversación sigue en «Mac». Elige ese equipo para continuarla.");
+        test.chat.detach("a").unwrap();
+        test.chat.sync(None, "a", &[], never).await.unwrap();
+        assert!(test.chat.state().saved.chats[0].private);
+        assert!(test.chat.state().saved.chats[0].computer.is_none());
+        let error = test.chat.sync(Some("pc"), "b", &[], never).await.unwrap_err();
+        assert!(error.to_string().contains("mensajes de otro equipo"));
+        test.chat.delete("pc").unwrap();
+    }
+
+    #[tokio::test]
+    async fn private_continuation_stays_private_after_choosing_a_computer() {
+        let mut test = fixture(&["Vale"], false);
+        test.chat.set_mode(AnswerMode::Device).unwrap();
+        test.chat.send(Some("a".into()), Some("pc".into()), Some(computer_chat()), "Sigue").await.unwrap();
+        test.finish().await;
+        test.chat.use_computer().unwrap();
+        assert_eq!(test.chat.mode(), AnswerMode::Auto);
+        test.chat.sync(None, "a", &[], |_, _| async { bail!("Conversación privada") }).await.unwrap();
+        let chat = &test.chat.state().saved.chats[0];
+        assert!(chat.private && chat.computer.is_none());
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn switching_during_import_keeps_the_chat_here() {
+        use crate::client::computer_tests::{connected, fixture as network, server};
+        let test = network();
+        let client = &test.client;
+        let (a, requests) = server("Mac", true).await;
+        let (b, _) = server("PC", true).await;
+        client.add(&a, "uno", None).await.unwrap();
+        let first = connected(client).await;
+        let mut local = fixture(&["Vale"], false);
+        local.chat.send(Some(first.clone()), None, None, "Hola").await.unwrap();
+        local.finish().await;
+        let post = |path: String, body: Value| {
+            let target = first.clone();
+            async move { client.request_to(&target, "POST", &path, Some(body)).await }
+        };
+        let switch = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), requests.started.notified()).await.unwrap();
+            client.add(&b, "dos", None).await.unwrap();
+            let second = connected(client).await;
+            requests.release.notify_one();
+            second
+        };
+        let (result, second) = tokio::join!(local.chat.sync(None, &first, &[], post), switch);
+        assert_eq!(result.unwrap_err().to_string(), "Has cambiado de equipo.");
+        local.chat.sync(None, &second, &[], |_, _| async { bail!("Equipo incorrecto") }).await.unwrap();
+        assert_eq!(local.chat.state().saved.chats.len(), 1);
+        client.pause();
+    }
+
+    #[tokio::test]
+    async fn old_chats_and_interrupted_sync() {
+        let mut test = fixture(&["Vale"], false);
+        for text in ["Uno", "Dos"] {
+            test.chat.send(Some("remote".into()), None, None, text).await.unwrap();
+            test.finish().await;
+        }
+        let path = test.folder.path().join("chats.json");
+        let mut saved = serde_json::to_value(&test.chat.state().saved).unwrap();
+        for chat in saved["chats"].as_array_mut().unwrap() {
+            chat.as_object_mut().unwrap().remove("computer");
+        }
+        std::fs::write(&path, saved.to_string()).unwrap();
+        let chat = DeviceChat::open(test.model, test.chat.sink.clone(), path).unwrap();
+        let count = Mutex::new(0);
+        let post = |_: String, _: Value| {
+            let mut sent = count.lock().unwrap();
+            *sent += 1;
+            let changed = *sent > 1;
+            async move {
+                if changed {
+                    bail!("Has cambiado de equipo.");
+                }
+                Ok(Value::Null)
+            }
+        };
+        assert!(chat.sync(None, "remote", &[], post).await.is_err());
+        let remaining = chat.state().saved.chats.clone();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].computer.as_deref(), Some("remote"));
+        chat.sync(None, "b", &[], post).await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 2);
+        chat.sync(Some(&remaining[0].conversation.id), "b", &[], |_, _| async { Ok(Value::Null) }).await.unwrap();
+        assert!(chat.state().saved.chats.is_empty());
     }
 
     #[test]

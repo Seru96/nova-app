@@ -5,6 +5,7 @@
 //! La red vive en Rust y no en el WebView: así el token nunca llega a
 //! JavaScript y no hacen falta excepciones de App Transport Security.
 
+use crate::computers::{Computer, Profile};
 use crate::secrets::Secrets;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -23,7 +24,7 @@ use url::{Host, Url};
 
 pub const EVENT_CHANNEL: &str = "nova-event";
 pub const CONNECTION_CHANNEL: &str = "nova-connection";
-const REMOTE_TOKEN: &str = "remote_token";
+const CHANGED: &str = "Has cambiado de equipo.";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bytes por segundo de la conexión más lenta que se espera.
 const SLOWEST_UPLOAD: u64 = 100_000;
@@ -38,27 +39,26 @@ pub enum ConnectionMode {
     Remote,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Profile {
-    pub mode: ConnectionMode,
-    #[serde(default)]
-    pub url: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ConnectionState {
     Disconnected,
-    Connecting,
+    Connecting {
+        computer: Option<String>,
+    },
     Connected {
+        computer: Option<String>,
         mode: ConnectionMode,
         url: String,
     },
     Reconnecting {
+        computer: Option<String>,
         error: String,
     },
     /// El token ya no vale: reintentar no sirve de nada.
-    Rejected,
+    Rejected {
+        computer: Option<String>,
+    },
 }
 
 /// Destino de los eventos. En la app es el WebView; en las pruebas, un canal.
@@ -68,6 +68,8 @@ pub trait ClientSink: Send + Sync + 'static {
 }
 
 struct Session {
+    computer: Option<String>,
+    broken: Notify,
     base: Url,
     token: String,
     outgoing: mpsc::UnboundedSender<Value>,
@@ -78,11 +80,9 @@ pub struct RemoteClient {
     http: reqwest::Client,
     secrets: Arc<Secrets>,
     profile_path: PathBuf,
-    session: Mutex<Option<Session>>,
+    session: Mutex<Option<Arc<Session>>>,
     state: Mutex<ConnectionState>,
     wake: Notify,
-    /// El ordenador no responde: el socket abierto ya no vale.
-    broken: Notify,
     sink: Arc<dyn ClientSink>,
 }
 
@@ -103,7 +103,6 @@ impl RemoteClient {
             session: Mutex::default(),
             state: Mutex::new(ConnectionState::Disconnected),
             wake: Notify::new(),
-            broken: Notify::new(),
             sink,
         })
     }
@@ -118,64 +117,144 @@ impl RemoteClient {
     }
 
     pub fn saved_profile(&self) -> Option<Profile> {
-        serde_json::from_slice(&std::fs::read(&self.profile_path).ok()?).ok()
+        Profile::read(&self.profile_path).ok()
     }
 
-    pub fn saved_remote_token(&self) -> Result<Option<String>> {
-        self.secrets.get(REMOTE_TOKEN)
+    pub fn profile(&self) -> Result<Profile> {
+        Profile::read(&self.profile_path)
     }
 
-    /// Comprueba la dirección y el token y deja la conexión abierta. Si algo
-    /// falla, la conexión y la vinculación anteriores siguen como estaban.
-    pub async fn connect(self: &Arc<Self>, mode: ConnectionMode, url: &str, token: &str) -> Result<()> {
+    pub async fn add(self: &Arc<Self>, url: &str, token: &str, id: Option<&str>) -> Result<()> {
         let base = normalize_url(url)?;
-        let before = self.state();
-        let idle = matches!(before, ConnectionState::Disconnected | ConnectionState::Rejected);
-        if idle {
-            self.set_state(ConnectionState::Connecting);
+        // Sin token, el guardado: es el mismo equipo con otra dirección.
+        let saved = match (token, id) {
+            ("", Some(id)) => self.secrets.get(&format!("{id}_token"))?,
+            _ => None,
+        };
+        let token = saved.as_deref().unwrap_or(token);
+        if token.is_empty() {
+            bail!("Escribe el token de acceso.");
         }
-        if let Err(error) = self.verify(&base, token).await {
-            if idle {
-                self.set_state(before);
+        let name = self.verify(&base, token).await?;
+        let mut guard = self.session.lock().unwrap();
+        let mut profile = self.profile()?;
+        let mut matched = None;
+        for c in &profile.computers {
+            let same = id == Some(c.id.as_str())
+                || c.url == base.as_str()
+                || self.secrets.get(&format!("{}_token", c.id))?.as_deref() == Some(token);
+            if same && matched.replace(c.id.clone()).is_some() {
+                bail!("La dirección y el token corresponden a equipos distintos.");
+            }
+        }
+        if id.is_some() && id != matched.as_deref() {
+            bail!("Ese equipo ya no está guardado.");
+        }
+        let id = matched.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let computer = Computer { id: id.clone(), name, url: base.to_string() };
+        if let Some(old) = profile.computers.iter_mut().find(|c| c.id == id) {
+            *old = computer;
+        } else {
+            profile.computers.push(computer);
+        }
+        profile.mode = ConnectionMode::Remote;
+        profile.selected = Some(id.clone());
+        let key = format!("{id}_token");
+        let previous = self.secrets.get(&key)?;
+        let save = || profile.save(&self.profile_path);
+        if previous.as_deref() == Some(token) {
+            save()?;
+        } else if let Err(error) = self.secrets.set(&key, token).and_then(|()| save()) {
+            match previous {
+                Some(old) => self.secrets.set(&key, &old)?,
+                None => self.secrets.delete(&key)?,
             }
             return Err(error);
         }
+        self.open(&mut guard, Some(id), base, token);
+        Ok(())
+    }
 
+    pub fn choose(self: &Arc<Self>, id: &str) -> Result<()> {
+        let mut guard = self.session.lock().unwrap();
+        let mut profile = self.profile()?;
+        let base = normalize_url(&profile.find(id).context("No se encuentra el equipo.")?.url)?;
+        let token = self.secrets.get(&format!("{id}_token"))?.context("Falta el token del equipo.")?;
+        profile.mode = ConnectionMode::Remote;
+        profile.selected = Some(id.into());
+        profile.save(&self.profile_path)?;
+        self.open(&mut guard, Some(id.into()), base, &token);
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let mut guard = self.session.lock().unwrap();
+        let mut profile = self.profile()?;
+        profile.find(id).context("No se encuentra el equipo.")?;
+        let selected = profile.selected.as_deref() == Some(id);
+        profile.computers.retain(|c| c.id != id);
+        if selected {
+            profile.selected = None;
+        }
+        profile.save(&self.profile_path)?;
+        if selected {
+            self.close(&mut guard);
+        }
+        self.secrets.delete(&format!("{id}_token"))
+    }
+
+    pub async fn probe(&self) -> Result<std::collections::HashMap<String, bool>> {
+        let connected = self.connected_id().ok();
+        let pending = futures_util::stream::FuturesUnordered::new();
+        for c in self.profile()?.computers {
+            let skip = connected.as_ref() == Some(&c.id);
+            pending.push(async move {
+                let check = async {
+                    let url = normalize_url(&c.url)?.join("api/v1/status")?;
+                    let reply = self.http.get(url).send().await?;
+                    Ok::<_, anyhow::Error>(
+                        reply.status().as_u16() == 401
+                            && reply.json::<Value>().await? == serde_json::json!({"error":"Token no válido."}),
+                    )
+                };
+                let online = skip || matches!(tokio::time::timeout(Duration::from_secs(4), check).await, Ok(Ok(true)));
+                (c.id, online)
+            });
+        }
+        Ok(pending.collect().await)
+    }
+
+    pub async fn connect(self: &Arc<Self>, mode: ConnectionMode, url: &str, token: &str) -> Result<()> {
         if mode == ConnectionMode::Remote {
-            self.secrets.set(REMOTE_TOKEN, token)?;
+            return self.add(url, token, None).await;
         }
-        let profile = Profile { mode, url: (mode == ConnectionMode::Remote).then(|| base.to_string()) };
-        std::fs::write(&self.profile_path, serde_json::to_vec_pretty(&profile)?)
-            .context("no se pudo guardar la conexión")?;
-
-        if self.close().is_some_and(|previous| previous != base) {
-            // Es otro ordenador: la interfaz no debe conservar nada del anterior.
-            self.set_state(ConnectionState::Disconnected);
-        }
-        self.set_state(ConnectionState::Connecting);
-        self.open(mode, base, token);
-        Ok(())
-    }
-
-    /// Recupera la conexión guardada sin exigir que el nodo responda ya: si
-    /// está apagado, se sigue intentando.
-    pub fn resume(self: &Arc<Self>, mode: ConnectionMode, url: &str, token: &str) -> Result<()> {
         let base = normalize_url(url)?;
-        self.close();
-        self.set_state(ConnectionState::Connecting);
-        self.open(mode, base, token);
+        self.verify(&base, token).await?;
+        let mut guard = self.session.lock().unwrap();
+        let mut profile = self.profile()?;
+        profile.mode = mode;
+        profile.selected = None;
+        profile.save(&self.profile_path)?;
+        self.open(&mut guard, None, base, token);
         Ok(())
     }
 
-    fn open(self: &Arc<Self>, mode: ConnectionMode, base: Url, token: &str) {
+    fn open(self: &Arc<Self>, slot: &mut Option<Arc<Session>>, computer: Option<String>, base: Url, token: &str) {
         let (outgoing, inbox) = mpsc::unbounded_channel();
-        let cancel = CancellationToken::new();
-        *self.session.lock().unwrap() =
-            Some(Session { base: base.clone(), token: token.into(), outgoing, cancel: cancel.clone() });
+        let session = Arc::new(Session {
+            computer: computer.clone(),
+            base,
+            token: token.into(),
+            outgoing,
+            cancel: CancellationToken::new(),
+            broken: Notify::new(),
+        });
+        if let Some(old) = slot.replace(session.clone()) {
+            old.cancel.cancel();
+        }
+        self.set_state(ConnectionState::Connecting { computer });
         let client = Arc::clone(self);
-        let token = token.to_string();
-        // El entorno de Tauri: también vale desde fuera de una tarea.
-        tauri::async_runtime::spawn(async move { client.keep_connected(mode, base, token, inbox, cancel).await });
+        tauri::async_runtime::spawn(async move { client.keep_connected(session, inbox).await });
     }
 
     /// Comprueba la conexión ya. Al volver de segundo plano, iOS puede haber
@@ -186,30 +265,17 @@ impl RemoteClient {
 
     /// Cierra la conexión sin olvidar la vinculación.
     pub fn pause(&self) {
-        self.close();
-        self.set_state(ConnectionState::Disconnected);
+        self.close(&mut self.session.lock().unwrap());
     }
 
-    /// Cierra la conexión y olvida la vinculación.
-    pub fn forget(&self) -> Result<()> {
-        self.close();
-        self.set_state(ConnectionState::Disconnected);
-        match std::fs::remove_file(&self.profile_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("no se pudo borrar la conexión guardada"),
+    fn close(&self, slot: &mut Option<Arc<Session>>) {
+        if let Some(session) = slot.take() {
+            session.cancel.cancel();
         }
-        self.secrets.delete(REMOTE_TOKEN)
+        self.set_state(ConnectionState::Disconnected);
     }
 
-    /// Devuelve la dirección que tenía la conexión.
-    fn close(&self) -> Option<Url> {
-        let session = self.session.lock().unwrap().take()?;
-        session.cancel.cancel();
-        Some(session.base)
-    }
-
-    async fn verify(&self, base: &Url, token: &str) -> Result<()> {
+    async fn verify(&self, base: &Url, token: &str) -> Result<String> {
         let response = self
             .http
             .get(base.join("api/v1/status")?)
@@ -218,32 +284,74 @@ impl RemoteClient {
             .await
             .map_err(|error| anyhow!("No se pudo llegar a {base}: {}", root_cause(&error)))?;
         match response.status().as_u16() {
-            200 => Ok(()),
+            200 => Ok(response.json::<Value>().await?["name"].as_str().context("Falta el nombre del equipo.")?.into()),
             401 => bail!("El token no es válido para este Nodo Cerebro."),
             code => bail!("{base} ha respondido {code}. ¿Es la dirección de Nova?"),
         }
     }
 
     pub async fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-        let response = self.respond(method, path, body).await?;
-        let text = response.text().await?;
-        Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) })
+        self.request_for(None, method, path, body).await
     }
 
-    /// Un archivo, sin pasar por JavaScript.
+    pub fn connected_id(&self) -> Result<String> {
+        match self.state() {
+            ConnectionState::Connected { computer: Some(id), .. } => Ok(id),
+            _ => bail!("Sin conexión con el Nodo Cerebro."),
+        }
+    }
+
+    pub async fn request_to(&self, id: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        self.request_for(Some(id), method, path, body).await
+    }
+
+    async fn request_for(&self, id: Option<&str>, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let session = self.current(id)?;
+        let result = async {
+            let text = self.respond(&session, method, path, body).await?.text().await?;
+            Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) })
+        }
+        .await;
+        self.checked(&session, result)
+    }
+
+    fn current(&self, id: Option<&str>) -> Result<Arc<Session>> {
+        let guard = self.session.lock().unwrap();
+        if id.is_some() && self.connected_id().ok().as_deref() != id {
+            bail!(CHANGED);
+        }
+        guard.clone().context("Sin conexión con el Nodo Cerebro")
+    }
+
+    fn checked<T>(&self, session: &Session, result: Result<T>) -> Result<T> {
+        let _guard = self.session.lock().unwrap();
+        if session.cancel.is_cancelled() {
+            bail!(CHANGED);
+        }
+        result
+    }
+
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
-        let response = self.respond("GET", path, None).await?;
-        let bytes =
-            response.bytes().await.map_err(|error| anyhow!("La descarga se ha cortado: {}", root_cause(&error)))?;
-        Ok(bytes.to_vec())
+        let session = self.current(None)?;
+        let result = async {
+            let response = self.respond(&session, "GET", path, None).await?;
+            let bytes =
+                response.bytes().await.map_err(|error| anyhow!("La descarga se ha cortado: {}", root_cause(&error)))?;
+            Ok(bytes.to_vec())
+        }
+        .await;
+        self.checked(&session, result)
     }
 
-    async fn respond(&self, method: &str, path: &str, body: Option<Value>) -> Result<reqwest::Response> {
-        let (url, token) = {
-            let guard = self.session.lock().unwrap();
-            let session = guard.as_ref().context("Sin conexión con el Nodo Cerebro")?;
-            (api_url(&session.base, path)?, session.token.clone())
-        };
+    async fn respond(
+        &self,
+        session: &Session,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<reqwest::Response> {
+        let url = api_url(&session.base, path)?;
+        let token = &session.token;
         let method = Method::from_bytes(method.as_bytes()).context("método HTTP no válido")?;
         let mut request = self.http.request(method, url).bearer_auth(token);
         if let Some(body) = body {
@@ -256,7 +364,7 @@ impl RemoteClient {
             let cause = root_cause(&error);
             if error.is_connect() {
                 // La petición no ha salido: la interfaz puede usar otro modelo.
-                self.broken.notify_waiters();
+                session.broken.notify_waiters();
                 anyhow!("Sin conexión con el Nodo Cerebro: {cause}")
             } else {
                 anyhow!("El Nodo Cerebro no ha terminado de contestar: {cause}")
@@ -272,35 +380,58 @@ impl RemoteClient {
     }
 
     pub fn send(&self, message: Value) -> Result<()> {
+        let guard = self.session.lock().unwrap();
         if !matches!(self.state(), ConnectionState::Connected { .. }) {
             bail!("Sin conexión con el Nodo Cerebro. Se está reintentando.");
         }
-        let guard = self.session.lock().unwrap();
         let session = guard.as_ref().context("Sin conexión con el Nodo Cerebro")?;
         session.outgoing.send(message).map_err(|_| anyhow!("La conexión se ha cerrado"))
     }
 
-    async fn keep_connected(
-        self: Arc<Self>,
-        mode: ConnectionMode,
-        base: Url,
-        token: String,
-        mut inbox: mpsc::UnboundedReceiver<Value>,
-        cancel: CancellationToken,
-    ) {
+    fn publish(&self, session: &Session, state: ConnectionState) {
+        let _guard = self.session.lock().unwrap();
+        if !session.cancel.is_cancelled() {
+            self.set_state(state);
+        }
+    }
+
+    fn receive(&self, session: &Session, event: Value) {
+        let _guard = self.session.lock().unwrap();
+        if session.cancel.is_cancelled() {
+            return;
+        }
+        if event["type"] == "snapshot" {
+            if let (Some(id), Some(name), Ok(mut profile)) =
+                (&session.computer, event["snapshot"]["node_name"].as_str(), self.profile())
+            {
+                if let Some(c) = profile.computers.iter_mut().find(|c| &c.id == id && c.name != name) {
+                    c.name = name.into();
+                    if let Err(error) = profile.save(&self.profile_path) {
+                        tracing::warn!(%error, "no se pudo guardar el nombre");
+                    }
+                }
+            }
+        }
+        self.sink.event(event);
+    }
+
+    async fn keep_connected(self: Arc<Self>, session: Arc<Session>, mut inbox: mpsc::UnboundedReceiver<Value>) {
+        let cancel = &session.cancel;
         let mut wait = Duration::from_secs(1);
         loop {
             let started = tokio::time::Instant::now();
             let outcome = tokio::select! {
                 _ = cancel.cancelled() => return,
-                outcome = self.run_socket(mode, &base, &token, &mut inbox) => outcome,
+                outcome = self.run_socket(&session, &mut inbox) => outcome,
             };
             match outcome {
                 Err(SocketError::Unauthorized) => {
-                    self.set_state(ConnectionState::Rejected);
+                    self.publish(&session, ConnectionState::Rejected { computer: session.computer.clone() });
                     return;
                 }
-                Err(SocketError::Lost(error)) => self.set_state(ConnectionState::Reconnecting { error }),
+                Err(SocketError::Lost(error)) => {
+                    self.publish(&session, ConnectionState::Reconnecting { computer: session.computer.clone(), error })
+                }
             }
             if started.elapsed() > Duration::from_secs(30) {
                 wait = Duration::from_secs(1);
@@ -316,11 +447,11 @@ impl RemoteClient {
 
     async fn run_socket(
         &self,
-        mode: ConnectionMode,
-        base: &Url,
-        token: &str,
+        session: &Session,
         inbox: &mut mpsc::UnboundedReceiver<Value>,
     ) -> Result<std::convert::Infallible, SocketError> {
+        let base = &session.base;
+        let token = &session.token;
         let mut url = base.join("api/v1/ws").map_err(lost)?;
         let scheme = if base.scheme() == "https" { "wss" } else { "ws" };
         url.set_scheme(scheme).map_err(|_| lost("dirección no válida"))?;
@@ -337,7 +468,9 @@ impl RemoteClient {
             Ok(result) => result.map_err(lost)?,
         };
         let (mut writer, mut reader) = socket.split();
-        self.set_state(ConnectionState::Connected { mode, url: base.to_string() });
+        let computer = session.computer.clone();
+        let mode = if computer.is_some() { ConnectionMode::Remote } else { ConnectionMode::Local };
+        self.publish(session, ConnectionState::Connected { computer, mode, url: base.to_string() });
 
         let mut ping = tokio::time::interval(PING_EVERY);
         let mut last_seen = tokio::time::Instant::now();
@@ -352,7 +485,7 @@ impl RemoteClient {
                     }
                     writer.send(Message::text(r#"{"type":"ping"}"#)).await.map_err(lost)?;
                 }
-                _ = self.broken.notified() => return Err(lost("el Nodo Cerebro no responde")),
+                _ = session.broken.notified() => return Err(lost("el Nodo Cerebro no responde")),
                 _ = self.wake.notified() => {
                     // Con el socket sano siempre hay noticias cada 20 segundos.
                     if last_seen.elapsed() > PING_EVERY + Duration::from_secs(5) {
@@ -364,7 +497,7 @@ impl RemoteClient {
                     match frame {
                         Some(Ok(Message::Text(text))) => match serde_json::from_str::<Value>(&text) {
                             Ok(event) if event["type"] == "pong" => {}
-                            Ok(event) => self.sink.event(event),
+                            Ok(event) => self.receive(session, event),
                             Err(error) => tracing::warn!(%error, "evento ilegible"),
                         },
                         Some(Ok(Message::Close(_))) | None => return Err(lost("conexión cerrada")),
@@ -421,6 +554,9 @@ pub fn normalize_url(input: &str) -> Result<Url> {
     if !explicit_scheme && url.port().is_none() {
         url.set_port(Some(crate::protocol::DEFAULT_PORT)).map_err(|_| anyhow!("Puerto no válido."))?;
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("Escribe la dirección sin credenciales.");
+    }
     url.set_query(None);
     url.set_fragment(None);
     let path = format!("{}/", url.path().trim_end_matches('/'));
@@ -458,6 +594,10 @@ pub fn is_private(ip: IpAddr) -> bool {
             IpAddr::V6(ip) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
         }
 }
+
+#[cfg(all(test, not(target_os = "ios")))]
+#[path = "computer_tests.rs"]
+pub(crate) mod computer_tests;
 
 #[cfg(test)]
 mod tests {
