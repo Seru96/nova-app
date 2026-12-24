@@ -297,6 +297,61 @@ export interface ModelInfo {
   downloading: boolean;
 }
 
+/** Entero en la gráfica, repartido con la RAM o solo con el procesador. */
+export type ModelFit = "gpu" | "shared" | "cpu" | "too_big";
+export type ModelSort = "trending" | "downloads" | "newest";
+
+export interface Hardware {
+  gpu_total: number;
+  gpu_free: number;
+  ram_total: number;
+  disk_free: number;
+  unified: boolean;
+}
+
+export interface FoundModel {
+  repo: string;
+  name: string;
+  author: string;
+  parameters: number | null;
+  context_length: number | null;
+  mixture: boolean;
+  vision: boolean;
+  downloads: number;
+  likes: number;
+  created_at: string | null;
+  fit: ModelFit | null;
+}
+
+export interface ModelSearch {
+  hardware: Hardware;
+  results: FoundModel[];
+  unsupported: number;
+  too_big: number;
+}
+
+export interface ModelVariant {
+  id: string;
+  name: string;
+  size_bytes: number;
+  /** Se lee del SSD según hace falta, sin ocupar memoria. */
+  on_disk_bytes: number;
+  fit: ModelFit;
+  no_space: boolean;
+  recommended: boolean;
+}
+
+export interface ModelDetails {
+  repo: string;
+  name: string;
+  vision: boolean;
+  mixture: boolean;
+  context_length: number | null;
+  hardware: Hardware;
+  problem: string | null;
+  variants: ModelVariant[];
+}
+
 export interface Memory {
   id: number;
   text: string;

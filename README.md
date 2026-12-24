@@ -31,6 +31,10 @@ de NVIDIA, AMD o Intel.
 
 ### Modelo
 
+**Buscar más modelos** consulta Hugging Face en directo y enseña solo los modelos
+GGUF que entiende el llama.cpp de Nova y que caben en el equipo. En cada uno
+recomienda una versión según la gráfica, la RAM y el disco.
+
 | Política | Qué sale de tu equipo |
 |---|---|
 | Local | Nada. |

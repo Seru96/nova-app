@@ -31,6 +31,7 @@ import type {
   SettingsReply,
 } from "../lib/protocol";
 import { errorText, useStore } from "../store";
+import { ModelSearch } from "./ModelSearch";
 import {
   Button,
   Field,
@@ -1780,6 +1781,12 @@ export function SettingsView() {
                     </div>
                   )}
                 </div>
+
+                {reply.local_engine && (
+                  <div className={dividerClass}>
+                    <ModelSearch onInstalled={refreshModels} />
+                  </div>
+                )}
 
                 <div className={dividerClass}>
                   <h3 className={headingClass}>Modelo en la nube</h3>

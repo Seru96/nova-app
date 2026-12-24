@@ -29,6 +29,8 @@ interface Store {
   mode: ChatMode;
   artifactId: string | null;
   highlightedAlert: string | null;
+  /** Ajustes debe abrirse en el buscador de modelos. */
+  findingModels: boolean;
   toasts: Toast[];
 
   start: () => Promise<() => void>;
@@ -111,6 +113,7 @@ export const useStore = create<Store>((set, get) => {
     mode: "chat",
     artifactId: null,
     highlightedAlert: null,
+    findingModels: false,
     toasts: [],
 
     start: async () => {
