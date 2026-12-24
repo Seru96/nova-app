@@ -311,7 +311,8 @@ async fn message(State(server): App, Json(message): Json<ClientMessage>) -> Api<
     if let ClientMessage::SendChat { conversation_id, text, mode, images, files } = message {
         let attachments = Attachments::read(images, files).await?;
         let id = server.brain.send_chat(conversation_id, &text, mode, attachments)?;
-        return Ok(Json(json!({ "conversation_id": id })));
+        let run = server.brain.active_run(&id);
+        return Ok(Json(json!({ "conversation_id": id, "run_id": run })));
     }
     server.brain.handle(message).await?;
     Ok(Json(json!({})))
@@ -794,6 +795,7 @@ mod tests {
             preview: None,
             path: None,
             external: false,
+            created_in: None,
             content: "# Informe\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |".into(),
             updated_at: chrono::Utc::now(),
         };

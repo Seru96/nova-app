@@ -276,6 +276,12 @@ impl Brain {
         Ok(conversation.id)
     }
 
+    /// Lo que se está contestando ahora en una conversación.
+    pub fn active_run(&self, conversation_id: &str) -> Option<String> {
+        let runs = self.runs.lock().unwrap();
+        runs.iter().find(|(_, run)| run.conversation_id == conversation_id).map(|(id, _)| id.clone())
+    }
+
     pub fn cancel_run(&self, run_id: &str) {
         if let Some(run) = self.runs.lock().unwrap().get(run_id) {
             run.cancel.cancel();

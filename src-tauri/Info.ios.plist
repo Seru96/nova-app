@@ -14,6 +14,9 @@
   <!-- Sin este texto, iOS cierra la app al elegir «Hacer foto». -->
   <key>NSCameraUsageDescription</key>
   <string>Nova usa la cámara para que puedas enviarle fotos en el chat.</string>
+  <!-- También sin este, al guardar una imagen en Fotos. -->
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Nova guarda en Fotos las imágenes que le pides crear.</string>
   <!-- Los artefactos guardados aparecen en la app Archivos. -->
   <key>UIFileSharingEnabled</key>
   <true/>

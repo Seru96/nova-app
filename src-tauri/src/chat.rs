@@ -211,6 +211,7 @@ files: Vec::new(),
                     preview: None,
                     path: None,
                     external: false,
+                    created_in: None,
                     content: String::new(),
                     updated_at: Utc::now(),
                 };

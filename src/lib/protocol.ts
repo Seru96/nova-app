@@ -61,6 +61,8 @@ export interface Artifact {
   preview?: string;
   /** Dónde está en el Nodo Cerebro, si es un archivo del disco. */
   path?: string;
+  /** Imagen creada por Nova: la petición de la que sale. */
+  created_in?: string;
   updated_at: string;
 }
 

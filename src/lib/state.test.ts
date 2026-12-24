@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fileName, imageSource } from "../components/Artifact";
+import { imageSource } from "../components/Artifact";
+import { fileName, originalImage } from "./names";
 import { withPaths } from "../components/Chat";
 import type { AgentNode, ChatMessage, ServerEvent, Snapshot } from "./protocol";
 import { buildTrees, emptyBrain, grouped, reduce, segments } from "./state";
@@ -98,6 +99,26 @@ describe("imágenes y archivos", () => {
     expect(imageSource({ kind: "image", content: "https://x.com/a.png" })).toBeNull();
     expect(imageSource({ kind: "image", content: "data:image/svg+xml;base64,AA" })).toBeNull();
     expect(fileName({ title: "foto.webp", kind: "image", language: null, content })).toBe("foto.jpg");
+  });
+
+  it("guarda la imagen original con su formato, no la copia del chat", () => {
+    const content = "data:image/jpeg;base64,AA";
+    const made = { title: "Búho nevado", kind: "image" as const, language: null, content, path: "/nova/Imágenes/Búho-1.PNG" };
+    expect(originalImage(made)).toBe("png");
+    expect(fileName(made, originalImage(made))).toBe("Búho nevado.png");
+    expect(originalImage({ kind: "image", path: undefined })).toBeUndefined();
+    expect(originalImage({ kind: "code", path: "/a/logo.png" })).toBeUndefined();
+  });
+
+  it("no enseña la ruta de una imagen que ya se ve", () => {
+    const clean = (text: string) => segments(text).map((part) => (part.kind === "text" ? part.text : part.id));
+    const path = "/Users/ana/Library/Application Support/com.nova.brain/workspace/Imágenes/Búho (1)-3f.png";
+    expect(clean(`[[artifact:a]]\n\n![Búho en la nieve](${path})`)).toEqual(["a"]);
+    expect(clean(`Aquí está. ![Búho](<C:\\Nova\\Búho.PNG> "Búho") ¿Otra?`)).toEqual(["Aquí está.  ¿Otra?"]);
+    expect(clean("Listo.\n![Búho](/Users/ana/Lib")).toEqual(["Listo.\n"]);
+    for (const kept of ["![a](https://x.com/a.png)", "Usa `![a](a.png)`.", "```md\n![a](a.png)\n```", "¡Hola! [a](/a.png)"]) {
+      expect(clean(kept)).toEqual([kept]);
+    }
   });
 
   it("escribe las rutas en el mensaje", () => {

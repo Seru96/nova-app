@@ -246,6 +246,7 @@ impl ToolContext<'_> {
             preview: None,
             path: Some(target.to_string_lossy().into_owned()),
             external: false,
+            created_in: None,
             content: preview,
             updated_at: Utc::now(),
         };

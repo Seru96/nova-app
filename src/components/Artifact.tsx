@@ -2,6 +2,7 @@ import { Check, Copy, Download, ExternalLink, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { isFile, previewText, saveOptions, type SaveOption, sheetPages, sheetText } from "../lib/documents";
+import { fileName, originalImage } from "../lib/names";
 import { drawMermaid } from "../lib/mermaid";
 import { externalHosts, hasSource, pageDocument, readableCode, svgDocument, tablePage, type Viewer, viewerOf } from "../lib/preview";
 import type { Artifact } from "../lib/protocol";
@@ -29,27 +30,9 @@ const kindNames: Record<Artifact["kind"], string> = {
   sheet: "Excel",
 };
 
-const extensions: Record<string, string> = {
-  rust: "rs", python: "py", typescript: "ts", tsx: "tsx", javascript: "js", jsx: "jsx", powershell: "ps1",
-  bash: "sh", shell: "sh", json: "json", css: "css", sql: "sql", swift: "swift", yaml: "yml", toml: "toml",
-  html: "html", svg: "svg", csv: "csv", tsv: "tsv", mermaid: "mmd", markdown: "md", xml: "xml", java: "java", go: "go", c: "c", cpp: "cpp", csharp: "cs",
-};
-
 /** Solo se enseñan las imágenes que ha preparado Nova, nunca una dirección remota. */
 export function imageSource({ kind, content }: Pick<Artifact, "kind" | "content">): string | null {
   return kind === "image" && /^data:image\/(png|jpeg);base64,/.test(content) ? content : null;
-}
-
-export function fileName({ title, kind, language, content = "" }: Pick<Artifact, "title" | "kind" | "language"> & { content?: string }, extension?: string): string {
-  const base = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").trim().slice(0, 80) || "nova";
-  // La imagen guardada puede tener otro formato que la original.
-  if (kind === "image") return `${base.replace(/\.[a-z0-9]{1,5}$/i, "")}.${content.startsWith("data:image/png") ? "png" : "jpg"}`;
-  // Un documento se llama como su archivo, que ya trae la extensión.
-  if (extension) return `${isFile(kind) ? base.replace(/\.[a-z0-9]{1,5}$/i, "") : base}.${extension}`;
-  if (/\.[a-z0-9]{1,5}$/i.test(base)) return base;
-  const usual =
-    kind === "html" ? "html" : kind === "code" || kind === "diagram" ? extensions[language?.toLowerCase() ?? ""] ?? "txt" : "md";
-  return `${base}.${usual}`;
 }
 
 /** La sirve Nova en un origen aislado: ni red ni acceso a la aplicación. */
@@ -154,10 +137,15 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
   const download = (option?: SaveOption) =>
     attempt(async () => {
       const wanted = fileName(artifact, option?.extension);
+      const copy = () => api.saveArtifact(wanted, artifact.content);
+      const original = originalImage(artifact);
       const name =
         file || option?.format
           ? await api.saveDocument(artifact.id, wanted, option?.format)
-          : await api.saveArtifact(wanted, artifact.content);
+          : original
+            ? // Si han borrado o movido el original, queda la copia del chat.
+              await api.saveDocument(artifact.id, fileName(artifact, original)).catch(copy)
+            : await copy();
       notify("info", ios ? `Guardado en Archivos, en la carpeta Nova: ${name}` : `Guardado en Descargas: ${name}`);
     });
 

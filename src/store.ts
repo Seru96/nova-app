@@ -14,6 +14,7 @@ import type {
   ServerEvent,
 } from "./lib/protocol";
 import { answerer, isDeviceRun, neverSent, onlyDevice } from "./lib/device";
+import { askedHere, hasPhotos, keepPhoto, settlePhotos, settleRun } from "./lib/photos";
 import { viewerOf } from "./lib/preview";
 import { type BrainState, byDate, byId, emptyBrain, reduce } from "./lib/state";
 
@@ -77,6 +78,12 @@ export const useStore = create<Store>((set, get) => {
     if (events.length) set((state) => ({ brain: events.reduce(reduce, state.brain) }));
   };
 
+  const photos = {
+    connected: () => get().connection?.state === "connected",
+    saved: () => get().notify("info", "Imagen guardada en Fotos."),
+    failed: (error: unknown) => get().notify("error", `La imagen sigue en el chat, pero no en Fotos. ${errorText(error)}`),
+  };
+
   const receive = (event: ServerEvent) => {
     if (event.type === "notice") {
       get().notify(event.level, event.message);
@@ -96,8 +103,11 @@ export const useStore = create<Store>((set, get) => {
       // La conexión volvió mientras contestaba este dispositivo.
       void catchUp();
     }
+    if (event.type === "artifact_completed") void keepPhoto(event.artifact, photos);
+    if (event.type === "run_finished") void settleRun(event.run_id, photos);
     if (event.type === "snapshot") {
       flush();
+      void settlePhotos(event.snapshot.active_runs, photos);
       const { conversationId } = get();
       if (conversationId) void get().loadConversation(conversationId);
       return;
@@ -291,6 +301,7 @@ export const useStore = create<Store>((set, get) => {
       });
       if (offline) return sendToDevice(text);
       if (!reply) return false;
+      if (reply.run_id && hasPhotos(get().info)) askedHere(reply.run_id, reply.conversation_id);
       if (!conversationId && !get().conversationId) get().openConversation(reply.conversation_id);
       return true;
     },

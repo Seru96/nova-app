@@ -12,5 +12,9 @@
   <string>Nova lee las descargas que le pides usar.</string>
   <key>NSRemovableVolumesUsageDescription</key>
   <string>Nova lee los archivos de discos externos que le pides usar.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Nova guarda en Fotos las imágenes que le pides crear.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Nova guarda en Fotos las imágenes que le pides crear.</string>
 </dict>
 </plist>

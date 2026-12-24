@@ -215,12 +215,20 @@ export function buildTrees(nodes: AgentNode[]): TreeNode[] {
 
 export type Segment = { kind: "text"; text: string } | { kind: "artifact"; id: string };
 
+const LOCAL_IMAGE =
+  /(```[\s\S]*?(?:```|$)|`[^`\n]*`)|!\[[^\]\n]*\]\((?!\s*<?(?:https?|data):)(?:[^\n]*?\.(?:png|jpe?g|webp|gif)>?(?:\s+"[^"\n]*")?\s*\)|[^\n)]*$)/gi;
+
+/** El modelo a veces repite, con la ruta de su archivo, la imagen que ya se ve. En el código no se toca. */
+export function withoutLocalImages(text: string): string {
+  return text.replace(LOCAL_IMAGE, (_, code?: string) => code ?? "");
+}
+
 /** Separa el texto de un mensaje de sus marcas `[[artifact:ID]]`. */
 export function segments(content: string): Segment[] {
   return content
     .split(/\[\[artifact:([\w-]+)\]\]/)
     .map((part, index): Segment =>
-      index % 2 ? { kind: "artifact", id: part } : { kind: "text", text: part },
+      index % 2 ? { kind: "artifact", id: part } : { kind: "text", text: withoutLocalImages(part) },
     )
     .filter((segment) => segment.kind === "artifact" || segment.text.trim() !== "");
 }

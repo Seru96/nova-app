@@ -84,6 +84,12 @@ sysinfo = { version = "0.38.4", default-features = false, features = ["disk"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# La app Fotos del Mac, el iPhone y el iPad.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError", "NSString"] }
+objc2-photos = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "PHAssetChangeRequest", "PHAssetCreationRequest", "PHAssetResource", "PHChangeRequest", "PHPhotoLibrary", "PhotosTypes"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 

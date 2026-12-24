@@ -692,6 +692,7 @@ async fn deliver(
         preview: None,
         path: None,
         external: false,
+        created_in: None,
         updated_at: Utc::now(),
     };
     brain.store.save_artifact(&artifact)?;

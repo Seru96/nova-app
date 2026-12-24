@@ -921,7 +921,7 @@ impl ToolContext<'_> {
         self.show(Artifact {
             id, conversation_id: self.conversation_id.into(), title, kind: ArtifactKind::Image,
             language: None, content: picture.data_url, preview: None, path: Some(path.display().to_string()),
-            external: false, updated_at: Utc::now(),
+            external: false, created_in: Some(self.run_id.into()), updated_at: Utc::now(),
         }, Some((&path, &bytes)))?;
         let image = self.model_sees().then_some(picture.for_model);
         if image.is_some() {
@@ -1077,6 +1077,7 @@ impl ToolContext<'_> {
             preview: None,
             path: None,
             external: false,
+            created_in: None,
             updated_at: Utc::now(),
         };
         self.show(artifact, None)
@@ -1722,6 +1723,7 @@ mod tests {
         assert_eq!(pair.len(), 2);
         assert_eq!(pair[0].title, pair[1].title);
         assert_ne!(pair[0].path, pair[1].path);
+        assert!(pair[0].created_in.is_some() && pair[0].created_in == pair[1].created_in);
         for item in pair {
             assert!(Path::new(&item.path.unwrap()).is_file());
         }

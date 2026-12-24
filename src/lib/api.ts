@@ -55,6 +55,9 @@ export const api = {
   saveDocument: (id: string, name: string, format?: DocumentFormat) =>
     invoke<string>("save_document", { id, name, format: format ?? null }),
 
+  /** Añade una imagen a la app Fotos de este Mac, iPhone o iPad. */
+  savePhoto: (id: string, name: string) => invoke<void>("save_photo", { id, name }),
+
   // Modelo de este iPhone o iPad
   deviceState: () => invoke<DeviceState>("device_state"),
   setAnswerMode: (mode: AnswerMode) => invoke<void>("set_answer_mode", { mode }),
@@ -71,7 +74,7 @@ export const api = {
   send: (message: ClientMessage) => invoke<void>("brain_send", { message }),
   conversation: (id: string) => request<ConversationDetail>("GET", `conversations/${id}`),
   sendChat: (message: Extract<ClientMessage, { type: "send_chat" }>) =>
-    request<{ conversation_id: string }>("POST", "messages", message),
+    request<{ conversation_id: string; run_id?: string | null }>("POST", "messages", message),
   image: (id: string) => request<{ jpeg_base64: string }>("GET", `images/${id}`),
   post: (message: ClientMessage) => request<void>("POST", "messages", message),
   openDocument: (id: string) => request<void>("POST", `artifacts/${id}/open`),

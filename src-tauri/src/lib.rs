@@ -4,6 +4,8 @@
 mod apple_model;
 pub mod client;
 pub mod device_chat;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod photos;
 pub mod protocol;
 pub mod secrets;
 
@@ -486,6 +488,22 @@ async fn save_document(
     save_download(&app, &name, &bytes)
 }
 
+/// Añade una imagen del Nodo Cerebro a la app Fotos de este dispositivo.
+#[tauri::command]
+async fn save_photo(client: State<'_, Arc<RemoteClient>>, id: String, name: String) -> CommandResult<()> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let bytes = client.download(&format!("artifacts/{id}/file")).await.map_err(shown)?;
+        // Puede quedarse esperando a que se conteste al permiso.
+        tokio::task::spawn_blocking(move || photos::save(&name, &bytes)).await.map_err(shown)?.map_err(shown)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (client, id, name);
+        Err("Este dispositivo no tiene la app Fotos.".into())
+    }
+}
+
 fn save_download(app: &AppHandle, name: &str, bytes: &[u8]) -> CommandResult<String> {
     #[cfg(target_os = "ios")]
     let folder = app.path().document_dir();
@@ -670,6 +688,7 @@ pub fn run() {
             preview_page,
             save_artifact,
             save_document,
+            save_photo,
         ])
         .setup(setup)
         .build(tauri::generate_context!())

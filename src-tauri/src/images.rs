@@ -291,7 +291,7 @@ fn choose(brain: &Brain, settings: Settings, local: bool, supported: bool) -> Re
     }
     ensure!(
         engine.policy != EnginePolicy::Local,
-        "Con «Nada sale del equipo» no puedes crear imágenes en la nube. {}",
+        "Con «Solo local» no puedes crear imágenes en la nube. {}",
         if supported {
             "Elige e instala el motor local en Ajustes › Imágenes o cambia la política."
         } else {
@@ -709,6 +709,36 @@ mod tests {
         assert!(!installed(&dir));
         delete(&test.brain).unwrap();
         assert!(!dir.exists());
+    }
+
+    /// Con `NOVA_TEST_MODELS`, una carpeta con los tres modelos ya descargados,
+    /// comprueba además que copiarlos ahorra la descarga.
+    #[tokio::test]
+    #[ignore = "descarga 5,3 GB"]
+    async fn a_real_installation_downloads_checks_and_unpacks_everything() -> Result<()> {
+        let test = TestBrain::new(&[]);
+        let dir = root(&test.brain);
+        if let Ok(models) = std::env::var("NOVA_TEST_MODELS") {
+            fs::create_dir_all(&dir)?;
+            for (url, _) in MODELS {
+                fs::copy(Path::new(&models).join(name(url)), dir.join(name(url)))?;
+            }
+        }
+        let start = std::time::Instant::now();
+        install(&test.brain, &dir, &CancellationToken::new()).await?;
+        println!("Instalado en {:.0} s", start.elapsed().as_secs_f32());
+        assert!(installed(&dir) && !dir.join(PROGRAM.0).exists());
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            println!("{:>12} {}", entry.metadata()?.len(), entry.file_name().to_string_lossy());
+        }
+        if let Ok(output) = std::env::var("NOVA_TEST_OUTPUT") {
+            fs::create_dir_all(&output)?;
+            for (url, _) in MODELS {
+                fs::copy(dir.join(name(url)), Path::new(&output).join(name(url)))?;
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileName } from "../components/Artifact";
+import { fileName } from "./names";
 import { columnName, previewText, saveOptions, sheetPages, sheetText } from "./documents";
 
 describe("documentos", () => {

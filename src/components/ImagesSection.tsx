@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { ImageSettings, ImageStatus, SecretName, SettingsReply } from "../lib/protocol";
+import { hasPhotos, savesPhotos, setSavesPhotos } from "../lib/photos";
 import { errorText, useStore } from "../store";
 import { InlineConfirmation, SecretField } from "./SettingsFields";
 import { Button, Field, inputClass, Section, Toggle } from "./ui";
@@ -20,6 +21,8 @@ export function ImagesSection({ images, reply, onChange, onSaved }: Props) {
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
   const local = status?.local;
+  const info = useStore((state) => state.info);
+  const [photos, setPhotos] = useState(savesPhotos);
 
   useEffect(() => {
     let active = true;
@@ -55,6 +58,11 @@ export function ImagesSection({ images, reply, onChange, onSaved }: Props) {
             <option value="gemini">Gemini</option>
           </select>
         </Field>
+        {hasPhotos(info) && (
+          <Toggle label="Guardar en Fotos" checked={photos}
+            hint={`Las imágenes que pidas desde este ${info?.platform === "macos" ? "Mac" : "dispositivo"} se añaden a su app Fotos. Nova no puede ver las demás.`}
+            onChange={(on) => { setSavesPhotos(on); setPhotos(on); }} />
+        )}
         {status?.problem && <p className="text-sm leading-5 text-warn">{status.problem}</p>}
         <div className="min-w-0 space-y-2 border-t border-line pt-4">
           <h3 className="text-sm font-medium text-ink">Motor local · FLUX.2 klein 4B</h3>

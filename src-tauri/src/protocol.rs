@@ -252,6 +252,9 @@ pub struct Artifact {
     /// El archivo no lo ha escrito Nova: su texto es de otros.
     #[serde(default)]
     pub external: bool,
+    /// Imagen que ha creado Nova: el `run_id` de la petición. Quien la hizo la guarda en su app Fotos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_in: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 

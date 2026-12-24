@@ -130,6 +130,7 @@ impl ToolContext<'_> {
             content,
             path: Some(path.to_string_lossy().into_owned()),
             external,
+            created_in: None,
             updated_at: Utc::now(),
         };
         self.show(artifact, None)
