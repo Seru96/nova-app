@@ -459,6 +459,10 @@ pub fn run() {
         .expect("Nova no ha podido arrancar");
 
     app.run(|_app, _event| {
+        #[cfg(not(target_os = "ios"))]
+        if let tauri::RunEvent::Exit = _event {
+            desktop::on_exit(_app);
+        }
         // En macOS, pulsar el icono del Dock vuelve a enseñar la ventana.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = _event {
