@@ -257,6 +257,39 @@ fn set_autostart(app: AppHandle, enabled: bool) -> CommandResult<()> {
     }
 }
 
+/// Tema de lo que dibuja el sistema: título, menús, barra de estado y teclado.
+/// Sin tema, sigue al del sistema.
+#[tauri::command]
+fn set_theme(app: AppHandle, theme: Option<tauri::Theme>) -> CommandResult<()> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        app.set_theme(theme);
+        Ok(())
+    }
+    // En iOS, `App::set_theme` no hace nada.
+    #[cfg(target_os = "ios")]
+    {
+        let Some(window) = app.get_webview_window("main") else { return Ok(()) };
+        window
+            .with_webview(move |webview| {
+                use objc2_ui_kit::{UIUserInterfaceStyle, UIView};
+                let style = match theme {
+                    Some(tauri::Theme::Light) => UIUserInterfaceStyle::Light,
+                    Some(tauri::Theme::Dark) => UIUserInterfaceStyle::Dark,
+                    _ => UIUserInterfaceStyle::Unspecified,
+                };
+                // SAFETY: es el WKWebView de la ventana, vivo mientras dura esta
+                // llamada, que Tauri hace en el hilo principal.
+                let view = unsafe { &*webview.inner().cast::<UIView>() };
+                match view.window() {
+                    Some(window) => window.setOverrideUserInterfaceStyle(style),
+                    None => view.setOverrideUserInterfaceStyle(style),
+                }
+            })
+            .map_err(shown)
+    }
+}
+
 /// Páginas generadas que se están enseñando. Se sirven en un origen aparte
 /// porque un marco incrustado heredaría la CSP de Nova y no ejecutaría sus scripts.
 #[derive(Default)]
@@ -454,6 +487,7 @@ pub fn run() {
             pairing_info,
             rotate_token,
             set_autostart,
+            set_theme,
             open_external,
             preview_page,
             save_artifact,

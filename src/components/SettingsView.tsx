@@ -10,10 +10,12 @@ import {
   Link2,
   LogOut,
   Monitor,
+  Moon,
   Plus,
   RefreshCw,
   Save,
   Send,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,6 +32,7 @@ import type {
   Settings,
   SettingsReply,
 } from "../lib/protocol";
+import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
 import { ModelSearch } from "./ModelSearch";
 import {
@@ -262,6 +265,58 @@ function ChoiceGroup<T extends string>({
           </span>
         </label>
       ))}
+    </fieldset>
+  );
+}
+
+const themes = [
+  { value: "system", label: "Sistema", Icon: Monitor },
+  { value: "light", label: "Claro", Icon: Sun },
+  { value: "dark", label: "Oscuro", Icon: Moon },
+] as const;
+
+function ThemePicker() {
+  const attempt = useStore((state) => state.attempt);
+  const [theme, setTheme] = useState(savedTheme);
+
+  function choose(next: Theme) {
+    setTheme(next);
+    void attempt(() => saveTheme(next));
+  }
+
+  return (
+    <fieldset className="min-w-0 space-y-3">
+      <legend className="sr-only">Tema</legend>
+
+      <div className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-side p-1">
+        {themes.map(({ value, label, Icon }) => (
+          <label
+            key={value}
+            className={`flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border text-sm font-medium has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent ${
+              theme === value
+                ? "border-line bg-card text-ink"
+                : "border-transparent text-soft hover:text-ink"
+            }`}
+          >
+            <input
+              type="radio"
+              name="nova-theme"
+              value={value}
+              checked={theme === value}
+              onChange={() => choose(value)}
+              className="sr-only"
+            />
+            <Icon size={16} aria-hidden />
+            {label}
+          </label>
+        ))}
+      </div>
+
+      <p className={hintClass}>
+        {theme === "system"
+          ? "Nova cambia de tema a la vez que este dispositivo."
+          : "Solo afecta a este dispositivo."}
+      </p>
     </fieldset>
   );
 }
@@ -1646,8 +1701,8 @@ export function SettingsView() {
             </h1>
 
             <p className={hintClass}>
-              Las claves, los modelos, las cuentas y los recuerdos se
-              guardan al momento. Guarda los demás cambios al terminar.
+              La apariencia, las claves, los modelos, las cuentas y los
+              recuerdos se guardan al momento. Guarda los demás cambios al terminar.
             </p>
           </header>
 
@@ -1655,6 +1710,10 @@ export function SettingsView() {
             disabled={saving}
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
+            <Section title="Apariencia">
+              <ThemePicker />
+            </Section>
+
             <Section title="Este dispositivo">
               <div className="min-w-0 space-y-5">
                 <div className={rowClass}>

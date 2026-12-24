@@ -2964,6 +2964,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "llama-cpp-2",
+ "objc2-ui-kit",
  "rand 0.10.5",
  "regex",
  "reqwest",
