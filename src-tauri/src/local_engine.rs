@@ -206,7 +206,8 @@ mod worker {
     const EMBED_CONTEXT: u32 = 2048;
     /// A partir de aquí `gpu_layers` significa «todas las que quepan».
     const ALL_LAYERS: u32 = 999;
-    /// `GGML_LOG_LEVEL_ERROR`, que `llama-cpp-2` no exporta.
+    /// `GGML_LOG_LEVEL_ERROR`, que `llama-cpp-2` no exporta. Su tipo tiene signo en
+    /// Windows y no lo tiene en macOS ni en Linux.
     const LOG_ERROR: i32 = 4;
 
     /// Lo que obliga a recargar el modelo si cambia.
@@ -335,7 +336,7 @@ mod worker {
         let mut context = context_params(key.context_size);
         let mut params = std::pin::pin!(LlamaModelParams::default());
         if let Err(error) =
-            params.as_mut().fit_params(&path, &mut context, &mut margins, key.context_size, None, LOG_ERROR)
+            params.as_mut().fit_params(&path, &mut context, &mut margins, key.context_size, None, LOG_ERROR as _)
         {
             tracing::warn!(%error, "no se pudo repartir el modelo; se intenta entero en la GPU");
             return load_model(backend, &key.model, key.gpu_layers);
