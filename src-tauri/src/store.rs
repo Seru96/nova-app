@@ -544,7 +544,9 @@ impl Store {
                 continue;
             }
             let score: f32 = blob
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(query)
                 .map(|(bytes, value)| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) * value)
                 .sum();

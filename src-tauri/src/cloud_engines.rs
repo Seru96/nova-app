@@ -415,7 +415,7 @@ impl SseDecoder {
             let line = line.trim_end_matches(['\r', '\n']);
             if line.is_empty() {
                 if !self.data.is_empty() {
-                    events.push(self.data.drain(..).collect::<Vec<_>>().join("\n"));
+                    events.push(std::mem::take(&mut self.data).join("\n"));
                 }
             } else if let Some(data) = line.strip_prefix("data:") {
                 self.data.push(data.strip_prefix(' ').unwrap_or(data).to_string());
