@@ -1,6 +1,7 @@
 import { Cpu } from "lucide-react";
-import { answerModes, answerer } from "../lib/device";
-import type { AnswerMode } from "../lib/protocol";
+import { answerModes, answerer, providers } from "../lib/device";
+import { DeviceCloud, ManageUsage } from "./DeviceCloud";
+import { api } from "../lib/api";
 import { useStore } from "../store";
 import { Section } from "./ui";
 
@@ -10,35 +11,43 @@ export function DeviceModelSection() {
   const setAnswerMode = useStore((state) => state.setAnswerMode);
   if (!device) return null;
   const { status, mode } = device;
-  const blocked = (value: AnswerMode) => value === "device" && !status.available && mode !== "device";
+  const engine = device.cloud?.engine ?? "apple";
   return (
-    <Section
-      title="Quién contesta"
-      hint={`El modelo de Apple Intelligence del ${status.device} funciona sin conexión, pero es más limitado: recuerda menos conversación y no puede manejar tu ordenador, leer tu correo ni trabajar como agente.`}
-    >
-      <fieldset className="space-y-3">
-        <legend className="sr-only">Quién contesta</legend>
-        {answerModes.map((option) => (
-          <label key={option.value} className={`flex items-start gap-3 ${blocked(option.value) ? "opacity-50" : ""}`}>
-            <input
-              type="radio"
-              name="answer-mode"
-              checked={mode === option.value}
-              disabled={blocked(option.value)}
-              onChange={() => void setAnswerMode(option.value)}
-              className="mt-1 size-4 shrink-0 accent-accent"
-            />
-            <span>
-              <span className="block text-sm font-medium">{option.label}</span>
-              <span className="block text-sm text-soft">{option.description(status.device)}</span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
-      <p role="status" className={`text-sm ${status.available ? "text-soft" : "text-bad"}`}>
-        {status.available ? `Modelo del ${status.device}: ${status.model}, listo.` : status.detail}
-      </p>
-    </Section>
+    <>
+      <Section
+        title="Quién contesta"
+        hint={engine !== "apple" ? `${providers[engine]} necesita internet. Sin tu ordenador no puede leer tu correo, usar archivos ni trabajar como agente.` : `El modelo de Apple Intelligence del ${status.device} funciona sin conexión, pero es más limitado: recuerda menos conversación y no puede manejar tu ordenador, leer tu correo ni trabajar como agente.`}
+      >
+        <fieldset className="space-y-3">
+          <legend className="sr-only">Quién contesta</legend>
+          {answerModes.map((option) => (
+            <label key={option.value} className="flex items-start gap-3">
+              <input
+                type="radio"
+                name="answer-mode"
+                checked={mode === option.value}
+                onChange={() => void setAnswerMode(option.value)}
+                className="mt-1 size-4 shrink-0 accent-accent"
+              />
+              <span>
+                <span className="block text-sm font-medium">{option.label}</span>
+                <span className="block text-sm text-soft">{option.description(status.device, engine)}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <p role="status" className={`text-sm ${status.available ? "text-soft" : "text-bad"}`}>
+          {status.available ? `${providers[engine]} en el ${status.device}: ${status.model}, listo.` : status.detail}
+        </p>
+        {device.cloud?.apple.available && engine !== "apple" && (
+          <button type="button" className="text-sm text-accent" onClick={() => void useStore.getState().attempt(async () => {
+            await api.deviceChoose("apple");
+            await useStore.getState().refreshDevice();
+          })}>Usar el modelo de Apple</button>
+        )}
+      </Section>
+      {device.cloud && <DeviceCloud cloud={device.cloud} />}
+    </>
   );
 }
 
@@ -48,6 +57,15 @@ export function Answering() {
   const connection = useStore((state) => state.connection);
   if (!device || answerer(connection, device) !== "device") return null;
   const { status } = device;
+  const engine = device.cloud?.engine ?? "apple";
+  if (engine !== "apple" && status.available) return (
+    <p role="status" className="px-2 pt-1.5 text-center text-xs text-soft">
+      {engine === "chatgpt" ? <>Usando tu plan de ChatGPT · <ManageUsage /></> : `Contesta ${providers[engine]} por internet.`}
+      {engine === "chatgpt" && device.cloud?.account.paused
+        ? " · Cuando vuelvas a tener uso disponible, reanuda el plan en Ajustes."
+        : " Sin acceso a tu ordenador ni a tu correo."}
+    </p>
+  );
   return (
     <p role="status" className="flex items-start justify-center gap-1.5 px-2 pt-1.5 text-center text-xs text-soft">
       <Cpu size={14} className="mt-px shrink-0 text-accent" aria-hidden />

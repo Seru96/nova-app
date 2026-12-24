@@ -2,8 +2,12 @@
 
 #[cfg(target_os = "ios")]
 mod apple_model;
+pub mod chatgpt;
 pub mod client;
+pub mod cloud_engines;
 pub mod device_chat;
+pub mod device_cloud;
+pub mod engine;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod photos;
 pub mod protocol;
@@ -21,7 +25,6 @@ desktop_modules!(
     brain,
     chat,
     chat_template,
-    cloud_engines,
     computer,
     desktop,
     documents,
@@ -57,6 +60,7 @@ desktop_modules!(
 
 use client::{ClientSink, ConnectionMode, ConnectionState, RemoteClient, CONNECTION_CHANNEL, EVENT_CHANNEL};
 use device_chat::{AnswerMode, DeviceChat, DeviceState, Seed};
+use device_cloud::{CloudState, DeviceModels, Engine};
 use secrets::Secrets;
 use serde::Serialize;
 use serde_json::Value;
@@ -200,6 +204,67 @@ fn brain_send(client: State<'_, Arc<RemoteClient>>, message: Value) -> CommandRe
 }
 
 // Conversación con el modelo del propio iPhone o iPad.
+
+#[tauri::command]
+async fn device_cloud_state(device: State<'_, Arc<DeviceChat>>) -> CommandResult<CloudState> {
+    device.model.state().await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_cloud_set_key(device: State<'_, Arc<DeviceChat>>, provider: Engine, key: String) -> CommandResult<()> {
+    device.model.set_key(provider, &key).await.map_err(shown)
+}
+
+#[tauri::command]
+fn device_cloud_set_model(device: State<'_, Arc<DeviceChat>>, engine: Engine, model: String) -> CommandResult<()> {
+    device.select(engine, Some(model)).map_err(shown)
+}
+
+#[tauri::command]
+fn device_cloud_choose(device: State<'_, Arc<DeviceChat>>, engine: Engine) -> CommandResult<()> {
+    device.select(engine, None).map_err(shown)
+}
+
+#[tauri::command]
+async fn chatgpt_login(app: AppHandle, device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    #[cfg(target_os = "ios")]
+    {
+        let bridge = app.state::<tauri_plugin_device_model::DeviceModel<tauri::Wry>>();
+        let chat = device.model.chatgpt.clone();
+        let cancel = chat.clone();
+        let browser = bridge.inner();
+        let result = chat
+            .login(|url| async move {
+                browser
+                    .open_login(url, move || cancel.cancel())
+                    .await
+                    .map_err(|_| anyhow::anyhow!("No se pudo abrir el inicio de sesión."))
+            })
+            .await;
+        let _ = bridge.close_login().await;
+        result.map_err(shown)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, device);
+        Err("Inicia sesión desde tu iPhone o iPad.".into())
+    }
+}
+
+#[tauri::command]
+fn chatgpt_cancel_login(device: State<'_, Arc<DeviceChat>>) {
+    device.model.chatgpt.cancel();
+}
+
+#[tauri::command]
+async fn chatgpt_logout(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.model.chatgpt.logout().await.map_err(shown)
+}
+
+#[tauri::command]
+async fn chatgpt_models(device: State<'_, Arc<DeviceChat>>) -> CommandResult<Vec<chatgpt::Model>> {
+    device.model.chatgpt.models().await.map_err(shown)
+}
 
 #[tauri::command]
 async fn device_state(device: State<'_, Arc<DeviceChat>>) -> CommandResult<DeviceState> {
@@ -619,7 +684,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let model = Arc::new(apple_model::AppleModel(handle.clone()));
     #[cfg(not(target_os = "ios"))]
     let model = Arc::new(device_chat::NoModel);
-    let device = Arc::new(DeviceChat::open(model, sink.clone(), data_dir.join("device-chats.json"))?);
+    let models = DeviceModels::new(model, secrets.clone())?;
+    let device = Arc::new(DeviceChat::with_models(models, sink.clone(), data_dir.join("device-chats.json"))?);
     let alone = device.mode() == AnswerMode::Device;
     app.manage(device);
     app.manage(Arc::new(RemoteClient::new(Arc::clone(&secrets), data_dir.join("connection.json"), sink)?));
@@ -700,6 +766,14 @@ pub fn run() {
             brain_request,
             brain_send,
             device_state,
+            device_cloud_state,
+            device_cloud_set_key,
+            device_cloud_set_model,
+            device_cloud_choose,
+            chatgpt_login,
+            chatgpt_cancel_login,
+            chatgpt_logout,
+            chatgpt_models,
             set_answer_mode,
             device_send,
             device_conversation,

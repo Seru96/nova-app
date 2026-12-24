@@ -238,7 +238,18 @@ export interface AppInfo {
 /** Quién contesta en el iPhone o el iPad. */
 export type AnswerMode = "computer" | "device" | "auto";
 
+export type DeviceEngine = "apple" | "chatgpt" | "claude" | "gemini" | "openai";
+export type KeyProvider = Exclude<DeviceEngine, "apple" | "chatgpt">;
+export interface DeviceCloudState {
+  engine: DeviceEngine;
+  models: Record<Exclude<DeviceEngine, "apple">, string>;
+  configured: Exclude<DeviceEngine, "apple">[];
+  apple: DeviceState["status"];
+  account: { email: string | null; enabled: boolean; paused: boolean; models: { slug: string; display_name: string }[] };
+}
+
 export interface DeviceState {
+  cloud?: DeviceCloudState;
   mode: AnswerMode;
   status: {
     /** «iPhone» o «iPad». */

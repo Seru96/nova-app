@@ -103,13 +103,21 @@ export function Pairing() {
 
         {device && (
           <div className="space-y-2 border-t border-line pt-6">
+            <Button className="min-h-12 w-full" onClick={async () => {
+              await setAnswerMode("device");
+              useStore.getState().setView("settings");
+            }}>
+              Usar un modelo de la nube
+            </Button>
             {device.status.available && (
               <Button className="min-h-12 w-full" icon={<Cpu size={18} aria-hidden />} onClick={() => setAnswerMode("device")}>
-                Usar solo este {device.status.device}
+                Usar {device.status.model} en este {device.status.device}
               </Button>
             )}
             <p className="text-sm text-soft">
-              {device.status.available
+              {device.cloud && device.cloud.engine !== "apple"
+                ? device.status.detail ?? "Este modelo necesita internet, aunque tu ordenador esté apagado."
+                : device.status.available
                 ? "Con el modelo de Apple Intelligence que ya trae. Es más limitado y no puede usar tu ordenador ni tu correo. Puedes cambiarlo en Ajustes."
                 : `Para usar Nova sin ordenador: ${device.status.detail}`}
             </p>

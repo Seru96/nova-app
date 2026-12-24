@@ -1,6 +1,7 @@
 import Foundation
 import Tauri
 import UIKit
+import SafariServices
 
 #if canImport(FoundationModels)
   import FoundationModels
@@ -38,7 +39,54 @@ struct DeviceStatus: Encodable {
   }
 }
 
-final class DeviceModelPlugin: Plugin {
+struct LoginArgs: Decodable {
+  let url: URL
+  let onClose: Channel
+}
+
+final class DeviceModelPlugin: Plugin, SFSafariViewControllerDelegate {
+  @MainActor private var login: SFSafariViewController?
+  @MainActor private var onClose: Channel?
+
+  @objc public func openLogin(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(LoginArgs.self)
+    Task { @MainActor in
+      guard args.url.scheme == "https", args.url.host == "auth.openai.com", login == nil,
+        let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+          .first(where: { $0.activationState == .foregroundActive }),
+        var presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController
+      else {
+        invoke.reject("No se pudo abrir el inicio de sesión.")
+        return
+      }
+      while let next = presenter.presentedViewController { presenter = next }
+      let browser = SFSafariViewController(url: args.url)
+      browser.modalPresentationStyle = .fullScreen
+      browser.delegate = self
+      login = browser
+      onClose = args.onClose
+      presenter.present(browser, animated: true) { invoke.resolve() }
+    }
+  }
+
+  @MainActor func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+    guard controller === login else { return }
+    login = nil
+    try? onClose?.send("cerrado")
+    onClose = nil
+  }
+
+  @objc public func closeLogin(_ invoke: Invoke) {
+    Task { @MainActor in
+      let browser = login
+      login = nil
+      onClose = nil
+      browser?.delegate = nil
+      browser?.dismiss(animated: true)
+      invoke.resolve()
+    }
+  }
+
   private var running: [String: Task<Void, Never>] = [:]
   private let lock = NSLock()
 

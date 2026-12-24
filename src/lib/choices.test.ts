@@ -45,3 +45,18 @@ it("un ordenador antiguo solo permite mostrar el aviso de actualización", () =>
   const menu = modelMenu({ ...brain, protocol: 3 }, online, device, choices);
   expect(menu).toMatchObject({ outdated: true, computer: false, groups: [] });
 });
+
+it.each(["apple", "chatgpt", "claude", "openai", "gemini"] as const)("marca solo %s en el dispositivo", (engine) => {
+  const local: DeviceState = {
+    ...device, mode: "device",
+    cloud: {
+      engine, apple: device.status, configured: ["chatgpt", "claude", "openai", "gemini"],
+      models: { chatgpt: "g", claude: "c", openai: "o", gemini: "f" },
+      account: { email: null, enabled: true, paused: false, models: [{ slug: "g", display_name: "Plan" }] },
+    },
+  };
+  const options = modelMenu(brain, null, local, []).groups[0]!.options;
+  expect(options.map((item) => item.name)).toEqual(["Apple", "Plan", "c", "o", "f"]);
+  expect(options.map((item) => item.details[0])).toEqual(["Apple", "ChatGPT", "Claude", "OpenAI", "Gemini"]);
+  expect(options.filter((item) => item.checked).map((item) => item.engine)).toEqual([engine]);
+});

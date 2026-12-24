@@ -33,6 +33,21 @@ pub struct Request {
 type Result<T> = std::result::Result<T, String>;
 
 impl<R: Runtime> DeviceModel<R> {
+    pub async fn open_login(&self, url: String, closed: impl Fn() + Send + Sync + 'static) -> Result<()> {
+        let channel = Channel::<String>::new(move |_| {
+            closed();
+            Ok(())
+        });
+        self.0.run_mobile_plugin_async::<Value>("openLogin", json!({ "url": url, "onClose": channel }))
+            .await.map_err(shown)?;
+        Ok(())
+    }
+
+    pub async fn close_login(&self) -> Result<()> {
+        self.0.run_mobile_plugin_async::<Value>("closeLogin", json!({})).await.map_err(shown)?;
+        Ok(())
+    }
+
     pub async fn status(&self) -> Result<Value> {
         self.0.run_mobile_plugin_async("status", json!({})).await.map_err(shown)
     }

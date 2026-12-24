@@ -1,11 +1,8 @@
 //! Motores en la nube: Claude con su SDK oficial, OpenAI (o cualquier servidor
 //! compatible) y Gemini por HTTP.
 
-use crate::model_engine::{
-    EngineMessage, GenerateRequest, ModelEngine, OutputFormat, TokenSink, CANCELLED,
-};
+use crate::engine::{CloudProvider, EngineMessage, GenerateRequest, ModelEngine, OutputFormat, TokenSink, CANCELLED};
 use crate::protocol::Role;
-use crate::settings::{CloudProvider, EngineSettings};
 use anthropic::types::beta::messages as claude;
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
@@ -18,29 +15,23 @@ use tokio_util::sync::CancellationToken;
 /// Sin recibir nada durante este tiempo se da la respuesta por perdida.
 const STALL: Duration = Duration::from_secs(180);
 
-pub fn build(settings: &EngineSettings, key: String) -> Result<Arc<dyn ModelEngine>> {
-    Ok(match settings.cloud_provider {
-        CloudProvider::Claude => Arc::new(Claude::new(settings.claude_model.clone(), key, None)?),
-        CloudProvider::Openai => Arc::new(OpenAi {
-            http: http()?,
-            base: settings.openai_base_url.trim_end_matches('/').to_string(),
-            model: settings.openai_model.clone(),
-            key,
-        }),
+pub fn build(provider: CloudProvider, model: String, base: &str, key: String) -> Result<Arc<dyn ModelEngine>> {
+    Ok(match provider {
+        CloudProvider::Claude => Arc::new(Claude::new(model, key, None)?),
+        CloudProvider::Openai => {
+            Arc::new(OpenAi { http: http()?, base: base.trim_end_matches('/').to_string(), model, key })
+        }
         CloudProvider::Gemini => Arc::new(Gemini {
             http: http()?,
             base: "https://generativelanguage.googleapis.com/v1beta".into(),
-            model: settings.gemini_model.clone(),
+            model,
             key,
         }),
     })
 }
 
 fn http() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(STALL)
-        .build()?)
+    Ok(reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).read_timeout(STALL).build()?)
 }
 
 // ----------------------------------------------------------------- Claude ---
@@ -210,10 +201,7 @@ impl ModelEngine for OpenAi {
         sink: Option<TokenSink>,
         cancel: CancellationToken,
     ) -> Result<String> {
-        let mut call = self
-            .http
-            .post(format!("{}/chat/completions", self.base))
-            .json(&self.body(&request));
+        let mut call = self.http.post(format!("{}/chat/completions", self.base)).json(&self.body(&request));
         if !self.key.is_empty() {
             call = call.bearer_auth(&self.key);
         }
@@ -250,9 +238,7 @@ impl Gemini {
                 let mut parts: Vec<Value> = message
                     .images
                     .iter()
-                    .map(|image| {
-                        json!({"inlineData": {"mimeType": "image/jpeg", "data": image.jpeg_base64}})
-                    })
+                    .map(|image| json!({"inlineData": {"mimeType": "image/jpeg", "data": image.jpeg_base64}}))
                     .collect();
                 parts.push(json!({"text": message.text}));
                 let role = if message.role == Role::Assistant { "model" } else { "user" };
@@ -342,15 +328,19 @@ async fn stream_text(
     let mut bytes = response.bytes_stream();
     let mut decoder = SseDecoder::default();
     let mut full = String::new();
+    let mut finished = false;
     while let Some(chunk) = bytes.next().await {
         for data in decoder.push(&chunk?) {
             if data == "[DONE]" {
+                finished = true;
                 continue;
             }
             let event: Value = serde_json::from_str(&data).context("respuesta ilegible")?;
             if let Some(message) = event["error"]["message"].as_str() {
                 bail!("{message}");
             }
+            finished |=
+                event["choices"][0]["finish_reason"].is_string() || event["candidates"][0]["finishReason"].is_string();
             let piece = parse(&event);
             if !piece.text.is_empty() {
                 full.push_str(&piece.text);
@@ -363,11 +353,18 @@ async fn stream_text(
             }
         }
     }
+    if !finished && cfg!(target_os = "ios") {
+        bail!("Se ha cortado la conexión.");
+    }
     if full.is_empty() {
         bail!("el modelo ha devuelto una respuesta vacía");
     }
     Ok(full)
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}: {1}")]
+pub(crate) struct HttpFailure(pub reqwest::StatusCode, String);
 
 /// Reintenta los fallos pasajeros antes de que llegue el primer fragmento.
 async fn send_with_retry(call: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -393,20 +390,20 @@ async fn send_with_retry(call: reqwest::RequestBuilder) -> Result<reqwest::Respo
         // Gemini devuelve a veces el error dentro de una lista.
         let error = if body.is_array() { &body[0]["error"] } else { &body["error"] };
         let message = error["message"].as_str().or(error.as_str()).unwrap_or("sin detalles");
-        bail!("{status}: {message}");
+        return Err(HttpFailure(status, message.to_owned()).into());
     }
     unreachable!("el último intento siempre devuelve")
 }
 
 /// Separa los eventos de un flujo SSE que llega en trozos arbitrarios.
 #[derive(Default)]
-struct SseDecoder {
+pub(crate) struct SseDecoder {
     buffer: Vec<u8>,
     data: Vec<String>,
 }
 
 impl SseDecoder {
-    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         self.buffer.extend_from_slice(chunk);
         let mut events = Vec::new();
         while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
@@ -425,10 +422,10 @@ impl SseDecoder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "ios")))]
 mod tests {
     use super::*;
-    use crate::model_engine::ImageData;
+    use crate::engine::ImageData;
     use axum::{extract::State, http::StatusCode, response::IntoResponse, Json, Router};
     use std::sync::Mutex;
 
@@ -498,7 +495,8 @@ mod tests {
 
     #[tokio::test]
     async fn gemini_reports_a_cut_reply() {
-        let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n";
+        let body =
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n";
         let (base, _) = server(0, body).await;
         let engine = Gemini { http: client(), base, model: "g".into(), key: "k".into() };
         let error = engine.generate(request(), None, CancellationToken::new()).await.unwrap_err();

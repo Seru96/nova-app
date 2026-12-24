@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { modelMenu } from "../lib/choices";
 import { isDeviceRun } from "../lib/device";
-import type { ModelChoice } from "../lib/protocol";
+import type { DeviceEngine, ModelChoice } from "../lib/protocol";
 import { useStore } from "../store";
 
 const row = "flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-hover focus:bg-hover disabled:opacity-50";
@@ -67,9 +67,16 @@ export function ModelPicker() {
     };
   }, [open]);
 
-  async function select(model: ModelChoice | null) {
+  async function select(model: ModelChoice | null, engine?: DeviceEngine) {
     close();
-    if (!model) return setAnswerMode("device");
+    if (!model) {
+      if (engine) await attempt(async () => {
+        await api.deviceChoose(engine);
+        await useStore.getState().refreshDevice();
+        await setAnswerMode("device");
+      });
+      return;
+    }
     request.current++;
     setPending(model);
     const list = await attempt(() => api.chooseModel(model.id));
@@ -143,15 +150,15 @@ export function ModelPicker() {
               {groups.map(({ title, options }) => (
                 <div key={title} role="group" aria-label={title}>
                   <p aria-hidden className="px-3 pt-2 text-xs font-medium text-soft">{title}</p>
-                  {options.map(({ model, name, checked, details }) => (
+                  {options.map(({ model, name, checked, details, engine, disabled }) => (
                     <button
-                      key={model?.id ?? "device"}
+                      key={model?.id ?? engine}
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
-                      disabled={model ? busy : !device?.status.available}
+                      disabled={model ? busy : disabled || brain.activeRuns.some(isDeviceRun)}
                       className={row}
-                      onClick={() => void select(model)}
+                      onClick={() => void select(model, engine)}
                     >
                       <span className="flex-1">
                         {name}

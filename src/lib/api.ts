@@ -10,6 +10,9 @@ import type {
   Conversation,
   ConversationDetail,
   DeviceState,
+  DeviceEngine,
+  KeyProvider,
+  DeviceCloudState,
   EmailProvider,
   ImageStatus,
   Memory,
@@ -64,6 +67,14 @@ export const api = {
   savePhoto: (id: string, name: string) => invoke<void>("save_photo", { id, name }),
 
   // Modelo de este iPhone o iPad
+  deviceCloudState: () => invoke<DeviceCloudState>("device_cloud_state"),
+  deviceSetKey: (provider: KeyProvider, key: string) => invoke<void>("device_cloud_set_key", { provider, key }),
+  deviceSetModel: (engine: DeviceEngine, model: string) => invoke<void>("device_cloud_set_model", { engine, model }),
+  deviceChoose: (engine: DeviceEngine) => invoke<void>("device_cloud_choose", { engine }),
+  chatgptLogin: () => invoke<void>("chatgpt_login"),
+  chatgptCancelLogin: () => invoke<void>("chatgpt_cancel_login"),
+  chatgptLogout: () => invoke<void>("chatgpt_logout"),
+  chatgptModels: () => invoke<DeviceCloudState["account"]["models"]>("chatgpt_models"),
   deviceState: () => invoke<DeviceState>("device_state"),
   setAnswerMode: (mode: AnswerMode) => invoke<void>("set_answer_mode", { mode }),
   /** `seed` es la conversación del ordenador que se sigue aquí. */
