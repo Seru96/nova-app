@@ -1168,7 +1168,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "importante").unwrap();
         let mut events = test.brain.subscribe();
-        let conversation = test.brain.send_chat(None, "Limpia", ChatMode::Agent).unwrap();
+        let conversation = test.brain.send_chat(None, "Limpia", ChatMode::Agent, &[]).unwrap();
         while !matches!(events.recv().await.unwrap(), ServerEvent::RunFinished { .. }) {}
         let steps = test.brain.store.nodes_of_conversation(&conversation).unwrap().remove(0).steps;
         assert!(steps[0].output.as_ref().unwrap().contains("Nadie ha respondido"), "{steps:?}");

@@ -142,8 +142,7 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
     let icon = app.default_window_icon().context("falta el icono de la app")?.clone();
 
     TrayIconBuilder::with_id("nova")
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
+        .icon_templated(icon)
         .tooltip("Nova")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))

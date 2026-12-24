@@ -241,12 +241,8 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
 
   const send = async () => {
     const message = text.trim();
-<<<<<<< HEAD
-    if (!message || sending || runId || noModel) return;
-=======
-    if ((!message && attachments.length === 0) || preparing > 0 || sending || runId) return;
+    if ((!message && attachments.length === 0) || preparing > 0 || sending || runId || noModel) return;
     if (attachments.length > 0 && outdated) return;
->>>>>>> pr/2
     setSending(true);
     if (await sendChat(message, attachments.map((item) => item.base64))) {
       setText("");
@@ -376,11 +372,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             <button
               type="submit"
               aria-label="Enviar"
-<<<<<<< HEAD
-              disabled={!text.trim() || sending || noModel}
-=======
-              disabled={(!text.trim() && attachments.length === 0) || preparing > 0 || sending || (attachments.length > 0 && outdated)}
->>>>>>> pr/2
+              disabled={(!text.trim() && attachments.length === 0) || preparing > 0 || sending || noModel || (attachments.length > 0 && outdated)}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
