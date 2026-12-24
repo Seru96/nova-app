@@ -42,10 +42,33 @@ struct Shared {
     memory: Option<Memory>,
 }
 
+/// Si la visión de un modelo funciona. Se recuerda para no leer el archivo cada vez.
+#[derive(Default)]
+struct VisionCheck {
+    model: String,
+    mmproj: String,
+    problem: Option<String>,
+}
+
+impl VisionCheck {
+    fn problem(&mut self, settings: &EngineSettings) -> Option<String> {
+        let (model, mmproj) = (settings.model_path.trim(), settings.mmproj_path.trim());
+        if !file_exists(mmproj) {
+            return None;
+        }
+        if self.model != model || self.mmproj != mmproj {
+            let problem = crate::model_search::projector_problem(Path::new(mmproj));
+            *self = Self { model: model.into(), mmproj: mmproj.into(), problem };
+        }
+        self.problem.clone()
+    }
+}
+
 pub struct LocalEngine {
     settings: Arc<RwLock<Settings>>,
     jobs: mpsc::Sender<Job>,
     shared: Arc<Mutex<Shared>>,
+    vision: Arc<Mutex<VisionCheck>>,
 }
 
 impl LocalEngine {
@@ -55,11 +78,14 @@ impl LocalEngine {
         let shared = Arc::new(Mutex::new(Shared { state: EngineState::Idle, ..Shared::default() }));
         let worker_shared = Arc::clone(&shared);
         let worker_settings = Arc::clone(&settings);
+        let vision = Arc::new(Mutex::new(VisionCheck::default()));
+        let worker_vision = Arc::clone(&vision);
         std::thread::Builder::new().name("nova-llm".into()).spawn(move || {
             let measured = Arc::clone(&worker_shared);
             worker::run(
                 inbox,
                 worker_settings,
+                worker_vision,
                 move |memory| measured.lock().unwrap().memory = Some(memory),
                 move |state, error| {
                     let mut shared = worker_shared.lock().unwrap();
@@ -70,7 +96,11 @@ impl LocalEngine {
                 },
             );
         })?;
-        Ok(Self { settings, jobs, shared })
+        Ok(Self { settings, jobs, shared, vision })
+    }
+
+    fn vision_problem(&self) -> Option<String> {
+        self.vision.lock().unwrap().problem(&self.engine_settings())
     }
 
     fn engine_settings(&self) -> EngineSettings {
@@ -100,7 +130,7 @@ impl ModelEngine for LocalEngine {
     }
 
     fn supports_vision(&self) -> bool {
-        file_exists(&self.engine_settings().mmproj_path)
+        file_exists(&self.engine_settings().mmproj_path) && self.vision_problem().is_none()
     }
 
     fn context_window(&self) -> usize {
@@ -145,13 +175,14 @@ impl LocalModel for LocalEngine {
     }
 
     fn status(&self) -> EngineStatus {
+        let vision_problem = self.vision_problem();
         let shared = self.shared.lock().unwrap();
         let state = if self.is_available() { shared.state } else { EngineState::Unconfigured };
         EngineStatus {
             state,
             engine: self.name(),
             vision: self.supports_vision(),
-            detail: shared.error.clone(),
+            detail: shared.error.clone().or(vision_problem),
         }
     }
 }
@@ -163,6 +194,7 @@ mod worker {
     pub fn run(
         inbox: mpsc::Receiver<Job>,
         _settings: Arc<RwLock<Settings>>,
+        _vision: Arc<Mutex<VisionCheck>>,
         _measured: impl Fn(Memory),
         _status: impl Fn(EngineState, Option<String>),
     ) {
@@ -201,6 +233,7 @@ mod worker {
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
 
+    const VISION_FAILED: &str = "No puede ver imágenes: no se ha podido cargar su archivo de visión. Con texto funciona igual.";
     const BATCH: usize = 512;
     const EMBED_CONTEXT: u32 = 2048;
     /// A partir de aquí `gpu_layers` significa «todas las que quepan».
@@ -234,6 +267,7 @@ mod worker {
     pub fn run(
         inbox: mpsc::Receiver<Job>,
         settings: Arc<RwLock<Settings>>,
+        vision: Arc<Mutex<VisionCheck>>,
         measured: impl Fn(Memory),
         status: impl Fn(EngineState, Option<String>),
     ) {
@@ -282,7 +316,7 @@ mod worker {
                     let _ = reply.send(embed(&backend, &mut embedder, &settings, &text));
                 }
                 Job::Generate { request, settings, sink, cancel, reply } => {
-                    let result = ensure_chat(&backend, &mut chat, &settings, &status).and_then(|chat| {
+                    let result = ensure_chat(&backend, &mut chat, &settings, &vision, &status).and_then(|chat| {
                         status(EngineState::Generating, None);
                         generate(&backend, chat, &settings, request, sink.as_ref(), &cancel)
                     });
@@ -353,12 +387,14 @@ mod worker {
         backend: &LlamaBackend,
         chat: &'a mut Option<Chat>,
         settings: &EngineSettings,
+        checked: &Mutex<VisionCheck>,
         status: &impl Fn(EngineState, Option<String>),
     ) -> Result<&'a mut Chat> {
         let mmproj = settings.mmproj_path.trim();
+        let sees = file_exists(mmproj) && checked.lock().unwrap().problem(settings).is_none();
         let key = ChatKey {
             model: settings.model_path.trim().to_string(),
-            mmproj: if file_exists(mmproj) { mmproj.to_string() } else { String::new() },
+            mmproj: if sees { mmproj.to_string() } else { String::new() },
             gpu_layers: settings.gpu_layers,
             context_size: settings.context_size,
         };
@@ -377,11 +413,18 @@ mod worker {
                     n_threads: threads(),
                     ..MtmdContextParams::default()
                 };
-                Some(
-                    MtmdContext::init_from_file(&key.mmproj, &model, &params)
-                        .context("el archivo mmproj no corresponde a este modelo")?,
-                )
+                match MtmdContext::init_from_file(&key.mmproj, &model, &params) {
+                    Ok(vision) => Some(vision),
+                    // Con texto funciona igual: el modelo se usa sin visión.
+                    Err(error) => {
+                        tracing::warn!(%error, archivo = key.mmproj, "no se pudo cargar la visión del modelo");
+                        checked.lock().unwrap().problem = Some(VISION_FAILED.into());
+                        None
+                    }
+                }
             };
+            // Sin visión, la clave queda como la calculará la próxima petición.
+            let key = if vision.is_some() { key } else { ChatKey { mmproj: String::new(), ..key } };
             *chat = Some(Chat { key, vision, model });
         }
         chat.as_mut().context("modelo no cargado")
@@ -475,6 +518,10 @@ mod worker {
             bail!(CANCELLED);
         }
         if chat.vision.is_none() {
+            // Quien envía imágenes contaba con la visión y acaba de fallar.
+            if request.messages.last().is_some_and(|message| !message.images.is_empty()) {
+                bail!(VISION_FAILED);
+            }
             for message in &mut request.messages {
                 message.images.clear();
             }
@@ -678,7 +725,7 @@ mod worker {
                         first.get_or_insert_with(Instant::now);
                         count += 1;
                     }
-                    (first.unwrap(), count)
+                    (first.unwrap_or(start), count)
                 };
                 let (answer, (first, count)) = tokio::join!(answer, count);
                 let answer = answer.unwrap();
@@ -690,8 +737,38 @@ mod worker {
                 assert!(answer.to_lowercase().contains("luna"));
                 println!("{:?}", engine.memory().unwrap());
             }
+            println!("{:?}", engine.status());
             // Con el modelo todavía en la GPU, llama.cpp aborta al terminar el proceso.
             engine.unload().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_vision_is_remembered_only_for_its_own_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, kind: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, crate::model_search::testing::mmproj(kind)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let mut settings = EngineSettings { model_path: "uno.gguf".into(), ..EngineSettings::default() };
+        let mut check = VisionCheck::default();
+        assert!(check.problem(&settings).is_none());
+
+        settings.mmproj_path = file("nuevo.gguf", "proyector-nuevo");
+        assert!(check.problem(&settings).unwrap().contains("proyector-nuevo"));
+
+        // Lo que llama.cpp descubre al cargar vale para esa pareja y no para otra.
+        settings.mmproj_path = file("bueno.gguf", "qwen3vl_merger");
+        assert!(check.problem(&settings).is_none());
+        check.problem = Some("no carga".into());
+        assert_eq!(check.problem(&settings).as_deref(), Some("no carga"));
+        settings.model_path = "dos.gguf".into();
+        assert!(check.problem(&settings).is_none());
     }
 }

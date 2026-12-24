@@ -1118,6 +1118,7 @@ function McpEditor({
 export function SettingsView() {
   const info = useStore((state) => state.info);
   const connection = useStore((state) => state.connection);
+  const engineStatus = useStore((state) => state.brain.engine);
   const downloads = useStore((state) => state.brain.downloads);
   const accounts = useStore((state) => state.brain.accounts);
   const attempt = useStore((state) => state.attempt);
@@ -1929,6 +1930,10 @@ export function SettingsView() {
                     <p className="text-sm leading-5 text-warn">
                       El motor local no está disponible en este equipo.
                     </p>
+                  )}
+
+                  {engineStatus.state !== "error" && engineStatus.detail && (
+                    <p className="text-sm leading-5 text-warn">{engineStatus.detail}</p>
                   )}
 
                   {models.length === 0 ? (

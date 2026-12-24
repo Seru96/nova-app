@@ -264,6 +264,9 @@ function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Prom
           ))}
         </ul>
       )}
+      {details.vision_problem && !details.problem && (
+        <p className="text-sm text-warn">{details.vision_problem} Con texto funciona igual.</p>
+      )}
       <div className="flex flex-wrap gap-2">
         {!details.problem && shown.length < usable.length && (
           <Button variant="ghost" onClick={() => setAll(true)}>Ver las {usable.length} versiones</Button>

@@ -56,6 +56,24 @@ pub const PRE_TOKENIZERS: &[&str] = &[
     "whitespace", "youtu", "zonos3",
 ];
 
+/// `clip.projector_type` de los archivos `mmproj`, de `mtmd-impl.h`.
+#[rustfmt::skip]
+pub const PROJECTORS: &[&str] = &[
+    "adapter", "chatterbox", "chatterbox_spkenc", "cogvlm", "cohere2v", "d1omni_a", "d1omni_v", "deepseek41v",
+    "deepseek4v", "deepseekocr", "deepseekocr2", "dots3note_a", "dots3note_v", "dots_ocr", "drama3_gen",
+    "exaone4_5", "fish_s2_gen", "fish_s2_spkenc", "gemma3", "gemma3na", "gemma3nv", "gemma4a", "gemma4ua",
+    "gemma4uv", "gemma4v", "glm4v", "glm5v", "glma", "granite4_vision", "granite_speech", "higgs_audio",
+    "hunyuanvl", "hy_v4_flash", "idefics3", "inkling2v", "internvl", "janus_pro", "kimik25", "kimik31",
+    "kimivl", "kokoro", "ldp", "ldpv2", "lfm2", "lfm2a", "lfm3a", "lfm3a_gen", "lfm3vl", "lightonocr",
+    "ling3vl", "llama4", "magevl", "meralion", "mimo_audio", "mimovl", "minicpm_ocr_1_0", "minicpmv4_6",
+    "minicpmv4_7", "minimax_m3", "minimax_music3_gen", "mlp", "moshi", "moshi_gen", "muse-glimmer",
+    "muse-spark-audio", "musicflamingo", "nemotron_omni", "nemotron_transcribe", "nemotron_v2_vl", "paddleocr",
+    "parakeet", "phi4", "pixtral", "pockettts_gen", "pockettts_spkenc", "qwen2.5o", "qwen2.5vl_merger",
+    "qwen2a", "qwen2vl_merger", "qwen3a", "qwen3tts_gen", "qwen3tts_spkenc", "qwen3vl_merger", "resampler",
+    "sensenova_u1", "soprano", "step3vl", "tiny_voca", "ultravox", "vibevoice_asr", "voxcpm2_gen",
+    "voxcpm2_spkenc", "voxtral", "voxtral_rt", "yasa2", "youtuvl", "yue2_gen", "zonos3_gen", "zonos3_spkenc",
+];
+
 /// Modelos que llama.cpp carga pero que no sirven para conversar: vectores,
 /// voz, proyectores de imagen y borradores que aceleran a otro modelo.
 const NOT_CHAT: &[&str] = &[
@@ -124,7 +142,7 @@ mod tests {
             .iter()
             .find(|package| package["name"] == "llama-cpp-sys-2")
             .expect("Nova ya no usa llama-cpp-sys-2");
-        PathBuf::from(package["manifest_path"].as_str().unwrap()).parent().unwrap().join("llama.cpp/src")
+        PathBuf::from(package["manifest_path"].as_str().unwrap()).parent().unwrap().join("llama.cpp")
     }
 
     fn assert_same(name: &str, ours: &[&str], source: &str, pattern: &str) {
@@ -141,7 +159,8 @@ mod tests {
 
     #[test]
     fn lists_match_the_bundled_llama_cpp() {
-        let folder = llama_sources();
+        let llama = llama_sources();
+        let folder = llama.join("src");
         let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
         let architectures = read("llama-arch.cpp");
         let start = architectures.find("LLM_ARCH_NAMES = {").unwrap();
@@ -150,6 +169,8 @@ mod tests {
         let vocabulary = read("llama-vocab.cpp");
         assert_same("TOKENIZERS", TOKENIZERS, &vocabulary, r#"tokenizer_model == "([^"]+)""#);
         assert_same("PRE_TOKENIZERS", PRE_TOKENIZERS, &vocabulary, r#"tokenizer_pre == "([^"]+)""#);
+        let projectors = std::fs::read_to_string(llama.join("tools/mtmd/mtmd-impl.h")).unwrap();
+        assert_same("PROJECTORS", PROJECTORS, &projectors, r#"\{\s*PROJECTOR_TYPE_\w+,\s*"([^"]+)""#);
         // Los tensores de lectura diferida los marca cada modelo.
         let lazy = std::fs::read_dir(folder.join("models"))
             .unwrap()

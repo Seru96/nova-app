@@ -397,6 +397,8 @@ export interface ModelDetails {
   context_length: number | null;
   hardware: Hardware;
   problem: string | null;
+  /** Por qué se descargaría sin visión, si el modelo la ofrece. */
+  vision_problem: string | null;
   variants: ModelVariant[];
 }
 
