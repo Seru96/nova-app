@@ -86,7 +86,7 @@ function Workspace() {
       </div>
 
       {split && (
-        <div className="safe-top safe-bottom fixed inset-0 z-20 bg-card lg:static lg:w-1/2 lg:max-w-4xl lg:shrink-0 lg:border-l lg:border-line">
+        <div className="safe-top safe-bottom fixed inset-0 z-20 bg-card lg:static lg:min-w-0 lg:flex-1 lg:border-l lg:border-line">
           <ArtifactPanel key={artifact.id} artifact={artifact} writing={writing} />
         </div>
       )}

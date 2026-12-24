@@ -86,7 +86,7 @@ export function AgentTree({ tree, root = true }: { tree: TreeNode; root?: boolea
         {children.map((child) => (
           <AgentTree key={child.node.id} tree={child} root={false} />
         ))}
-        {node.status === "failed" && node.result && <p className="py-2 text-sm text-bad">{node.result}</p>}
+        {!root && node.status === "failed" && node.result && <p className="py-2 text-sm text-bad">{node.result}</p>}
       </div>
     </details>
   );

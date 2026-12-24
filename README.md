@@ -72,8 +72,8 @@ verificarla, aunque Google mostrará un aviso.
 
 ### Control de pantalla
 
-Viene apagado. **Simulación** decide y señala, pero no toca nada. **Real** usa el
-ratón y el teclado.
+Viene en **Simulación**: decide y señala, pero no toca nada. **Control real** usa
+el ratón y el teclado.
 
 - `Esc` dos veces seguidas lo detiene desde cualquier aplicación.
 - Antes de comprar, enviar o borrar se para y te pregunta.

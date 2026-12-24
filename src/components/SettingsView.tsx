@@ -769,6 +769,10 @@ function ModelRow({
           >
             {progress?.error ? "Reintentar" : "Instalar"}
           </Button>
+        ) : !model.active ? (
+          <Button type="button" variant="secondary" onClick={onInstall}>
+            Usar
+          </Button>
         ) : null}
       </div>
 
@@ -1363,7 +1367,9 @@ export function SettingsView() {
         : current,
     );
 
-    notify("info", "Instalación iniciada.");
+    if (!data?.models.find((model) => model.id === id)?.installed) {
+      notify("info", "Instalación iniciada.");
+    }
 
     await refreshModels();
   }

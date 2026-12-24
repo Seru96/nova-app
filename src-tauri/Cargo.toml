@@ -42,7 +42,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Solo escritorio: Nodo Cerebro completo. Nada de esto se compila en iOS.
 # ---------------------------------------------------------------------------
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-autostart = "2"
 tokio = { version = "1", features = ["process", "fs", "signal"] }

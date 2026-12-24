@@ -306,7 +306,7 @@ fn save_artifact(app: AppHandle, name: String, content: String) -> CommandResult
     #[cfg(target_os = "ios")]
     let folder = app.path().document_dir();
     #[cfg(not(target_os = "ios"))]
-    let folder = app.path().download_dir();
+    let folder = app.path().download_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
     let path = write_new(&folder.map_err(shown)?, &name, content.as_bytes()).map_err(shown)?;
     Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
