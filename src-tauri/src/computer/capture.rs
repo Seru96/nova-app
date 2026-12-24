@@ -45,6 +45,29 @@ impl Area {
     }
 }
 
+/// Parte de la pantalla que se enseña ampliada, en la rejilla 0–1000.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    left: i32,
+    top: i32,
+}
+
+impl View {
+    /// Un cuarto del ancho y del alto: cabe el error de quien apunta de lejos.
+    const SIDE: i32 = 250;
+
+    pub fn around(x: i32, y: i32) -> Self {
+        let start = |value: i32| (value.clamp(0, 1000) - Self::SIDE / 2).clamp(0, 1000 - Self::SIDE);
+        Self { left: start(x), top: start(y) }
+    }
+
+    /// Punto de la imagen ampliada a la rejilla de la pantalla completa.
+    pub fn to_full(self, x: i32, y: i32) -> (i32, i32) {
+        let scale = |value: i32| (value.clamp(0, 1000) * Self::SIDE + 500) / 1000;
+        (self.left + scale(x), self.top + scale(y))
+    }
+}
+
 pub struct Frame {
     pub area: Area,
     pub image: RgbaImage,
@@ -154,6 +177,16 @@ impl Frame {
         Ok(ImageData { jpeg_base64: jpeg_scaled(&self.image, model_scale(&self.image).min(1.0), 80)? })
     }
 
+    /// La zona, ampliada hasta el tamaño con el que el modelo ve bien.
+    pub fn zoomed(&self, view: View) -> Result<ImageData> {
+        let part = |start: i32, size: u32| (f64::from(start) / 1000.0 * f64::from(size)).round() as u32;
+        let (width, height) = self.image.dimensions();
+        let (w, h) = (part(View::SIDE, width).max(1), part(View::SIDE, height).max(1));
+        let crop = image::imageops::crop_imm(&self.image, part(view.left, width), part(view.top, height), w, h);
+        let crop = crop.to_image();
+        Ok(ImageData { jpeg_base64: jpeg_scaled(&crop, model_scale(&crop), 80)? })
+    }
+
     pub fn preview(&self) -> Result<String> {
         jpeg(&self.image, PREVIEW_SIDE, 60)
     }
@@ -193,6 +226,16 @@ mod tests {
         assert_eq!(right.to_screen(500, 500), (3200, 520));
         assert_eq!(right.to_screen(1000, 1200), (4479, 1239));
         assert!(right.contains(4479, 1239) && !right.contains(4480, 0));
+    }
+
+    #[test]
+    fn a_zoomed_point_goes_back_to_the_screen() {
+        assert_eq!(View::around(400, 990).to_full(0, 1000), (275, 1000));
+        assert_eq!(View::around(400, 990).to_full(500, 932), (400, 983));
+        assert_eq!(View::around(-5, 2000), View { left: 0, top: 750 });
+        let encoded = frame(10).zoomed(View::around(1000, 1000)).unwrap().jpeg_base64;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 1365);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::agent_loop::{text_arg, NodeHandle, RunState};
 use crate::autonomy::{self, Everyday};
 use crate::brain::Brain;
-use crate::computer::{capture::Frame, Action, Supervisor};
+use crate::computer::{aim, capture::Frame, Action, Sighting, Supervisor};
 use crate::email::{EmailMessage, OutgoingEmail};
 use crate::launcher::{self, Launch, Target};
 use crate::mcp::McpTool;
@@ -1156,6 +1156,18 @@ impl ToolContext<'_> {
 impl Supervisor for ToolContext<'_> {
     async fn approve(&self, question: &str, detail: &str) -> Result<()> {
         ToolContext::approve(self, question, detail).await
+    }
+
+    /// Solo con el modelo local: los de las API ya apuntan bien.
+    async fn locate(&self, target: &str, zoomed: ImageData) -> Sighting {
+        let engine = match self.brain.engines.vision() {
+            Ok(engine) if engine.is_local() => engine,
+            _ => return Sighting::Unchecked,
+        };
+        aim::locate(&*engine, target, zoomed, self.cancel).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "no se pudo mirar de cerca antes de pulsar");
+            Sighting::Unchecked
+        })
     }
 
     fn frame(&self, frame: &Frame, action: &Action, dry_run: bool) {

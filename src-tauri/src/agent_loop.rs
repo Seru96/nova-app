@@ -928,17 +928,22 @@ mod tests {
     #[ignore = "necesita un modelo descargado"]
     async fn a_real_model_points_where_it_should() {
         use crate::computer::capture::{Frame, Screen};
-        use crate::computer::{testing::FakeDesktop, Action, ComputerControl, NoOverlay, Supervisor};
+        use crate::computer::{aim, testing::FakeDesktop, Action, ComputerControl, NoOverlay, Sighting, Supervisor};
         use crate::local_engine::LocalEngine;
         use crate::settings::Settings;
 
         /// Apunta dónde habría pulsado, ya en coordenadas de la pantalla completa.
-        #[derive(Default)]
-        struct Aim(std::sync::Mutex<Option<(i32, i32)>>);
+        struct Aim(std::sync::Mutex<Option<(i32, i32)>>, Arc<LocalEngine>);
         #[async_trait::async_trait]
         impl Supervisor for Aim {
             async fn approve(&self, _: &str, _: &str) -> Result<()> {
                 Ok(())
+            }
+            async fn locate(&self, target: &str, zoomed: ImageData) -> Sighting {
+                let start = std::time::Instant::now();
+                let sighting = aim::locate(&*self.1, target, zoomed, &CancellationToken::new()).await.unwrap();
+                println!("  segunda mirada: {sighting:?} en {:.0} s", start.elapsed().as_secs_f32());
+                sighting
             }
             fn frame(&self, _: &Frame, action: &Action, _: bool) {
                 if let Action::Click { x, y, .. } = action {
@@ -950,7 +955,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
         settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ").expect("falta NOVA_TEST_MMPROJ");
-        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap();
+        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap(); let engine = Arc::new(engine);
 
         let test = TestBrain::with_vision(&[], true);
         let mut settings = test.brain.settings();
@@ -973,7 +978,7 @@ mod tests {
             let (name, point) = target.split_once('=').unwrap();
             let (x, y) = point.split_once(',').unwrap();
             let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
-            let (aim, run) = (Aim::default(), new_id());
+            let (aim, run) = (Aim(Default::default(), Arc::clone(&engine)), new_id());
             let mut messages = vec![EngineMessage::user(format!(
                 "OBJETIVO: Prueba del control de pantalla en simulación. Usa solo la herramienta computer, sin comandos \
                  ni archivos. Mira la pantalla y haz clic en {name}. Después termina y di qué has señalado."
@@ -988,13 +993,13 @@ mod tests {
                     Ok(action) => action,
                     Err(_) => break,
                 };
-                let seen = control.run(action, &settings.computer, &run, &CancellationToken::new(), &aim).await.unwrap();
+                let seen = control.run(action, &settings.computer, &run, &CancellationToken::new(), &aim).await; let (text, image) = seen.map_or_else(|error| (error.to_string(), None), |seen| (seen.text, seen.image));
                 if aim.0.lock().unwrap().is_some() || steps.len() > 4 {
                     break;
                 }
                 messages.push(EngineMessage::assistant(reply));
-                append_user(&mut messages, &format!("<resultado accion=\"computer\" estado=\"ok\">\n{}\n</resultado>", seen.text));
-                if let Some(image) = seen.image {
+                append_user(&mut messages, &format!("<resultado accion=\"computer\" estado=\"ok\">\n{text}\n</resultado>"));
+                if let Some(image) = image {
                     push_image(&mut messages, image);
                 }
                 let request = GenerateRequest {
@@ -1193,6 +1198,8 @@ mod tests {
             &[
                 r#"{"thought":"","action":"computer","args":{"action":"look"}}"#,
                 r#"{"thought":"","action":"computer","args":{"action":"click","x":100,"y":100,"target":"menú"}}"#,
+                // La segunda mirada, sobre la zona ampliada de 0 a 250.
+                r#"{"x":500,"y":600,"seen":"menú","match":true}"#,
                 r#"{"thought":"","action":"finish","args":{"result":"Menú abierto."}}"#,
                 r#"{"ok":true,"problem":""}"#,
             ],
@@ -1204,7 +1211,7 @@ mod tests {
         test.brain.save_settings(settings).unwrap();
         let (status, nodes, _) = run(&test, "Abre el menú").await;
         assert_eq!(status, AgentStatus::Succeeded, "{nodes:?}");
-        assert_eq!(*test.desktop.log.lock().unwrap(), ["click Left x1 100,50"]);
+        assert_eq!(*test.desktop.log.lock().unwrap(), ["click Left x1 125,75"]);
         let requests = test.engine.requests.lock().unwrap();
         assert_eq!(requests[1].messages.last().unwrap().images.len(), 1);
     }
