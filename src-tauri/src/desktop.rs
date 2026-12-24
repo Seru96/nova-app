@@ -18,6 +18,7 @@ use crate::settings::Settings;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
@@ -93,6 +94,18 @@ impl Desktop {
         self.server.brain.mcp.stop_all().await;
         self.server.brain.engines.unload_local().await;
         self.stop.cancel();
+    }
+}
+
+/// Último paso de cualquier salida. En macOS, ⌘Q o cerrar la sesión no pasan por
+/// `quit`, y llama.cpp aborta el proceso si termina con un modelo en la GPU.
+pub fn on_exit(app: &AppHandle) {
+    let Some(desktop) = app.try_state::<Desktop>() else { return };
+    let finished = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), desktop.shut_down()).await
+    });
+    if finished.is_err() {
+        tracing::warn!("Nova se cierra sin haber podido parar todo");
     }
 }
 
