@@ -729,7 +729,7 @@ mod tests {
         let test = TestBrain::new(&[&finish("Es un ejemplo."), create, &finish("Hecho."), ok]);
         let (reply, artifacts) = say(&test, None, "Hazme un docx", ChatMode::Agent).await;
         assert_eq!((artifacts.len(), artifacts[0].title.as_str()), (1, "hola.docx"));
-        assert!(reply.content.starts_with("Hecho."), "{}", reply.content);
+        assert!(reply.content.ends_with("]]\n\nHecho."), "{}", reply.content);
 
         let draft = finish("# Carta\n\nHola, Ana.");
         let test = TestBrain::new(&[&draft, &draft, ok]);

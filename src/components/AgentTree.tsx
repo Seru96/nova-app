@@ -1,4 +1,5 @@
 import { Check, ChevronRight, CircleHelp, CircleSlash, LoaderCircle, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { AgentNode, AgentStatus, AgentStep } from "../lib/protocol";
 import type { TreeNode } from "../lib/state";
 
@@ -30,7 +31,11 @@ function StatusIcon({ status }: { status: AgentStatus }) {
 function duration(node: AgentNode): string {
   if (!node.finished_at) return "";
   const seconds = Math.max(1, Math.round((Date.parse(node.finished_at) - Date.parse(node.started_at)) / 1000));
-  return seconds < 60 ? `, ${seconds} s` : `, ${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return `, ${elapsed(seconds)}`;
+}
+
+function elapsed(seconds: number): string {
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
 function Step({ step }: { step: AgentStep }) {
@@ -49,6 +54,23 @@ function Step({ step }: { step: AgentStep }) {
         {step.output && <Block label={step.ok === false ? "Error" : "Salida"} text={step.output} />}
       </div>
     </details>
+  );
+}
+
+/** Lo que hace entre un paso y otro, con el tiempo que lleva. */
+function Activity({ text, since }: { text: string; since: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - Date.parse(since)) / 1000);
+  return (
+    <p className="flex min-h-9 items-center gap-2 py-1 text-sm text-soft">
+      <LoaderCircle size={14} className="shrink-0 animate-spin" aria-hidden />
+      <span role="status">{text}</span>
+      {seconds >= 5 && <span className="ml-auto shrink-0 text-xs tabular-nums">{elapsed(seconds)}</span>}
+    </p>
   );
 }
 
@@ -86,6 +108,7 @@ export function AgentTree({ tree, root = true }: { tree: TreeNode; root?: boolea
         {children.map((child) => (
           <AgentTree key={child.node.id} tree={child} root={false} />
         ))}
+        {alive && node.activity && <Activity key={node.activity.since} {...node.activity} />}
         {!root && node.status === "failed" && node.result && <p className="py-2 text-sm text-bad">{node.result}</p>}
       </div>
     </details>

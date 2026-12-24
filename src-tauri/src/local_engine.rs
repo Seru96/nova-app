@@ -222,7 +222,7 @@ mod worker {
 mod worker {
     use super::*;
     use crate::chat_template::Turn;
-    use crate::model_engine::{EngineMessage, OutputFormat, CANCELLED};
+    use crate::model_engine::{is_looping, EngineMessage, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
     use crate::protocol::Role;
     use anyhow::{bail, Context};
@@ -582,6 +582,7 @@ mod worker {
         samplers.push(LlamaSampler::dist(rand::random()));
         let mut sampler = LlamaSampler::chain_simple(samplers);
 
+        let mut written = 0_u32;
         let mut text = String::new();
         let mut pending = Vec::new();
         let mut batch = LlamaBatch::new(1, 1);
@@ -602,6 +603,10 @@ mod worker {
                 if let Some(sink) = sink {
                     let _ = sink.send(piece);
                 }
+            }
+            written += 1;
+            if json && written % 64 == 0 && is_looping(&text) {
+                bail!(LOOPING);
             }
             if position >= limit {
                 if json {
