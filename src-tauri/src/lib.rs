@@ -424,6 +424,18 @@ fn is_external(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
 }
 
+/// macOS no aplica a una app abierta los permisos que se le acaban de dar.
+#[tauri::command]
+fn reopen_app(app: AppHandle) -> CommandResult<()> {
+    #[cfg(not(target_os = "ios"))]
+    return desktop::reopen(&app).map_err(shown);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        Err("Este dispositivo no puede reabrir Nova.".into())
+    }
+}
+
 /// Deja elegir archivos o carpetas de este equipo y devuelve sus rutas.
 #[tauri::command]
 async fn pick_paths(app: AppHandle, folders: bool) -> CommandResult<Vec<String>> {
@@ -654,6 +666,7 @@ pub fn run() {
             set_theme,
             open_external,
             pick_paths,
+            reopen_app,
             preview_page,
             save_artifact,
             save_document,

@@ -1,5 +1,7 @@
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, RotateCw } from "lucide-react";
 import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
+import { api } from "../lib/api";
+import { useStore } from "../store";
 
 const variants = {
   primary: "bg-accent text-accent-ink hover:opacity-90",
@@ -166,4 +168,18 @@ export function timeAgo(iso: string, now = Date.now()): string {
   if (minutes < 60) return `hace ${minutes} min`;
   if (minutes < 24 * 60) return `hace ${Math.round(minutes / 60)} h`;
   return new Date(iso).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+}
+
+/** Solo en el propio Mac: macOS no aplica los permisos nuevos hasta que la app se reabre. */
+export function ReopenButton() {
+  const attempt = useStore((state) => state.attempt);
+  const shown = useStore(
+    (state) => state.info?.platform === "macos" && state.connection?.state === "connected" && state.connection.mode === "local",
+  );
+  if (!shown) return null;
+  return (
+    <Button icon={<RotateCw size={16} aria-hidden />} onClick={() => attempt(api.reopenApp).then(() => undefined)}>
+      Reabrir Nova
+    </Button>
+  );
 }

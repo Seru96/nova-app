@@ -129,6 +129,26 @@ fn quit(app: &AppHandle) {
     });
 }
 
+/// Cierra Nova y la vuelve a abrir. En macOS la abre el sistema, no este proceso:
+/// si fuera hija suya, los permisos se los atribuiría a la que se está cerrando.
+pub fn reopen(app: &AppHandle) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let program = std::env::current_exe()?;
+        if let Some(bundle) = program.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app")) {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; exec /usr/bin/open \"$2\"", "sh"])
+                .arg(std::process::id().to_string())
+                .arg(bundle)
+                .spawn()?;
+            quit(app);
+            return Ok(());
+        }
+    }
+    app.request_restart();
+    Ok(())
+}
+
 pub fn build_tray(app: &AppHandle) -> Result<()> {
     let brain = Arc::clone(&app.state::<Desktop>().server.brain);
     let open = MenuItem::with_id(app, "open", "Abrir Nova", true, None::<&str>)?;
