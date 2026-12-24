@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { answerer, neverSent, onlyDevice } from "./device";
+import type { AnswerMode, ConnectionState, Conversation, DeviceState, Snapshot } from "./protocol";
+import { emptyBrain, reduce } from "./state";
+
+const online: ConnectionState = { state: "connected", mode: "remote", url: "" };
+const offline: ConnectionState = { state: "reconnecting", error: "" };
+const device = (mode: AnswerMode, available = true): DeviceState => ({
+  mode,
+  status: { device: "iPhone", available, detail: null, model: "", context_size: 4096 },
+  conversations: [],
+});
+const chat = (id: string, day: number, on_device?: boolean): Conversation => ({
+  id, title: id, updated_at: `2026-12-${day}T10:00:00Z`, ...(on_device && { on_device }),
+});
+
+describe("answerer", () => {
+  it("en automático solo recurre al móvil sin conexión y si puede", () => {
+    expect(answerer(online, device("auto"))).toBe("computer");
+    expect(answerer(offline, device("auto"))).toBe("device");
+    expect(answerer(offline, device("auto", false))).toBe("computer");
+  });
+
+  it("respeta lo que ha elegido el usuario", () => {
+    expect(answerer(offline, device("computer"))).toBe("computer");
+    expect(answerer(online, device("device"))).toBe("device");
+    expect(answerer(offline, null)).toBe("computer");
+  });
+});
+
+it("solo repite aquí lo que el ordenador no ha recibido", () => {
+  expect(neverSent("Sin conexión con el Nodo Cerebro: refused")).toBe(true);
+  expect(neverSent("El Nodo Cerebro no ha terminado de contestar: timeout")).toBe(false);
+});
+
+it("al volver el ordenador no se pierde lo que sigue en el móvil", () => {
+  const before = { ...emptyBrain, conversations: [chat("aquí", 24, true)], activeRuns: ["device-iphone-1", "pc"] };
+  const snapshot = { conversations: [chat("allí", 25), chat("aquí", 20)], nodes: [], active_runs: [] } as unknown as Snapshot;
+  const after = reduce(before, { type: "snapshot", snapshot });
+  expect(after.conversations.map((item) => item.id)).toEqual(["allí", "aquí"]);
+  expect(after.conversations[1]?.on_device).toBe(true);
+  expect(after.activeRuns).toEqual(["device-iphone-1"]);
+  expect(onlyDevice(after).conversations.map((item) => item.id)).toEqual(["aquí"]);
+});

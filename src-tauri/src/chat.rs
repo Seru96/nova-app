@@ -42,23 +42,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count() / 3 + 1
 }
 
-/// Un turno sin texto no lo admiten todas las API: se explica lo que hay.
-pub fn text_or_note(text: &str, images: usize) -> String {
-    match (text.trim().is_empty(), images) {
-        (true, 1) => "[El usuario envía una imagen sin texto]".into(),
-        (true, 2..) => format!("[El usuario envía {images} imágenes sin texto]"),
-        _ => text.into(),
-    }
-}
-
-pub fn title_from(text: &str) -> String {
-    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("Conversación").trim();
-    let mut title: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        title.push('…');
-    }
-    title
-}
+pub use crate::protocol::{text_or_note, title_from};
 
 /// Construye la respuesta según llega y la reparte entre chat y artefactos.
 pub struct ReplyWriter {
@@ -445,7 +429,7 @@ mod tests {
             store: crate::store::Store::in_memory(),
             local: Arc::new(crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap()),
             computer: crate::computer::testing::control(&Arc::default()),
-            launcher: Arc::new(crate::launcher::SystemLauncher),
+            launcher: Arc::new(crate::launcher::testing::FakeLauncher::default()),
         })
         .unwrap();
         let photo = std::fs::read(given("NOVA_TEST_IMAGE")).unwrap();

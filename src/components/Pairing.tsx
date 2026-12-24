@@ -1,4 +1,4 @@
-import { Laptop, Smartphone } from "lucide-react";
+import { Cpu, Laptop, Smartphone } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../store";
@@ -8,6 +8,8 @@ export function Pairing() {
   const info = useStore((state) => state.info);
   const connection = useStore((state) => state.connection);
   const attempt = useStore((state) => state.attempt);
+  const device = useStore((state) => state.device);
+  const setAnswerMode = useStore((state) => state.setAnswerMode);
   const [remote, setRemote] = useState(false);
   const [url, setUrl] = useState(info?.remote_url ?? "");
   const [token, setToken] = useState("");
@@ -97,6 +99,21 @@ export function Pairing() {
               {connecting ? "Conectando…" : "Conectar"}
             </Button>
           </form>
+        )}
+
+        {device && (
+          <div className="space-y-2 border-t border-line pt-6">
+            {device.status.available && (
+              <Button className="min-h-12 w-full" icon={<Cpu size={18} aria-hidden />} onClick={() => setAnswerMode("device")}>
+                Usar solo este {device.status.device}
+              </Button>
+            )}
+            <p className="text-sm text-soft">
+              {device.status.available
+                ? "Con el modelo de Apple Intelligence que ya trae. Es más limitado y no puede usar tu ordenador ni tu correo. Puedes cambiarlo en Ajustes."
+                : `Para usar Nova sin ordenador: ${device.status.detail}`}
+            </p>
+          </div>
         )}
       </div>
     </main>

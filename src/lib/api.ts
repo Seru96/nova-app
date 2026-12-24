@@ -1,10 +1,14 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { DocumentFormat } from "./documents";
 import type {
+  AnswerMode,
   AppInfo,
+  ChatMessage,
   ClientMessage,
   ConnectionState,
+  Conversation,
   ConversationDetail,
+  DeviceState,
   EmailProvider,
   Memory,
   ModelDetails,
@@ -46,6 +50,18 @@ export const api = {
   /** Igual, con un documento del Nodo Cerebro. Con `format`, lo convierte antes. */
   saveDocument: (id: string, name: string, format?: DocumentFormat) =>
     invoke<string>("save_document", { id, name, format: format ?? null }),
+
+  // Modelo de este iPhone o iPad
+  deviceState: () => invoke<DeviceState>("device_state"),
+  setAnswerMode: (mode: AnswerMode) => invoke<void>("set_answer_mode", { mode }),
+  /** `seed` es la conversación del ordenador que se sigue aquí. */
+  deviceSend: (text: string, conversationId: string | null, seed: { conversation: Conversation; messages: ChatMessage[] } | null) =>
+    invoke<string>("device_send", { text, conversationId, seed }),
+  deviceConversation: (id: string) => invoke<ConversationDetail>("device_conversation", { id }),
+  deviceCancel: () => invoke<void>("device_cancel"),
+  deviceDelete: (id: string) => invoke<void>("device_delete", { id }),
+  /** Pasa al ordenador lo hablado aquí. Sin `id`, todo lo que no sea privado. */
+  deviceSync: (id?: string) => invoke<void>("device_sync", { id: id ?? null }),
 
   // Nodo Cerebro
   send: (message: ClientMessage) => invoke<void>("brain_send", { message }),

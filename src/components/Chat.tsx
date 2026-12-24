@@ -1,12 +1,14 @@
 import { ArrowUp, File, FileSpreadsheet, FileText, Folder, ImagePlus, LoaderCircle, OctagonX, Square, X } from "lucide-react";
 import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { answerer, deviceOfRun, isDeviceRun } from "../lib/device";
 import { type Attachment, MAX_IMAGES, prepareImage } from "../lib/images";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { imageSource, kindNames } from "./Artifact";
+import { Answering } from "./DeviceModel";
 import { MessageImages } from "./Images";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
@@ -32,7 +34,16 @@ export function Chat() {
     [nodes, conversationId],
   );
   const waiting = interventions.filter((item) => item.conversation_id === conversationId);
-  const running = messages.findLast((message) => message.run_id && activeRuns.includes(message.run_id))?.run_id ?? null;
+  const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
+  const away = useStore(
+    (state) =>
+      state.device !== null &&
+      state.connection?.state !== "connected" &&
+      !state.brain.conversations.some((item) => item.id === conversationId && item.on_device),
+  );
+  // Lo que el ordenador dejó a medias no impide seguir con este dispositivo.
+  const blocks = (runId: string) => activeRuns.includes(runId) && (!onDevice || isDeviceRun(runId));
+  const running = messages.findLast((message) => message.run_id && blocks(message.run_id))?.run_id ?? null;
 
   useEffect(() => {
     following.current = true;
@@ -74,7 +85,7 @@ export function Chat() {
       >
         {messages.length === 0 ? (
           <div className="mx-auto flex h-full max-w-3xl flex-col justify-center px-5">
-            <h1 className="font-serif text-3xl">{conversationId ? "Cargando la conversación…" : "¿En qué trabajamos?"}</h1>
+            <h1 className="font-serif text-3xl">{!conversationId ? "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
@@ -124,6 +135,9 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
         </p>
       )}
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
+      {isDeviceRun(message.run_id) && !live && (
+        <p className="text-xs text-soft">Contestado por el modelo de Apple en el {deviceOfRun(message.run_id)}</p>
+      )}
     </article>
   );
 }
@@ -241,7 +255,10 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const sees = useStore((state) => state.brain.engine.vision);
   const outdated = useStore((state) => state.brain.protocol < 2);
   const picker = useRef<HTMLInputElement>(null);
-  const mode = useStore((state) => state.mode);
+  const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
+  const wanted = useStore((state) => state.mode);
+  // El modo Agente necesita el ordenador; al volver la conexión se recupera.
+  const mode = onDevice ? "chat" : wanted;
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
@@ -250,8 +267,10 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
   const [paths, setPaths] = useState<string[]>([]);
   // Hasta que llega el estado del Nodo Cerebro no se sabe si hay modelo.
-  const noModel = useStore((state) => state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
+  const noModel = useStore((state) => !onDevice && state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
   const downloading = useStore((state) => Object.values(state.brain.downloads).some((item) => !item.done));
+  // El modelo del iPhone y el iPad solo lee texto.
+  const cannotAttach = attachments.length > 0 && (onDevice || outdated);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -265,7 +284,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const send = async () => {
     const message = text.trim();
     if ((!message && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || runId || noModel) return;
-    if (attachments.length > 0 && outdated) return;
+    if (cannotAttach) return;
     setSending(true);
     if (await sendChat(withPaths(message, paths), attachments.map((item) => item.base64))) {
       setText("");
@@ -304,7 +323,8 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
           </Button>
         </div>
       )}
-      <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
+      <Answering />
+      <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         {paths.length > 0 && (
           <ul aria-label="Archivos y carpetas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
             {paths.map((path) => (
@@ -340,9 +360,11 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             )}
           </ul>
         )}
-        {attachments.length > 0 && (outdated || !sees) && (
+        {attachments.length > 0 && (cannotAttach || !sees) && (
           <p role="alert" className="px-2 pb-2 text-sm text-warn">
-            {outdated ? (
+            {onDevice ? (
+              "El modelo de este dispositivo no entiende imágenes. Quítalas o espera a conectarte a tu ordenador."
+            ) : outdated ? (
               "El Nova de tu ordenador es una versión anterior y no admite imágenes. Actualízalo para enviarlas."
             ) : (
               <>
@@ -412,8 +434,9 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
                 type="button"
                 role="radio"
                 aria-checked={mode === option}
+                disabled={onDevice && option === "agent"}
                 onClick={() => setMode(option)}
-                className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
+                className={`min-h-9 rounded-md px-3 text-sm disabled:opacity-40 ${mode === option ? "bg-card font-medium" : "text-soft"}`}
               >
                 {option === "chat" ? "Chat" : "Agente"}
               </button>
@@ -427,7 +450,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || (attachments.length > 0 && outdated)}
+              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || cannotAttach}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}

@@ -66,6 +66,10 @@ export function byId<T extends { id: string }>(items: T[]): Record<string, T> {
   return Object.fromEntries(items.map((item) => [item.id, item]));
 }
 
+export function byDate(conversations: Conversation[]): Conversation[] {
+  return [...conversations].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+}
+
 export function reduce(state: BrainState, event: ServerEvent): BrainState {
   switch (event.type) {
     case "pong":
@@ -73,19 +77,22 @@ export function reduce(state: BrainState, event: ServerEvent): BrainState {
       return state;
     case "snapshot": {
       const { snapshot } = event;
+      // Lo que aún no ha pasado del móvil al ordenador no viene en su estado.
+      const here = state.conversations.filter((conversation) => conversation.on_device);
+      const there = snapshot.conversations.filter((item) => !here.some((other) => other.id === item.id));
       return {
         ...state,
         nodeName: snapshot.node_name,
         protocol: snapshot.protocol_version,
         revision: state.revision + 1,
-        conversations: snapshot.conversations,
+        conversations: here.length ? byDate([...here, ...there]) : there,
         nodes: { ...state.nodes, ...byId(snapshot.nodes) },
         interventions: snapshot.interventions,
         alerts: snapshot.alerts,
         accounts: snapshot.accounts,
         engine: snapshot.engine,
         watcher: snapshot.watcher,
-        activeRuns: snapshot.active_runs,
+        activeRuns: [...snapshot.active_runs, ...state.activeRuns.filter((id) => id.startsWith("device-"))],
         writing: snapshot.active_runs.length ? state.writing : [],
       };
     }

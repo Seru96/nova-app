@@ -1,6 +1,6 @@
 [package]
 name = "nova"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sistema de agentes autónomos: Nodo Cerebro de escritorio y cliente ligero para iOS"
 authors = ["Nova"]
 edition = "2021"
@@ -83,8 +83,10 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
-# iOS: el llavero del sistema, para guardar el token de vinculación, y el tema de la app.
+# iOS: el llavero del sistema, para guardar el token de vinculación, el tema de la app y el
+# puente con el modelo que ya trae el dispositivo. Nova no lleva ningún modelo dentro.
 [target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-device-model = { path = "device-model" }
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["protected"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIInterface", "UIResponder", "UIView", "UIWindow"] }

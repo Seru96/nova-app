@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-device-model"
+version = "0.1.0"
+description = "Puente entre Nova y el modelo de Apple Intelligence que trae el iPhone o el iPad"
+edition = "2021"
+license = "MIT"
+publish = false
+links = "tauri-plugin-device-model"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

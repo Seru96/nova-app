@@ -1,0 +1,678 @@
+//! Conversación con el modelo que ya trae el iPhone o el iPad, sin ordenador.
+//!
+//! Cuenta lo que pasa con los mismos eventos que el Nodo Cerebro, así que la
+//! interfaz no distingue quién contesta. Lo que se habla sin conexión se guarda
+//! aquí y pasa al ordenador cuando vuelve.
+
+use crate::client::ClientSink;
+use crate::protocol::*;
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::mpsc;
+
+const PROMPT: &str = "Eres Nova, el asistente personal del usuario. Responde en su idioma, con claridad y sin relleno.
+
+Ahora funcionas solo con el modelo de este dispositivo, sin el ordenador del usuario. No puedes leer ni enviar correo, \
+usar archivos, manejar el ordenador ni consultar internet. Si te piden algo así, di que hace falta que Nova se conecte \
+al ordenador y ofrece lo que sí puedas hacer, como preparar el texto. No digas que has hecho algo que no puedes hacer. \
+Si no sabes un dato, dilo.";
+
+/// Quién contesta en el móvil.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerMode {
+    /// Siempre el ordenador.
+    Computer,
+    /// Siempre este dispositivo, sin conectarse al ordenador.
+    Device,
+    /// El ordenador y, si no hay conexión, este dispositivo.
+    #[default]
+    Auto,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "camelCase"))]
+pub struct DeviceStatus {
+    pub device: String,
+    pub available: bool,
+    pub detail: Option<String>,
+    pub model: String,
+    pub context_size: usize,
+}
+
+pub struct DeviceRequest {
+    pub id: String,
+    pub instructions: String,
+    pub history: Vec<(Role, String)>,
+    pub prompt: String,
+}
+
+pub trait DeviceModel: Send + Sync + 'static {
+    fn status(&self) -> BoxFuture<'_, Result<DeviceStatus>>;
+    /// `texts` recibe cada vez el texto completo escrito hasta ahora.
+    fn generate(&self, request: DeviceRequest, texts: mpsc::UnboundedSender<String>) -> BoxFuture<'_, Result<()>>;
+    fn cancel(&self, id: &str);
+}
+
+/// En el escritorio no hace falta: allí está el Nodo Cerebro.
+pub struct NoModel;
+
+impl DeviceModel for NoModel {
+    fn status(&self) -> BoxFuture<'_, Result<DeviceStatus>> {
+        Box::pin(async { Ok(DeviceStatus::default()) })
+    }
+    fn generate(&self, _: DeviceRequest, _: mpsc::UnboundedSender<String>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { bail!("Este equipo no usa un modelo propio del dispositivo.") })
+    }
+    fn cancel(&self, _: &str) {}
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Chat {
+    conversation: Conversation,
+    messages: Vec<ChatMessage>,
+    /// Empezada en «Solo este dispositivo»: no pasa al ordenador hasta que el
+    /// usuario la siga allí.
+    private: bool,
+}
+
+impl Chat {
+    /// Lo escrito aquí. El resto vino del ordenador, que ya lo tiene.
+    fn own_messages(&self) -> Vec<&ChatMessage> {
+        self.messages.iter().filter(|message| is_device_run(message.run_id.as_deref())).collect()
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(default)]
+    mode: AnswerMode,
+    #[serde(default)]
+    chats: Vec<Chat>,
+}
+
+struct Run {
+    id: String,
+    conversation_id: String,
+    cancelled: bool,
+}
+
+#[derive(Default)]
+struct State {
+    saved: Saved,
+    run: Option<Run>,
+}
+
+/// Conversación del ordenador que se sigue en el dispositivo.
+#[derive(Debug, Deserialize)]
+pub struct Seed {
+    pub conversation: Conversation,
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Serialize)]
+pub struct DeviceState {
+    pub mode: AnswerMode,
+    pub status: DeviceStatus,
+    pub conversations: Vec<Value>,
+}
+
+pub struct DeviceChat {
+    model: Arc<dyn DeviceModel>,
+    sink: Arc<dyn ClientSink>,
+    path: PathBuf,
+    state: Mutex<State>,
+}
+
+/// La interfaz tiene que saber cuáles viven aquí.
+fn shown(conversation: &Conversation, on_device: bool) -> Value {
+    json!({
+        "id": conversation.id, "title": conversation.title, "updated_at": conversation.updated_at, "on_device": on_device,
+    })
+}
+
+impl DeviceChat {
+    pub fn open(model: Arc<dyn DeviceModel>, sink: Arc<dyn ClientSink>, path: PathBuf) -> Result<Self> {
+        let mut saved: Saved = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                // Se aparta en vez de pisarlo: puede haber conversaciones dentro.
+                tracing::error!(%error, "las conversaciones del dispositivo no se pueden leer");
+                let _ = std::fs::rename(&path, path.with_extension("dañado.json"));
+                Saved::default()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(error) => return Err(error).context("no se pudieron abrir las conversaciones del dispositivo"),
+        };
+        for message in saved.chats.iter_mut().flat_map(|chat| &mut chat.messages) {
+            if message.role == Role::Assistant
+                && message.content.is_empty()
+                && message.error.is_none()
+                && is_device_run(message.run_id.as_deref())
+            {
+                message.error = Some("Nova se cerró antes de terminar la respuesta.".into());
+            }
+        }
+        Ok(Self { model, sink, path, state: Mutex::new(State { saved, run: None }) })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn save(&self, saved: &Saved) -> Result<()> {
+        let draft = self.path.with_extension("tmp");
+        std::fs::write(&draft, serde_json::to_vec(saved)?)
+            .and_then(|()| std::fs::rename(&draft, &self.path))
+            .context("no se pudo guardar en este dispositivo")
+    }
+
+    fn emit(&self, event: ServerEvent) {
+        match serde_json::to_value(event) {
+            Ok(event) => self.sink.event(event),
+            Err(error) => tracing::error!(%error, "evento sin enviar"),
+        }
+    }
+
+    fn emit_conversation(&self, conversation: &Conversation, on_device: bool) {
+        self.sink.event(json!({ "type": "conversation_upserted", "conversation": shown(conversation, on_device) }));
+    }
+
+    pub fn mode(&self) -> AnswerMode {
+        self.state().saved.mode
+    }
+
+    pub fn set_mode(&self, mode: AnswerMode) -> Result<()> {
+        let mut state = self.state();
+        state.saved.mode = mode;
+        self.save(&state.saved)
+    }
+
+    pub async fn describe(&self) -> Result<DeviceState> {
+        let status = self.model.status().await?;
+        let state = self.state();
+        Ok(DeviceState {
+            mode: state.saved.mode,
+            status,
+            conversations: state.saved.chats.iter().map(|chat| shown(&chat.conversation, true)).collect(),
+        })
+    }
+
+    /// Con la misma forma que `GET conversations/{id}`.
+    pub fn conversation(&self, id: &str) -> Result<Value> {
+        let state = self.state();
+        let chat = state.saved.chats.iter().find(|chat| chat.conversation.id == id);
+        let chat = chat.context("Esa conversación ya no está en este dispositivo.")?;
+        Ok(json!({
+            "conversation": shown(&chat.conversation, true), "messages": chat.messages, "artifacts": [], "nodes": [],
+        }))
+    }
+
+    /// Guarda el mensaje y arranca la respuesta. Devuelve la conversación.
+    pub async fn send(
+        self: &Arc<Self>,
+        conversation_id: Option<String>,
+        seed: Option<Seed>,
+        text: &str,
+    ) -> Result<String> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("El mensaje está vacío.");
+        }
+        let status = self.model.status().await?;
+        if !status.available {
+            bail!(status.detail.unwrap_or_else(|| "Este dispositivo no tiene un modelo que Nova pueda usar.".into()));
+        }
+
+        let run_id = format!("{DEVICE_RUN}{}-{}", status.device.to_lowercase(), new_id());
+        let (request, conversation, messages) = {
+            let mut state = self.state();
+            if state.run.is_some() {
+                bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
+            }
+            let known = conversation_id
+                .as_ref()
+                .and_then(|id| state.saved.chats.iter().position(|chat| chat.conversation.id == *id));
+            let index = match (known, seed) {
+                (Some(index), _) => index,
+                (None, Some(seed)) => {
+                    state.saved.chats.push(Chat {
+                        conversation: seed.conversation,
+                        messages: seed.messages,
+                        private: false,
+                    });
+                    state.saved.chats.len() - 1
+                }
+                (None, None) if conversation_id.is_some() => bail!("Esa conversación ya no está en este dispositivo."),
+                (None, None) => {
+                    let private = state.saved.mode == AnswerMode::Device;
+                    let conversation = Conversation { id: new_id(), title: title_from(text), updated_at: Utc::now() };
+                    state.saved.chats.push(Chat { conversation, messages: Vec::new(), private });
+                    state.saved.chats.len() - 1
+                }
+            };
+            let chat = &mut state.saved.chats[index];
+            let request = DeviceRequest {
+                id: run_id.clone(),
+                instructions: instructions(),
+                history: history(&chat.messages, status.context_size),
+                prompt: text.into(),
+            };
+            let now = Utc::now();
+            chat.conversation.updated_at = now;
+            let message = |role, content: &str, after| ChatMessage {
+                id: new_id(),
+                conversation_id: chat.conversation.id.clone(),
+                role,
+                content: content.into(),
+                images: Vec::new(),
+                run_id: Some(run_id.clone()),
+                error: None,
+                created_at: now + chrono::Duration::milliseconds(after),
+            };
+            // El ordenador los ordena por fecha: la respuesta va después.
+            let messages = [message(Role::User, text, 0), message(Role::Assistant, "", 1)];
+            chat.messages.extend(messages.iter().cloned());
+            let conversation = chat.conversation.clone();
+            state.run = Some(Run { id: run_id.clone(), conversation_id: conversation.id.clone(), cancelled: false });
+            if let Err(error) = self.save(&state.saved) {
+                // Se contesta igual: peor sería perder también la respuesta.
+                tracing::error!(%error, "conversación sin guardar");
+            }
+            (request, conversation, messages)
+        };
+
+        self.emit_conversation(&conversation, true);
+        for message in messages {
+            self.emit(ServerEvent::MessageStarted { message });
+        }
+        let (chat, id) = (Arc::clone(self), conversation.id.clone());
+        tauri::async_runtime::spawn(async move { chat.answer(request, &id).await });
+        Ok(conversation.id)
+    }
+
+    async fn answer(&self, request: DeviceRequest, conversation_id: &str) {
+        let run_id = request.id.clone();
+        let (sender, mut texts) = mpsc::unbounded_channel();
+        let work = self.model.generate(request, sender);
+        tokio::pin!(work);
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                Some(text) = texts.recv() => self.write(conversation_id, &run_id, text),
+                outcome = &mut work => break outcome,
+            }
+        };
+        // Lo que quedara en el canal cuando el modelo terminó.
+        while let Ok(text) = texts.try_recv() {
+            self.write(conversation_id, &run_id, text);
+        }
+
+        let (message, status) = {
+            let mut state = self.state();
+            let cancelled = state.run.take().is_some_and(|run| run.cancelled);
+            let (status, error) = match outcome {
+                _ if cancelled => (AgentStatus::Cancelled, None),
+                Ok(()) => (AgentStatus::Succeeded, None),
+                Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
+            };
+            let message = reply_mut(&mut state.saved, conversation_id, &run_id).map(|message| {
+                message.error = error.or_else(|| {
+                    message.content.trim().is_empty().then(|| {
+                        if cancelled { "Respuesta parada." } else { "El modelo no ha escrito nada." }.to_string()
+                    })
+                });
+                message.clone()
+            });
+            if let Err(error) = self.save(&state.saved) {
+                tracing::error!(%error, "respuesta sin guardar");
+            }
+            (message, status)
+        };
+        if let Some(message) = message {
+            self.emit(ServerEvent::MessageCompleted { message });
+        }
+        self.emit(ServerEvent::RunFinished { run_id, status });
+    }
+
+    fn write(&self, conversation_id: &str, run_id: &str, text: String) {
+        let event = {
+            let mut state = self.state();
+            let Some(message) = reply_mut(&mut state.saved, conversation_id, run_id) else { return };
+            let delta = text.strip_prefix(message.content.as_str()).map(str::to_string);
+            message.content = text;
+            match delta {
+                Some(delta) if delta.is_empty() => return,
+                Some(delta) => ServerEvent::TokenDelta {
+                    conversation_id: conversation_id.into(),
+                    message_id: message.id.clone(),
+                    delta,
+                },
+                // El modelo ha corregido lo ya escrito: se manda entero.
+                None => ServerEvent::MessageCompleted { message: message.clone() },
+            }
+        };
+        self.emit(event);
+    }
+
+    pub fn cancel(&self) {
+        let id = self.state().run.as_mut().map(|run| {
+            run.cancelled = true;
+            run.id.clone()
+        });
+        if let Some(id) = id {
+            self.model.cancel(&id);
+        }
+    }
+
+    pub fn delete(&self, id: &str) -> Result<()> {
+        {
+            let mut state = self.state();
+            if state.run.as_ref().is_some_and(|run| run.conversation_id == id) {
+                bail!("Para la respuesta en curso antes de borrar la conversación.");
+            }
+            if let Some(chat) = state.saved.chats.iter().find(|chat| chat.conversation.id == id) {
+                if chat.own_messages().len() < chat.messages.len() {
+                    bail!("Esta conversación también está en tu ordenador. Bórrala cuando vuelva la conexión.");
+                }
+            }
+            state.saved.chats.retain(|chat| chat.conversation.id != id);
+            self.save(&state.saved)?;
+        }
+        self.emit(ServerEvent::ConversationDeleted { conversation_id: id.into() });
+        Ok(())
+    }
+
+    /// Pasa al ordenador lo hablado sin conexión y lo quita de aquí.
+    ///
+    /// Con `only` pasa esa conversación aunque sea privada: el usuario acaba de
+    /// seguirla con el ordenador.
+    pub async fn sync<F, W>(&self, only: Option<&str>, post: F) -> Result<()>
+    where
+        F: Fn(String, Value) -> W,
+        W: Future<Output = Result<Value>>,
+    {
+        let pending: Vec<Chat> = {
+            let state = self.state();
+            let busy = state.run.as_ref().map(|run| run.conversation_id.as_str());
+            if only.is_some() && only == busy {
+                bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
+            }
+            let wanted = |chat: &&Chat| match only {
+                Some(id) => chat.conversation.id == id,
+                None => !chat.private && busy != Some(chat.conversation.id.as_str()),
+            };
+            state.saved.chats.iter().filter(wanted).cloned().collect()
+        };
+        for chat in pending {
+            let id = &chat.conversation.id;
+            let body = json!({ "conversation": chat.conversation, "messages": chat.own_messages() });
+            post(format!("conversations/{id}/import"), body).await?;
+            {
+                let mut state = self.state();
+                // Si se ha escrito algo mientras tanto, se vuelve a pasar luego:
+                // el ordenador reconoce lo que ya tenía.
+                state
+                    .saved
+                    .chats
+                    .retain(|other| other.conversation.id != *id || other.messages.len() != chat.messages.len());
+                self.save(&state.saved)?;
+                if state.saved.chats.iter().any(|other| other.conversation.id == *id) {
+                    continue;
+                }
+            }
+            self.emit_conversation(&chat.conversation, false);
+        }
+        Ok(())
+    }
+}
+
+fn reply_mut<'a>(saved: &'a mut Saved, conversation_id: &str, run_id: &str) -> Option<&'a mut ChatMessage> {
+    let chat = saved.chats.iter_mut().find(|chat| chat.conversation.id == conversation_id)?;
+    chat.messages
+        .iter_mut()
+        .find(|message| message.role == Role::Assistant && message.run_id.as_deref() == Some(run_id))
+}
+
+fn instructions() -> String {
+    format!("{PROMPT}\n\nFecha y hora: {}.", chrono::Local::now().format("%d/%m/%Y %H:%M"))
+}
+
+/// Lo más reciente de la conversación. El recorte exacto lo hace el modelo, que
+/// sabe contar sus tokens; aquí solo se evita mandarle un historial enorme.
+fn history(messages: &[ChatMessage], context_size: usize) -> Vec<(Role, String)> {
+    let mut room = context_size * 4;
+    let mut picked: Vec<(Role, String)> = messages
+        .iter()
+        .rev()
+        .filter(|message| message.role != Role::System)
+        .map(|message| (message.role, text_or_note(&without_artifacts(&message.content), message.images.len())))
+        .filter(|(_, text)| !text.trim().is_empty())
+        .take_while(|(_, text)| {
+            let fits = text.len() <= room;
+            room = room.saturating_sub(text.len());
+            fits
+        })
+        .collect();
+    picked.reverse();
+    let first = picked.iter().position(|(role, _)| *role == Role::User).unwrap_or(picked.len());
+    picked.split_off(first)
+}
+
+/// Los artefactos están en el ordenador: aquí solo queda constancia de ellos.
+fn without_artifacts(text: &str) -> String {
+    let mut parts = text.split("[[artifact:");
+    let mut clean = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.split_once("]]") {
+            Some((_, rest)) => {
+                clean.push_str("[documento guardado en el ordenador]");
+                clean.push_str(rest);
+            }
+            None => clean.push_str(part),
+        }
+    }
+    clean
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::ConnectionState;
+
+    /// Contesta con textos cada vez más largos, como el modelo de Apple.
+    struct Script {
+        texts: Vec<&'static str>,
+        fail: bool,
+        seen: Mutex<Vec<Vec<(Role, String)>>>,
+    }
+
+    impl DeviceModel for Script {
+        fn status(&self) -> BoxFuture<'_, Result<DeviceStatus>> {
+            Box::pin(async {
+                Ok(DeviceStatus {
+                    device: "iPhone".into(),
+                    available: true,
+                    context_size: 4096,
+                    ..DeviceStatus::default()
+                })
+            })
+        }
+        fn generate(&self, request: DeviceRequest, texts: mpsc::UnboundedSender<String>) -> BoxFuture<'_, Result<()>> {
+            self.seen.lock().unwrap().push(request.history);
+            for text in &self.texts {
+                texts.send(text.to_string()).unwrap();
+            }
+            Box::pin(async move {
+                if self.fail {
+                    bail!("sin modelo")
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn cancel(&self, _: &str) {}
+    }
+
+    struct Events(mpsc::UnboundedSender<Value>);
+
+    impl ClientSink for Events {
+        fn event(&self, event: Value) {
+            let _ = self.0.send(event);
+        }
+        fn connection(&self, _: ConnectionState) {}
+    }
+
+    struct Fixture {
+        chat: Arc<DeviceChat>,
+        model: Arc<Script>,
+        events: mpsc::UnboundedReceiver<Value>,
+        folder: tempfile::TempDir,
+    }
+
+    fn fixture(texts: &[&'static str], fail: bool) -> Fixture {
+        let folder = tempfile::tempdir().unwrap();
+        let model = Arc::new(Script { texts: texts.to_vec(), fail, seen: Mutex::default() });
+        let (sender, events) = mpsc::unbounded_channel();
+        let chat = DeviceChat::open(model.clone(), Arc::new(Events(sender)), folder.path().join("chats.json")).unwrap();
+        Fixture { chat: Arc::new(chat), model, events, folder }
+    }
+
+    impl Fixture {
+        async fn finish(&mut self) -> Vec<Value> {
+            let mut seen = Vec::new();
+            loop {
+                let event = self.events.recv().await.unwrap();
+                let last = event["type"] == "run_finished";
+                seen.push(event);
+                if last {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    fn computer_chat() -> Seed {
+        let message = |id: &str, role, content: &str| ChatMessage {
+            id: id.into(),
+            conversation_id: "pc".into(),
+            role,
+            content: content.into(),
+            images: Vec::new(),
+            run_id: Some("pc-run".into()),
+            error: None,
+            created_at: Utc::now(),
+        };
+        Seed {
+            conversation: Conversation { id: "pc".into(), title: "Viaje".into(), updated_at: Utc::now() },
+            messages: vec![
+                message("a", Role::User, "Prepara el viaje"),
+                message("b", Role::Assistant, "Listo: [[artifact:x-1]] fin"),
+            ],
+        }
+    }
+
+    #[tokio::test]
+    async fn replies_stream_as_the_computer_would_and_survive_a_restart() {
+        let mut test = fixture(&["Ho", "Hola", "Buenas"], false);
+        let id = test.chat.send(None, None, "Saluda").await.unwrap();
+        let events = test.finish().await;
+        let kinds: Vec<&str> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "conversation_upserted",
+                "message_started",
+                "message_started",
+                "token_delta",
+                "token_delta",
+                "message_completed",
+                "message_completed",
+                "run_finished"
+            ]
+        );
+        assert_eq!(events[4]["delta"], "la");
+        assert_eq!(events[0]["conversation"]["on_device"], true);
+
+        let path = test.folder.path().join("chats.json");
+        let again = DeviceChat::open(test.model.clone(), test.chat.sink.clone(), path).unwrap();
+        let detail = again.conversation(&id).unwrap();
+        assert_eq!(detail["messages"][1]["content"], "Buenas");
+        assert!(detail["messages"][1]["run_id"].as_str().unwrap().starts_with("device-iphone-"));
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_explained_and_does_not_block_the_next_message() {
+        let mut test = fixture(&[], true);
+        let id = test.chat.send(None, None, "Hola").await.unwrap();
+        let events = test.finish().await;
+        assert_eq!(events.last().unwrap()["status"], "failed");
+        assert_eq!(test.chat.conversation(&id).unwrap()["messages"][1]["error"], "sin modelo");
+        test.chat.send(Some(id), None, "¿Y ahora?").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_computer_chat_goes_on_here_and_only_the_new_part_returns() {
+        let mut test = fixture(&["Claro"], false);
+        test.chat.send(Some("pc".into()), Some(computer_chat()), "Resume").await.unwrap();
+        test.finish().await;
+        let history = test.model.seen.lock().unwrap()[0].clone();
+        assert_eq!(history[1].1, "Listo: [documento guardado en el ordenador] fin");
+        assert!(test.chat.delete("pc").is_err(), "el original está en el ordenador");
+
+        // Si el ordenador falla, no se pierde nada.
+        assert!(test.chat.sync(None, |_, _| async { bail!("sin red") }).await.is_err());
+        assert!(test.chat.conversation("pc").is_ok());
+
+        let sent = Mutex::new(Vec::new());
+        let post = |path: String, body: Value| {
+            sent.lock().unwrap().push((path, body));
+            async { Ok(Value::Null) }
+        };
+        test.chat.sync(None, post).await.unwrap();
+        let sent = sent.into_inner().unwrap();
+        assert_eq!(sent[0].0, "conversations/pc/import");
+        let texts: Vec<&str> =
+            sent[0].1["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["Resume", "Claro"]);
+        assert!(test.chat.conversation("pc").is_err());
+        assert_eq!(test.events.recv().await.unwrap()["conversation"]["on_device"], false);
+    }
+
+    #[tokio::test]
+    async fn private_chats_stay_until_the_user_takes_them_to_the_computer() {
+        let mut test = fixture(&["Vale"], false);
+        test.chat.set_mode(AnswerMode::Device).unwrap();
+        let id = test.chat.send(None, None, "Un secreto").await.unwrap();
+        test.finish().await;
+        test.chat.set_mode(AnswerMode::Auto).unwrap();
+
+        let count = Mutex::new(0);
+        let post = |_: String, _: Value| {
+            *count.lock().unwrap() += 1;
+            async { Ok(Value::Null) }
+        };
+        test.chat.sync(None, post).await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 0);
+        test.chat.sync(Some(&id), post).await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn long_histories_keep_the_latest_turns_and_start_with_the_user() {
+        let mut messages = Vec::new();
+        for index in 0..20 {
+            let mut message = computer_chat().messages.remove(index % 2);
+            message.content = format!("{index} {}", "x".repeat(100));
+            messages.push(message);
+        }
+        let picked = history(&messages, 130);
+        assert!(picked.len() < 6 && picked[0].0 == Role::User);
+        assert!(picked.last().unwrap().1.starts_with("19"));
+    }
+}

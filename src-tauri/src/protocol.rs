@@ -113,6 +113,31 @@ pub struct Snapshot {
 
 // ------------------------------------------------------------------- Chat ---
 
+/// Así empiezan los `run_id` de lo que contesta el modelo del iPhone o el iPad.
+pub const DEVICE_RUN: &str = "device-";
+
+pub fn is_device_run(run_id: Option<&str>) -> bool {
+    run_id.is_some_and(|id| id.starts_with(DEVICE_RUN))
+}
+
+/// Un turno sin texto no lo admiten todas las API: se explica lo que hay.
+pub fn text_or_note(text: &str, images: usize) -> String {
+    match (text.trim().is_empty(), images) {
+        (true, 1) => "[El usuario envía una imagen sin texto]".into(),
+        (true, 2..) => format!("[El usuario envía {images} imágenes sin texto]"),
+        _ => text.into(),
+    }
+}
+
+pub fn title_from(text: &str) -> String {
+    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("Conversación").trim();
+    let mut title: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        title.push('…');
+    }
+    title
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: String,

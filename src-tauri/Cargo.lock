@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anthropic",
  "anyhow",
@@ -3413,6 +3413,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-deep-link",
+ "tauri-plugin-device-model",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
@@ -5546,6 +5547,16 @@ dependencies = [
  "url",
  "windows-registry 0.6.1",
  "windows-result 0.4.1",
+]
+
+[[package]]
+name = "tauri-plugin-device-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

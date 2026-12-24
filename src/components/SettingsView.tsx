@@ -35,6 +35,7 @@ import type {
 } from "../lib/protocol";
 import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
+import { DeviceModelSection } from "./DeviceModel";
 import { ModelSearch } from "./ModelSearch";
 import {
   Button,
@@ -1283,14 +1284,24 @@ export function SettingsView() {
     });
   }, [attempt]);
 
+  // En el móvil sin conexión no se piden: se cargan al volver.
+  const waiting =
+    data === null &&
+    info?.platform === "ios" &&
+    connection?.state !== "connected";
+
   useEffect(() => {
+    if (waiting) {
+      return;
+    }
+
     void load();
 
     return () => {
       loadSequence.current += 1;
       modelSequence.current += 1;
     };
-  }, [load]);
+  }, [load, waiting]);
 
   useEffect(() => {
     if (!canManageDevice) {
@@ -1732,6 +1743,10 @@ export function SettingsView() {
     }
   }
 
+  if (waiting) {
+    return <DeviceSettings />;
+  }
+
   if (loading) {
     return (
       <div className="h-full overflow-y-auto bg-page text-ink">
@@ -1808,6 +1823,7 @@ export function SettingsView() {
             disabled={saving}
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
+            <DeviceModelSection />
             <Section title="Apariencia">
               <ThemePicker />
             </Section>
@@ -2777,6 +2793,22 @@ export function SettingsView() {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Ajustes sin ordenador: los demás viven en él. */
+export function DeviceSettings() {
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
+        <h1 className="text-2xl font-semibold tracking-tight">Ajustes</h1>
+        <DeviceModelSection />
+        <Section title="Apariencia">
+          <ThemePicker />
+        </Section>
+        <p className="text-sm text-soft">Los demás ajustes están en tu ordenador y aparecen al conectarte a él.</p>
       </div>
     </div>
   );

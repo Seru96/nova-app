@@ -1,5 +1,6 @@
-import { Bell, MessageSquarePlus, Settings, Trash2 } from "lucide-react";
+import { Bell, MessageSquarePlus, Settings, Smartphone, Trash2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { answerer } from "../lib/device";
 import type { EngineStatus } from "../lib/protocol";
 import { useStore } from "../store";
 import { Button, IconButton } from "./ui";
@@ -28,6 +29,8 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   const deleteConversation = useStore((state) => state.deleteConversation);
   const engine = useStore((state) => state.brain.engine);
   const nodeName = useStore((state) => state.brain.nodeName);
+  // El propio dispositivo, cuando es él quien contesta.
+  const device = useStore((state) => (answerer(state.connection, state.device) === "device" ? state.device?.status : undefined));
   const pending = useStore((state) => state.brain.alerts.filter((alert) => alert.status === "pending").length);
   const [deleting, setDeleting] = useState<string | null>(null);
 
@@ -72,6 +75,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
             <li key={conversation.id} className="group flex items-center">
               <Item active={view === "chat" && conversation.id === conversationId} onClick={go(() => openConversation(conversation.id))}>
                 <span className="truncate">{conversation.title}</span>
+                {conversation.on_device && <Smartphone size={14} className="ml-auto shrink-0 text-soft" aria-label="Guardada en este dispositivo" />}
               </Item>
               <IconButton
                 label={`Borrar ${conversation.title}`}
@@ -85,8 +89,10 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         )}
       </ul>
       <div className="border-t border-line px-6 py-3 text-xs text-soft">
-        <p className="truncate font-medium text-ink">{nodeName}</p>
-        <p className={`line-clamp-2 break-words ${engine.state === "error" ? "text-bad" : ""}`}>{engineText(engine)}</p>
+        <p className="truncate font-medium text-ink">{device ? `Este ${device.device}` : nodeName}</p>
+        <p className={`line-clamp-2 break-words ${!device && engine.state === "error" ? "text-bad" : ""}`}>
+          {device ? (device.available ? device.model : "Modelo no disponible") : engineText(engine)}
+        </p>
       </div>
     </nav>
   );
