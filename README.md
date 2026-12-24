@@ -77,8 +77,12 @@ el ratón y el teclado.
 
 - `Esc` dos veces seguidas lo detiene desde cualquier aplicación.
 - Antes de comprar, enviar o borrar se para y te pregunta.
-- En macOS hay que autorizar **Grabación de pantalla** y **Accesibilidad**. Como
-  la app no lleva firma de desarrollador, puede volver a pedirlo tras cada actualización.
+- En macOS hay que autorizar **Grabación de pantalla** y **Accesibilidad**
+  (en algunas versiones, **Control de dispositivos y acceso a datos**).
+- macOS liga esos permisos a la firma de la app. Sin firma de desarrollador, cada
+  compilación cuenta como una app distinta y hay que quitarla de la lista y
+  volver a añadirla. Para conservarlos, compila siempre con el mismo certificado
+  en `APPLE_SIGNING_IDENTITY` y ten una sola copia de Nova instalada.
 - En Windows no puede manejar ventanas abiertas como administrador.
 
 La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.

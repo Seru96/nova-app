@@ -239,20 +239,8 @@ impl ComputerControl {
     }
 
     fn open_session(&self, run_id: &str, run: &CancellationToken, settings: &ComputerSettings) -> Result<Session> {
-        let permissions = permissions::check(true);
-        if !permissions.screen {
-            bail!(
-                "macOS no deja a Nova ver la pantalla. Actívala en Ajustes del Sistema › Privacidad y seguridad › \
-                 Grabación de pantalla y vuelve a abrir Nova."
-            );
-        }
         let live = settings.mode == ComputerMode::Live;
-        if live && !permissions.input {
-            bail!(
-                "macOS no deja a Nova usar el ratón y el teclado. Actívala en Ajustes del Sistema › Privacidad y \
-                 seguridad › Accesibilidad."
-            );
-        }
+        permissions::request(live)?;
         let watch = CancellationToken::new();
         if self.watch_escape {
             let (pressing, target) = (Arc::clone(&self.pressing_escape), run.clone());
@@ -524,9 +512,7 @@ impl ComputerControl {
 
     /// Captura suelta para comprobar permisos desde Ajustes.
     pub async fn preview(&self, settings: &ComputerSettings) -> Result<String> {
-        if !permissions::check(true).screen {
-            bail!("Falta el permiso de Grabación de pantalla en los Ajustes del Sistema.");
-        }
+        permissions::request(false)?;
         self.capture(None, settings).await?.preview()
     }
 }
@@ -541,6 +527,8 @@ pub mod testing {
     pub struct FakeDesktop {
         pub log: Mutex<Vec<String>>,
         pub mouse: Mutex<(i32, i32)>,
+        /// Como si macOS no diera permiso para ver la pantalla.
+        pub denied: AtomicBool,
         shade: Mutex<u8>,
     }
 
@@ -553,6 +541,7 @@ pub mod testing {
 
     impl ScreenSource for FakeDesktop {
         fn capture(&self, _: Option<usize>, _: bool) -> Result<Frame> {
+            permissions::Permissions { screen: !self.denied.load(Ordering::Relaxed), input: true }.require(true)?;
             let shade = *self.shade.lock().unwrap();
             Ok(Frame {
                 area: Area { x: 0, y: 0, width: 1000, height: 500 },
