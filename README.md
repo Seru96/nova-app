@@ -29,6 +29,11 @@ de NVIDIA, AMD o Intel.
 2. En **Ajustes → Modelo**, instala un modelo local o añade una clave de Claude, OpenAI o Gemini.
 3. Para usarla en el móvil, copia la dirección y el token de **Ajustes → Este dispositivo**.
 
+### Apariencia
+
+En **Ajustes → Apariencia** eliges **Sistema**, **Claro** u **Oscuro**. Cada
+dispositivo recuerda el suyo.
+
 ### Modelo
 
 | Política | Qué sale de tu equipo |

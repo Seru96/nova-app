@@ -30,6 +30,8 @@ export const api = {
   pairingInfo: () => invoke<PairingInfo>("pairing_info"),
   rotateToken: () => invoke<void>("rotate_token"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
+  /** `null` vuelve a seguir al sistema. */
+  setTheme: (theme: "light" | "dark" | null) => invoke<void>("set_theme", { theme }),
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   /** Dirección aislada en la que ver una página generada. */
   previewPage: async (html: string) => convertFileSrc(await invoke<string>("preview_page", { html }), "artifact"),
