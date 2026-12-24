@@ -236,7 +236,7 @@ type Api<T> = std::result::Result<T, ApiError>;
 type App = State<Arc<Server>>;
 
 pub fn router(server: Arc<Server>) -> Router {
-    let api = Router::new()
+    let api = Router::new().merge(project_api::routes())
         .route("/status", get(status))
         .route("/snapshot", get(snapshot))
         .route("/ws", get(websocket))
@@ -308,9 +308,9 @@ async fn snapshot(State(server): App) -> Api<Json<Snapshot>> {
 
 /// La misma mensajería del WebSocket, para quien solo pueda hacer peticiones.
 async fn message(State(server): App, Json(message): Json<ClientMessage>) -> Api<Json<Value>> {
-    if let ClientMessage::SendChat { conversation_id, text, mode, images, files } = message {
+    if let ClientMessage::SendChat { conversation_id, project_id, text, mode, images, files } = message {
         let attachments = Attachments::read(images, files).await?;
-        let id = server.brain.send_chat(conversation_id, &text, mode, attachments)?;
+        let id = server.brain.send_in_project(conversation_id, project_id, &text, mode, attachments)?;
         let run = server.brain.active_run(&id);
         return Ok(Json(json!({ "conversation_id": id, "run_id": run })));
     }
@@ -732,7 +732,21 @@ fn full_state(brain: &Brain) -> ServerEvent {
     }
 }
 
-async fn events(State(server): App) -> Sse<impl futures_util::Stream<Item = Result<Event, axum::Error>>> {
+mod project_api;
+
+#[derive(Deserialize)]
+struct Subscription {
+    protocol: Option<String>,
+}
+
+impl Subscription {
+    fn accepts(&self, event: &ServerEvent) -> bool {
+        self.protocol.as_deref() == Some("6")
+            || !matches!(event, ServerEvent::ProjectUpserted { .. } | ServerEvent::ProjectDeleted { .. })
+    }
+}
+
+async fn events(State(server): App, Query(sub): Query<Subscription>) -> Sse<impl futures_util::Stream<Item = Result<Event, axum::Error>>> {
     let mut token = server.token.subscribe();
     let stream = async_stream::stream! {
         // Primero la suscripción y luego el estado: así no se pierde nada.
@@ -741,6 +755,7 @@ async fn events(State(server): App) -> Sse<impl futures_util::Stream<Item = Resu
         loop {
             tokio::select! {
                 event = events.recv() => match event {
+                    Ok(event) if !sub.accepts(&event) => continue,
                     Ok(event) => yield Event::default().json_data(event),
                     Err(RecvError::Lagged(_)) => yield Event::default().json_data(full_state(&server.brain)),
                     Err(RecvError::Closed) => break,
@@ -752,8 +767,8 @@ async fn events(State(server): App) -> Sse<impl futures_util::Stream<Item = Resu
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-async fn websocket(State(server): App, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(2_000_000).on_upgrade(move |socket| serve_socket(server, socket))
+async fn websocket(State(server): App, Query(sub): Query<Subscription>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.max_message_size(2_000_000).on_upgrade(move |socket| serve_socket(server, socket, sub))
 }
 
 async fn send(socket: &mut WebSocket, event: &ServerEvent) -> Result<()> {
@@ -764,13 +779,13 @@ async fn send(socket: &mut WebSocket, event: &ServerEvent) -> Result<()> {
     Ok(())
 }
 
-async fn serve_socket(server: Arc<Server>, mut socket: WebSocket) {
-    if let Err(error) = socket_loop(&server, &mut socket).await {
+async fn serve_socket(server: Arc<Server>, mut socket: WebSocket, sub: Subscription) {
+    if let Err(error) = socket_loop(&server, &mut socket, sub).await {
         tracing::debug!(%error, "cliente desconectado");
     }
 }
 
-async fn socket_loop(server: &Arc<Server>, socket: &mut WebSocket) -> Result<()> {
+async fn socket_loop(server: &Arc<Server>, socket: &mut WebSocket, sub: Subscription) -> Result<()> {
     let mut token = server.token.subscribe();
     let mut events = server.brain.subscribe();
     send(socket, &full_state(&server.brain)).await?;
@@ -779,6 +794,7 @@ async fn socket_loop(server: &Arc<Server>, socket: &mut WebSocket) -> Result<()>
     loop {
         tokio::select! {
             event = events.recv() => match event {
+                Ok(event) if !sub.accepts(&event) => continue,
                 Ok(event) => send(socket, &event).await?,
                 Err(RecvError::Lagged(_)) => send(socket, &full_state(&server.brain)).await?,
                 Err(RecvError::Closed) => return Ok(()),
@@ -844,7 +860,7 @@ mod tests {
         }
     }
 
-    async fn start(test: &TestBrain) -> (Arc<Server>, String) {
+    pub(super) async fn start(test: &TestBrain) -> (Arc<Server>, String) {
         let brain = &test.brain;
         let server =
             Server::new(Arc::clone(brain), Bridge::new(Arc::clone(brain)), Models::new(Arc::clone(brain))).unwrap();
@@ -873,7 +889,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let store = &test.brain.store;
-        let conversation = Conversation { id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
         store.save_conversation(&conversation).unwrap();
         let artifact = Artifact {
             id: "a".into(),
@@ -939,7 +955,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let store = &test.brain.store;
-        let conversation = Conversation { id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
         store.save_conversation(&conversation).unwrap();
         let artifact = Artifact {
             id: "a".into(),
@@ -1049,7 +1065,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let conversation = Conversation { id: "c".into(), title: "Original".into(), updated_at: chrono::Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "Original".into(), updated_at: chrono::Utc::now() };
         test.brain.store.save_conversation(&conversation).unwrap();
         let import = |path: &str, run_id: &str| {
             let message = json!({

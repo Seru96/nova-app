@@ -19,7 +19,7 @@ import { askedHere, hasPhotos, keepPhoto, settlePhotos, settleRun } from "./lib/
 import { viewerOf } from "./lib/preview";
 import { type BrainState, byDate, byId, emptyBrain, reduce } from "./lib/state";
 
-export type View = "chat" | "proactive" | "settings";
+export type View = "chat" | "projects" | "project" | "proactive" | "settings";
 
 export interface Toast {
   id: number;
@@ -44,6 +44,9 @@ interface Store {
   device: DeviceState | null;
   brain: BrainState;
   view: View;
+  projectId: string | null;
+  openProject: (id: string) => void;
+  createProject: (name: string, goal: string) => Promise<void>;
   conversationId: string | null;
   artifactId: string | null;
   highlightedAlert: string | null;
@@ -53,7 +56,7 @@ interface Store {
 
   start: () => Promise<() => void>;
   setView: (view: View) => void;
-  openConversation: (id: string | null) => void;
+  openConversation: (id: string | null, projectId?: string | null) => void;
   openArtifact: (id: string | null) => void;
   loadConversation: (id: string, fromDevice?: boolean) => Promise<void>;
   refreshDevice: () => Promise<void>;
@@ -87,7 +90,17 @@ export const useStore = create<Store>((set, get) => {
     scheduled = false;
     const events = queue;
     queue = [];
-    if (events.length) set((state) => ({ brain: events.reduce(reduce, state.brain) }));
+    if (events.length) set((state) => {
+      const brain = events.reduce(reduce, state.brain);
+      const { projectId, conversationId, view } = state;
+      if (projectId && (view === "project" || (view === "chat" && !conversationId)) &&
+          !brain.projects.some((p) => p.id === projectId) &&
+          events.some((e) => e.type === "snapshot" || (e.type === "project_deleted" && e.project_id === projectId))) {
+        return { brain, projectId: null, view: "projects" };
+      }
+      const chat = conversationId && brain.conversations.find((c) => c.id === conversationId);
+      return { brain, projectId: view === "chat" && chat ? chat.project_id ?? null : projectId };
+    });
   };
 
   const photos = {
@@ -102,7 +115,7 @@ export const useStore = create<Store>((set, get) => {
       return;
     }
     queue.push(event);
-    if (event.type === "conversation_deleted" && event.conversation_id === get().conversationId) {
+    if (event.type === "conversation_deleted" && event.conversation_id === get().conversationId && get().view === "chat") {
       get().openConversation(null);
     }
     if (event.type === "artifact_started" && event.artifact.conversation_id === get().conversationId) {
@@ -210,6 +223,7 @@ export const useStore = create<Store>((set, get) => {
     resuming: false,
     device: null,
     brain: emptyBrain,
+    projectId: null,
     view: "chat",
     conversationId: null,
     artifactId: null,
@@ -237,14 +251,16 @@ export const useStore = create<Store>((set, get) => {
           const next = { connection, device, resuming };
           if (!reset) return next;
           const { conversationId, view } = state;
-          const brain = onlyDevice(state.brain, !changed && device?.mode === "device" ? conversationId : null);
+          const brain = onlyDevice(state.brain, !changed && !state.projectId && device?.mode === "device" ? conversationId : null);
           return {
             ...next,
             brain,
             conversationId: brain.conversations.some((item) => item.id === conversationId) ? conversationId : null,
             artifactId: null,
             highlightedAlert: null,
-            view: connection.state === "disconnected" && device?.mode !== "device" ? "chat" : view,
+            projectId: !changed && view === "chat" && !conversationId ? state.projectId : null,
+            view: view === "project" || view === "projects" ||
+              (connection.state === "disconnected" && device?.mode !== "device") ? "chat" : view,
           };
         });
         if (connection.state === "connected" && (changed || before !== "connected")) void catchUp();
@@ -280,8 +296,21 @@ export const useStore = create<Store>((set, get) => {
 
     setView: (view) => get().navigate(() => set({ view })),
     openArtifact: (artifactId) => get().navigate(() => set({ artifactId })),
-    openConversation: (id) => get().navigate(() => {
-      set({ conversationId: id, artifactId: null, view: "chat" });
+    createProject: async (name, goal) => {
+      const started = generation;
+      const project = await get().attempt(() => api.createProject(name, goal));
+      if (!project || started !== generation) return;
+      flush();
+      if (!get().brain.projects.some((p) => p.id === project.id)) {
+        set(({ brain }) => ({ brain: reduce(brain, { type: "project_upserted", project }) }));
+      }
+      if (get().view === "projects") get().openProject(project.id);
+    },
+    openProject: (projectId) => get().navigate(() =>
+      set({ projectId, conversationId: null, artifactId: null, view: "project" })),
+    openConversation: (id, projectId = null) => get().navigate(() => {
+      if (id) projectId = get().brain.conversations.find((c) => c.id === id)?.project_id ?? projectId;
+      set({ conversationId: id, projectId, artifactId: null, view: "chat" });
       if (id) void get().loadConversation(id);
     }),
 
@@ -329,7 +358,11 @@ export const useStore = create<Store>((set, get) => {
     },
 
     sendChat: async (text, images = [], files = [], mode: ChatMode = "chat") => {
-      const { conversationId, device, connection, brain } = get();
+      const { conversationId, device, connection, brain, projectId } = get();
+      if (projectId && (connection?.state !== "connected" || answerer(connection, device) === "device")) {
+        get().notify("error", "Para trabajar en un proyecto necesitas usar el ordenador.");
+        return false;
+      }
       if (answerer(connection, device) === "device") return sendToDevice(text);
       const started = generation;
       let offline = false;
@@ -341,11 +374,15 @@ export const useStore = create<Store>((set, get) => {
             if (started !== generation) return undefined;
             flush();
           }
-          return await api.sendChat({ type: "send_chat", text, mode, images, files, ...(conversationId && { conversation_id: conversationId }) });
+          return await api.sendChat({
+            type: "send_chat", text, mode, images, files,
+            ...(conversationId ? { conversation_id: conversationId } : projectId && { project_id: projectId }),
+          });
         } catch (error) {
           // La conexión se ha perdido y aún no había aviso de ello.
           // El modelo del móvil no lee adjuntos: con ellos, el mensaje se queda sin enviar.
-          offline = images.length + files.length === 0 && device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
+          if (projectId && neverSent(error)) throw new Error("Para trabajar en un proyecto necesitas usar el ordenador.");
+          offline = !projectId && images.length + files.length === 0 && device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
           if (offline || started !== generation) return undefined;
           throw error;
         }
@@ -354,7 +391,10 @@ export const useStore = create<Store>((set, get) => {
       if (offline) return sendToDevice(text);
       if (!reply) return false;
       if (reply.run_id && hasPhotos(get().info)) askedHere(reply.run_id, reply.conversation_id);
-      if (!conversationId && !get().conversationId) get().openConversation(reply.conversation_id);
+      if (!conversationId && !get().conversationId && get().view === "chat" && get().projectId === projectId) {
+        flush();
+        get().openConversation(reply.conversation_id, projectId);
+      }
       return true;
     },
 

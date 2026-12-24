@@ -976,6 +976,7 @@ function McpEditor({
 }
 
 export function SettingsView() {
+  const pendingAlerts = useStore((s) => s.brain.alerts.filter((a) => a.status === "pending").length);
   const info = useStore((state) => state.info);
   const connection = useStore((state) => state.connection);
   const engineStatus = useStore((state) => state.brain.engine);
@@ -1711,6 +1712,11 @@ export function SettingsView() {
             disabled={saving}
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
+            <button type="button" className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg border border-line bg-card p-4 text-left hover:bg-hover"
+              onClick={() => useStore.getState().setView("proactive")}>
+              Centro Proactivo
+              <span className="text-sm text-soft">{pendingAlerts === 1 ? "1 aviso pendiente" : `${pendingAlerts} avisos pendientes`} ›</span>
+            </button>
             {info?.can_host === false && <Section title="Tu ordenador"><Computers settings /></Section>}
             <DeviceModelSection />
             <Section title="Apariencia">

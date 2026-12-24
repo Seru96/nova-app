@@ -1,6 +1,7 @@
 import { ComputerPicker } from "./Computers";
-import { Compass, Quill, Smartphone, Torch, Trash2 } from "./icons";
+import { Compass, Quill, Smartphone, Temple, Trash2 } from "./icons";
 import { type ReactNode, useState } from "react";
+import { projectSummary } from "../lib/projects";
 import { answerer } from "../lib/device";
 import type { EngineStatus } from "../lib/protocol";
 import { useStore } from "../store";
@@ -25,7 +26,9 @@ export function engineText(engine: EngineStatus): string {
 export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   const view = useStore((state) => state.view);
   const setView = useStore((state) => state.setView);
-  const conversations = useStore((state) => state.brain.conversations);
+  const brain = useStore((state) => state.brain);
+  const projectId = useStore((state) => state.projectId);
+  const openProject = useStore((state) => state.openProject);
   const conversationId = useStore((state) => state.conversationId);
   const openConversation = useStore((state) => state.openConversation);
   const deleteConversation = useStore((state) => state.deleteConversation);
@@ -47,23 +50,36 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           <Logo stroke={18} className="size-8 text-accent" />
           Nova
         </p>
-        <Item icon={<Quill size={20} aria-hidden />} active={view === "chat" && !conversationId} onClick={go(() => openConversation(null))}>
+        <Item icon={<Quill size={20} aria-hidden />} active={view === "chat" && !conversationId && !projectId} onClick={go(() => openConversation(null))}>
           Nueva conversación
         </Item>
-        <Item icon={<Torch size={20} aria-hidden />} active={view === "proactive"} onClick={go(() => setView("proactive"))}>
-          Centro Proactivo
+        <Item icon={<Temple size={20} aria-hidden />} active={view === "projects"} onClick={go(() => setView("projects"))}>
+          Proyectos
+        </Item>
+        <Item icon={<Compass size={20} aria-hidden />} active={view === "settings" || view === "proactive"} onClick={go(() => setView("settings"))}>
+          Ajustes
           {pending > 0 && (
             <span className="ml-auto rounded-full bg-fill px-2 text-xs leading-5 font-semibold text-fill-ink" aria-label={`${pending} avisos pendientes`}>
               {pending}
             </span>
           )}
         </Item>
-        <Item icon={<Compass size={20} aria-hidden />} active={view === "settings"} onClick={go(() => setView("settings"))}>
-          Ajustes
-        </Item>
       </div>
       <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
-        {conversations.map((conversation) =>
+        {brain.projects.slice(0, 5).map((p) => {
+          const { active, status } = projectSummary(brain, p.id);
+          return (
+            <li key={p.id}>
+              <Item active={projectId === p.id && (view === "project" || view === "chat")} onClick={go(() => openProject(p.id))}>
+                <Temple size={16} className="shrink-0 text-soft" aria-hidden />
+                <span className="truncate">{p.name}</span>
+                {active && <span className="ml-auto size-2 shrink-0 rounded-full bg-fill"><span className="sr-only">{status}</span></span>}
+              </Item>
+            </li>
+          );
+        })}
+        {brain.projects.length > 0 && <li aria-hidden className="my-3 border-t border-line" />}
+        {brain.conversations.filter((c) => !c.project_id).map((conversation) =>
           deleting === conversation.id ? (
             <li key={conversation.id} className="space-y-2 rounded-lg bg-hover p-3 text-sm">
               <p className="break-words">¿Borrar «{conversation.title}»?</p>
@@ -105,7 +121,7 @@ function Item({ icon, active, onClick, children }: { icon?: ReactNode; active: b
       type="button"
       aria-current={active ? "page" : undefined}
       onClick={onClick}
-      className={`flex min-h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-hover ${active ? "bg-hover font-medium" : ""}`}
+      className={`flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-hover ${active ? "bg-hover font-medium" : ""}`}
     >
       {icon}
       {children}

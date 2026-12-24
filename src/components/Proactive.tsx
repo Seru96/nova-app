@@ -35,6 +35,7 @@ export function Proactive() {
       <div className="mx-auto max-w-2xl space-y-10 px-5 py-6">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
+            <button className="min-h-11 text-sm text-soft hover:text-ink" onClick={() => setView("settings")}>‹ Ajustes</button>
             <h1 className="font-serif text-3xl">Centro Proactivo</h1>
             <p className="mt-1 text-sm text-soft">
               {watcher.running

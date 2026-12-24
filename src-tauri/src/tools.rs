@@ -27,6 +27,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
+mod project;
 mod office_files;
 mod shown_files;
 
@@ -181,6 +182,9 @@ díselo. Tras cada acción recibes la pantalla. Usa otra herramienta si puede ha
 
 /// Herramientas disponibles para un objetivo concreto.
 pub struct Toolbox {
+    pub project: Option<String>,
+    pub rules: String,
+    pub can_distribute: bool,
     pub workspace: PathBuf,
     /// Carpetas del usuario, resueltas, y si se pueden cambiar.
     folders: Vec<(PathBuf, bool)>,
@@ -208,6 +212,7 @@ impl Toolbox {
         // Sin un modelo que vea, la herramienta de pantalla solo daría errores.
         let computer = if brain.engines.vision().is_ok() { settings.computer.mode } else { ComputerMode::Off };
         let toolbox = Self {
+            project: None, rules: String::new(), can_distribute: false,
             workspace: clean_path(&workspace.canonicalize()?),
             folders,
             mail: !brain.store.accounts()?.is_empty(),
@@ -217,20 +222,21 @@ impl Toolbox {
         Ok((toolbox, problems))
     }
 
-    fn specs(&self) -> impl Iterator<Item = &'static Spec> {
+    fn specs(&self, depth: u32) -> impl Iterator<Item = &'static Spec> {
         FILES_AND_SHELL.iter().chain(if self.mail { MAIL } else { &[] })
+            .chain(self.project_specs(depth))
     }
 
-    pub fn names(&self) -> Vec<String> {
-        self.specs()
+    pub fn names(&self, depth: u32) -> Vec<String> {
+        self.specs(depth)
             .map(|spec| spec.name.to_string())
             .chain((self.computer != ComputerMode::Off).then(|| "computer".to_string()))
             .chain(self.mcp.iter().map(|tool| tool.name.clone()))
             .collect()
     }
 
-    pub fn describe(&self) -> String {
-        let mut lines: Vec<String> = self.specs().map(|spec| format!("- {} {}", spec.name, spec.usage)).collect();
+    pub fn describe(&self, depth: u32) -> String {
+        let mut lines: Vec<String> = self.specs(depth).map(|spec| format!("- {} {}", spec.name, spec.usage)).collect();
         if self.computer != ComputerMode::Off {
             let mode = if self.computer == ComputerMode::DryRun {
                 " Está en modo simulación: verás dónde actuarías, pero nada se pulsa de verdad."
@@ -292,6 +298,7 @@ impl Toolbox {
 
     pub async fn run(&self, name: &str, args: &Value, context: &ToolContext<'_>) -> Result<ToolOutput> {
         let text = match name {
+            "start_chats" | "read_chat" | "project_note" => context.project_tool(name, args).await?,
             "list_dir" => context.list_dir(args).await?,
             "read_file" => return context.read_file(args).await,
             "write_file" => context.write_file(args).await?,
@@ -328,7 +335,7 @@ impl Toolbox {
             "computer" if self.computer != ComputerMode::Off => return context.computer(args).await,
             _ => match self.mcp.iter().find(|tool| tool.name == name) {
                 Some(tool) => context.call_mcp(tool, args).await?,
-                None => bail!("No existe la herramienta «{name}». Disponibles: {}.", self.names().join(", ")),
+                None => bail!("No existe la herramienta «{name}». Disponibles: {}.", self.names(context.node.get().depth).join(", ")),
             },
         };
         Ok(ToolOutput::text(clip(&text, MAX_OUTPUT_CHARS)))
@@ -355,6 +362,7 @@ impl ToolContext<'_> {
 
     fn taint(&self) {
         self.state.tainted.store(true, Ordering::SeqCst);
+        self.record_exposure();
     }
 
     fn private(&self) -> bool {
@@ -363,6 +371,7 @@ impl ToolContext<'_> {
 
     fn mark_private(&self) {
         self.state.private.store(true, Ordering::SeqCst);
+        self.record_exposure();
     }
 
     /// Se consulta en cada acción: apagarlo hace efecto al momento.
@@ -499,6 +508,10 @@ impl ToolContext<'_> {
 
     async fn readable(&self, args: &Value) -> Result<PathBuf> {
         let path = self.resolve(args["path"].as_str().unwrap_or("."))?;
+        if path.starts_with(self.toolbox.workspace.join("proyectos")) {
+            self.state.inherit_exposure();
+            self.brain.store.expose(self.conversation_id)?;
+        }
         if !path.starts_with(&self.toolbox.workspace) {
             self.mark_private();
         }
@@ -631,6 +644,11 @@ impl ToolContext<'_> {
 
     async fn search_files(&self, args: &Value) -> Result<String> {
         let folder = self.readable(args).await?;
+        let projects = self.toolbox.workspace.join("proyectos");
+        if projects.starts_with(&folder) && projects.exists() {
+            self.state.inherit_exposure();
+            self.brain.store.expose(self.conversation_id)?;
+        }
         let pattern = text_arg(args, "pattern")?;
         let regex = regex::RegexBuilder::new(&pattern)
             .case_insensitive(true)
@@ -2186,6 +2204,7 @@ mod tests {
     #[test]
     fn the_closest_shared_folder_decides() {
         let toolbox = Toolbox {
+            project: None, rules: String::new(), can_distribute: false,
             workspace: "/trabajo".into(),
             folders: vec![("/casa/docs".into(), true), ("/casa/docs/legal".into(), false)],
             mail: false,

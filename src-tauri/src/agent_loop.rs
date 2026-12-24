@@ -40,6 +40,7 @@ const SHOWN_OUTPUT: usize = 3_000;
 /// Estado compartido por todos los nodos de un mismo objetivo.
 #[derive(Default)]
 pub struct RunState {
+    pub distributed: AtomicBool,
     pub image_declined: AtomicBool,
     /// Ha pedido una imagen: un SVG no le sirve.
     pub wants_picture: bool,
@@ -57,6 +58,14 @@ pub struct RunState {
     pub made: Notify,
     /// El último resultado del objetivo principal, aunque aún se esté repasando.
     pub draft: Mutex<Option<String>>,
+}
+
+impl RunState {
+    pub fn inherit_exposure(&self) {
+        self.tainted.store(true, Ordering::SeqCst);
+        self.private.store(true, Ordering::SeqCst);
+        self.mixed.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Un nodo vivo del árbol. Cada cambio se guarda y se difunde.
@@ -174,7 +183,23 @@ pub async fn resolve(
         if handed_over {
             return Ok("Aquí lo tienes.".into());
         }
-        let (toolbox, problems) = Toolbox::load(brain).await?;
+        let (mut toolbox, problems) = Toolbox::load(brain).await?;
+        let conversation = brain.store.conversation(conversation_id)?.context("No encuentro la conversación.")?;
+        toolbox.project = conversation.project_id;
+        let mut shared = String::new();
+        let mut project_tokens = 0;
+        if let Some(id) = &toolbox.project {
+            let window = brain.engines.interactive()?.context_window();
+            let project = crate::projects::context(brain, conversation_id, window)?;
+            if project.exposed {
+                state.inherit_exposure();
+            }
+            project_tokens = project.tokens();
+            toolbox.rules = project.rules;
+            shared = project.shared;
+            toolbox.can_distribute = conversation.task.is_none();
+            crate::projects::place(brain, id, conversation_id, &state).await?;
+        }
         for problem in problems {
             brain.notice(NoticeLevel::Error, problem);
         }
@@ -189,9 +214,10 @@ pub async fn resolve(
             memories: Arc::new(brain.recall(goal, 5).await),
             done_before: Arc::new(earlier_steps(brain, conversation_id, Some(run_id))?),
         };
-        let (mut earlier, images) = earlier_messages(brain, conversation_id, executor.editing_photo)?;
+        let (mut earlier, images) = earlier_messages(brain, conversation_id, executor.editing_photo, project_tokens)?;
         let (note, files) = attached_files(brain, conversation_id).await?;
         earlier.push_str(&note);
+        earlier.push_str(&shared);
         if !images.is_empty() || !files.is_empty() {
             // Una foto o un documento puede llevar escrito cualquier cosa.
             state.tainted.store(true, Ordering::SeqCst);
@@ -218,6 +244,11 @@ pub async fn resolve(
     };
 
     let made = state.artifacts.lock().unwrap().clone();
+    if state.tainted.load(Ordering::SeqCst) || state.private.load(Ordering::SeqCst) {
+        if let Err(error) = brain.store.expose(conversation_id) {
+            brain.notice(NoticeLevel::Error, format!("No he podido marcar la conversación. {error}"));
+        }
+    }
     let draft = state.draft.lock().unwrap().take();
     let said = match &outcome {
         Ok(result) => result.as_str(),
@@ -245,7 +276,7 @@ pub async fn resolve(
 
 /// Lo hablado antes, para entender «hazlo otra vez» o «el segundo», y las
 /// imágenes que acompañan al objetivo.
-fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool) -> Result<(String, Vec<ImageData>)> {
+fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool, project_tokens: usize) -> Result<(String, Vec<ImageData>)> {
     let engine = brain.engines.interactive()?;
     // Para editar basta el id. Evita mandar la referencia al chat en la nube antes del permiso.
     let sees = if editing {
@@ -253,7 +284,10 @@ fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool) -> Resu
     } else {
         engine.supports_vision() || brain.engines.vision().is_ok()
     };
-    let mut messages = history(brain, conversation_id, 2_500, sees, false)?;
+    let budget = if project_tokens == 0 { 2_500 } else {
+        (engine.context_window() / 2).saturating_sub(project_tokens).min(2_500)
+    };
+    let mut messages = history(brain, conversation_id, budget, sees, false)?;
     let images = messages.iter_mut().flat_map(|message| std::mem::take(&mut message.images)).collect();
     // El último del usuario es el propio objetivo. Detrás puede ir lo que Nova
     // empezó a contestar antes de ponerse a actuar.
@@ -431,9 +465,10 @@ impl Executor {
              - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
              la página o abre su portada.\n\
              - Si el usuario rechaza una acción, no busques otra forma de hacerla.\n\
-             - {places}{auto}\n\n{note}",
+             - {places}{auto}\n\n{note}{rules}",
+            rules = self.toolbox.rules,
             os = std::env::consts::OS,
-            tools = self.toolbox.describe(),
+            tools = self.toolbox.describe(depth),
             places = self.toolbox.describe_places(),
             note = context_note(&self.memories),
         )
@@ -469,7 +504,7 @@ impl Executor {
         node.update(|node| node.engine = engine.name());
         let system = self.system_prompt(goal.depth, settings.max_depth);
         let can_delegate = goal.depth < settings.max_depth;
-        let grammar = action_grammar(&self.toolbox.names(), can_delegate);
+        let grammar = action_grammar(&self.toolbox.names(goal.depth), can_delegate);
 
         let mut opening = format!("OBJETIVO: {}", goal.text);
         if !goal.context.trim().is_empty() {
@@ -606,7 +641,7 @@ impl Executor {
                     Some(format!(
                         "dices que algo no se puede, pero no has probado ninguna herramienta que lo haga. Tienes estas: \
                          {}. Prueba la que corresponda",
-                        self.toolbox.names().join(", ")
+                        self.toolbox.names(goal.depth).join(", ")
                     ))
                 } else if !last_step && !unseen && REMOTE_IMAGE.is_match(&result) {
                     unseen = true;
@@ -886,8 +921,8 @@ impl Executor {
                      COMPROBADOS, Nova los ha abierto: existen, tienen el formato que dice y el usuario ya los ve en el \
                      chat. No dudes de eso: create_document recibe Markdown y lo \
                      convierte, así que esa entrada es normal. Mira solo si el contenido cumple el objetivo. Responde solo con JSON: {{\"ok\":true,\"problem\":\"\"}} o \
-                     {{\"ok\":false,\"problem\":\"qué falta, en una frase\"}}.",
-                self.toolbox.names().join(", ")
+                     {{\"ok\":false,\"problem\":\"qué falta, en una frase\"}}.{}",
+                self.toolbox.names(goal.depth).join(", "), self.toolbox.rules
             ),
             messages: vec![EngineMessage {
                 images: if sees { goal.images.clone() } else { Vec::new() },
@@ -1278,7 +1313,7 @@ mod tests {
                             system: system.clone(),
                             messages: messages.clone(),
                             max_tokens: 1_000,
-                            format: OutputFormat::Json { grammar: action_grammar(&toolbox.names(), true) },
+                            format: OutputFormat::Json { grammar: action_grammar(&toolbox.names(0), true) },
                         };
                         reply = engine.generate(request, None, CancellationToken::new()).await?;
                     }

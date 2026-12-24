@@ -23,6 +23,9 @@ import type {
   ModelSearch,
   ModelSort,
   PairingInfo,
+  Project,
+  ProjectDetail,
+  FileUpload,
   SecretName,
   Settings,
   SettingsReply,
@@ -89,6 +92,21 @@ export const api = {
   deviceDelete: (id: string) => invoke<void>("device_delete", { id }),
   /** Pasa al ordenador lo hablado aquí. Sin `id`, todo lo que no sea privado. */
   deviceSync: (id?: string) => invoke<void>("device_sync", { id: id ?? null }),
+
+  projects: () => request<Project[]>("GET", "projects"),
+  project: (id: string) => request<ProjectDetail>("GET", `projects/${id}`),
+  createProject: (name: string, goal: string) => request<Project>("POST", "projects", { name, goal }),
+  updateProject: (id: string, changes: Partial<Pick<Project, "name" | "goal" | "instructions">>) =>
+    request<Project>("PUT", `projects/${id}`, changes),
+  deleteProject: (id: string, chats: boolean) =>
+    request("DELETE", `projects/${id}${chats ? "?conversations=true" : ""}`),
+  projectQueue: (id: string, action: "resume" | "stop") => request("POST", `projects/${id}/${action}`),
+  addNote: (id: string, text: string) => request<Project>("POST", `projects/${id}/notes`, { text }),
+  addProjectFile: (id: string, file: FileUpload) => request<Project>("POST", `projects/${id}/files`, file),
+  removeItem: (id: string, kind: "notes" | "files", item: string) =>
+    request<Project>("DELETE", `projects/${id}/${kind}/${item}`),
+  moveConversation: (id: string, project_id: string | null) =>
+    request<Conversation>("PUT", `conversations/${id}/project`, { project_id }),
 
   // Nodo Cerebro
   send: (message: ClientMessage) => invoke<void>("brain_send", { message }),

@@ -2,6 +2,7 @@ import { Computers } from "./components/Computers";
 import { Menu, X } from "./components/icons";
 import { useEffect, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
+import { Projects, ProjectHeader } from "./components/Projects";
 import { Chat } from "./components/Chat";
 import { Pairing } from "./components/Pairing";
 import { Proactive } from "./components/Proactive";
@@ -69,7 +70,8 @@ function Workspace() {
   useEffect(() => setChoosing(false), [connection?.state, computer]);
   const onDevice = answerer(connection, device) === "device";
   const paired = connection?.state === "connected" || connection?.state === "reconnecting";
-  const title = useStore((state) => state.brain.conversations.find((item) => item.id === state.conversationId)?.title);
+  const pending = useStore((s) => s.brain.alerts.some((a) => a.status === "pending"));
+  const projectId = useStore((s) => s.projectId);
   const artifact = useStore((state) => (state.artifactId ? state.brain.artifacts[state.artifactId] : undefined));
   const writing = useStore((state) => state.artifactId !== null && state.brain.writing.includes(state.artifactId));
   const [menu, setMenu] = useState(false);
@@ -98,16 +100,19 @@ function Workspace() {
 
       <div className="safe-top flex min-w-0 flex-1 flex-col">
         <header className={`flex min-h-12 items-center gap-1 architrave relative z-10 px-2 md:px-5 ${view === "chat" ? "" : "md:hidden"}`}>
-          <IconButton label="Abrir el menú" className="md:hidden" onClick={() => setMenu(true)}>
+          <IconButton label={pending ? "Abrir el menú, hay avisos pendientes" : "Abrir el menú"} className="relative min-h-11 min-w-11 md:hidden" onClick={() => setMenu(true)}>
             <Menu size={20} />
+            {pending && <span className="absolute top-1 right-1 size-2 rounded-full bg-fill" />}
           </IconButton>
-          <p className="truncate font-serif text-lg">
-            {view === "chat" ? (title ?? "Nueva conversación") : view === "settings" ? "Ajustes" : "Centro Proactivo"}
-          </p>
+          {view === "chat" ? <ProjectHeader /> : (
+            <p className="truncate font-serif text-lg">
+              {view === "settings" ? "Ajustes" : view === "proactive" ? "Centro Proactivo" : "Proyectos"}
+            </p>
+          )}
         </header>
         {connection?.state === "reconnecting" && (
           <p role="status" className="border-b border-line bg-hover px-5 py-2 text-sm">
-            {onDevice
+            {onDevice && !projectId
               ? `Sin conexión con ${name}. Mientras vuelve, contesta este ${device?.status.device}.`
               : `Sin conexión con ${name}. Reintentando… ${connection.error}`}
             {!onDevice && device?.mode === "auto" && ` ${device.status.detail ?? ""}`}
@@ -121,7 +126,9 @@ function Workspace() {
         )}
         <main className="min-h-0 flex-1">
           {view === "chat" ? (
-            <Chat />
+            <Chat key={projectId} />
+          ) : view === "projects" || view === "project" ? (
+            <Projects key={computer} />
           ) : view === "settings" ? (
             paired ? <SettingsView key={computer} /> : <DeviceSettings />
           ) : paired ? (

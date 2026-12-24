@@ -59,6 +59,10 @@ export function isImage(file: { name: string; type: string }): boolean {
 
 export function prepare(file: File): Promise<Attachment> {
   if (isImage(file)) return prepareImage(file);
+  return prepareFile(file);
+}
+
+export function prepareFile(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error ?? new Error("No se pudo leer el archivo"));

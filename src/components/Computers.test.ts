@@ -45,6 +45,7 @@ test("cambiar de equipo descarta la cola y vuelve a sincronizar incluso entre do
   const here = { id: "aquí", title: "", updated_at: "", on_device: true };
   useStore.setState({
     brain: { ...useStore.getState().brain, nodeName: "Mac", conversations: [here, { ...here, id: "allí", on_device: false }] },
+    view: "project", projectId: "viaje",
     conversationId: "allí", artifactId: "archivo", highlightedAlert: "aviso",
   });
   handlers.get("nova-event")!({ payload: { type: "conversation_upserted", conversation: { ...here, id: "tarde" } } });
@@ -57,7 +58,8 @@ test("cambiar de equipo descarta la cola y vuelve a sincronizar incluso entre do
   flush();
   expect(useStore.getState().brain.messages).not.toHaveProperty("allí");
   expect(useStore.getState()).toMatchObject({
-    conversationId: null, artifactId: null, highlightedAlert: null, brain: { nodeName: "", conversations: [here] },
+    view: "chat", projectId: null,
+    conversationId: null, artifactId: null, highlightedAlert: null, brain: { projects: [], nodeName: "", conversations: [here] },
   });
   expect(send).toHaveBeenCalledTimes(2);
   useStore.setState({ conversationId: here.id });
@@ -77,6 +79,22 @@ test("cambiar de equipo descarta la cola y vuelve a sincronizar incluso entre do
   handlers.get("nova-connection")!({ payload: { state: "connecting", computer: "b" } });
   expect(useStore.getState().device?.mode).toBe("auto");
   expect(useStore.getState().conversationId).toBe(here.id);
+  const local = vi.spyOn(api, "deviceSend");
+  useStore.getState().openConversation(null, "viaje");
+  expect(await useStore.getState().sendChat("Hola")).toBe(false);
+  expect(local).not.toHaveBeenCalled();
+  expect(useStore.getState().toasts.at(-1)?.message).toContain("ordenador");
+  useStore.setState({ connection: connected("b") });
+  const remote = vi.spyOn(api, "sendChat").mockRejectedValue("Sin conexión con el Nodo Cerebro");
+  expect(await useStore.getState().sendChat("Ruta")).toBe(false);
+  expect(remote).toHaveBeenCalledWith(expect.objectContaining({ project_id: "viaje", text: "Ruta" }));
+  expect(local).not.toHaveBeenCalled();
+  useStore.getState().openProject("viaje");
+  handlers.get("nova-event")!({ payload: { type: "project_deleted", project_id: "viaje" } });
+  flush();
+  expect(useStore.getState()).toMatchObject({ view: "projects", projectId: null });
+  handlers.get("nova-connection")!({ payload: connected("a") });
+  expect(useStore.getState().view).toBe("chat");
   stop();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
