@@ -691,6 +691,8 @@ mod worker {
                 assert!(answer.to_lowercase().contains("luna"));
                 println!("{:?}", engine.memory().unwrap());
             }
+            // Con el modelo todavía en la GPU, llama.cpp aborta al terminar el proceso.
+            engine.unload().await;
         }
     }
 }
