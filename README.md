@@ -134,6 +134,14 @@ el ratón y el teclado.
 
 La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.
 
+## Crear imágenes
+
+Pídele a Nova «hazme una imagen de un búho en la nieve». Desde el iPhone necesitas el ordenador conectado.
+En **Ajustes › Imágenes** puedes instalar FLUX.2 klein 4B (5,3 GB, Windows x64 o Mac con Apple Silicon y macOS 26 o posterior)
+o guardar una clave de OpenAI o Gemini. Automático prefiere el motor instalado. La nube puede cobrarte
+por imagen y Nova te pide permiso de serie. «Nada sale del equipo» bloquea la nube.
+El original queda en la subcarpeta `Imágenes/` de tu carpeta de trabajo.
+
 ## Seguridad
 
 - Tokens y claves se guardan en el llavero del sistema.

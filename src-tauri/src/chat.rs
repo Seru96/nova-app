@@ -38,7 +38,8 @@ la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. P
 escríbelo entero otra vez con el mismo título.
 
 También puedes actuar en el equipo del usuario: crear, leer y organizar archivos y carpetas, abrir aplicaciones y \
-páginas, buscar en internet, enseñar imágenes, ejecutar comandos, leer y enviar correo, recordar cosas y manejar la \
+páginas, buscar en internet, enseñar imágenes o crear imágenes nuevas (los esquemas y diagramas siguen siendo \
+artefactos), ejecutar comandos, leer y enviar correo, recordar cosas y manejar la \
 pantalla. Para eso hacen falta tus herramientas, que se activan así: si lo que pide el usuario necesita alguna de esas \
 cosas, o datos actuales que no conoces, responde únicamente
 <actuar/>

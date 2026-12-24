@@ -171,6 +171,39 @@ pub async fn download(
     cancel: &CancellationToken,
     on_progress: impl Fn(Progress) + Send + Sync,
 ) -> Result<()> {
+    checked(http, url, destination, cancel, on_progress, None).await
+}
+
+async fn verify(path: &Path, expected: &str, cancel: &CancellationToken) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut file = File::open(path).await?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        check_cancelled(cancel)?;
+        let n = file.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    drop(file);
+    let actual: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if actual != expected {
+        remove_if_exists(path).await?;
+        bail!("El SHA-256 no coincide. Se ha borrado el archivo. Vuelve a descargarlo.");
+    }
+    Ok(())
+}
+
+pub async fn checked(
+    http: &Client,
+    url: &str,
+    destination: &Path,
+    cancel: &CancellationToken,
+    on_progress: impl Fn(Progress) + Send + Sync,
+    sha: Option<&str>,
+) -> Result<()> {
     let url = validate_download_url(url)?;
     let paths = DownloadPaths::new(destination);
     let mut progress = ProgressReporter::new(on_progress);
@@ -184,6 +217,9 @@ pub async fn download(
                 "La ruta de destino existe y no es un archivo"
             );
 
+            if let Some(expected) = sha {
+                verify(destination, expected, cancel).await?;
+            }
             progress.finish(metadata.len(), Some(metadata.len()));
             return Ok(());
         }
@@ -208,11 +244,11 @@ pub async fn download(
     loop {
         check_cancelled(cancel)?;
 
-        let resume = load_resume_state(&paths).await?;
+        let resume = load_resume_state(&paths, sha.is_none()).await?;
 
         high_water = high_water.max(resume.received);
 
-        let outcome = download_attempt(http, &url, &paths, &resume, cancel, &mut progress).await?;
+        let outcome = download_attempt(http, &url, &paths, &resume, cancel, &mut progress, sha.is_none()).await?;
 
         match outcome {
             AttemptOutcome::Complete { received, total } => {
@@ -234,7 +270,9 @@ pub async fn download(
                     );
                 }
 
-                if !has_gguf_header(&paths.part).await? {
+                if let Some(expected) = sha {
+                    verify(&paths.part, expected, cancel).await?;
+                } else if !has_gguf_header(&paths.part).await? {
                     paths.clear().await?;
                     bail!(INVALID_GGUF);
                 }
@@ -294,6 +332,7 @@ async fn download_attempt<F>(
     resume: &ResumeState,
     cancel: &CancellationToken,
     progress: &mut ProgressReporter<F>,
+    gguf: bool,
 ) -> Result<AttemptOutcome>
 where
     F: Fn(Progress) + Send + Sync,
@@ -304,10 +343,9 @@ where
         .timeout(REQUEST_TIMEOUT);
 
     if resume.received > 0 {
+        request = request.header(RANGE, format!("bytes={}-", resume.received));
         if let Some(etag) = resume.etag.as_ref() {
-            request = request
-                .header(RANGE, format!("bytes={}-", resume.received))
-                .header(IF_RANGE, etag.clone());
+            request = request.header(IF_RANGE, etag.clone());
         }
     }
 
@@ -474,10 +512,10 @@ where
     let mut magic = [0u8; 4];
     let mut magic_len = 0usize;
 
-    if start >= GGUF_MAGIC.len() as u64 {
+    if gguf && start >= GGUF_MAGIC.len() as u64 {
         magic.copy_from_slice(GGUF_MAGIC);
         magic_len = GGUF_MAGIC.len();
-    } else if start > 0 {
+    } else if gguf && start > 0 {
         let mut existing = File::open(&paths.part)
             .await
             .context("No se pudo leer la cabecera del modelo parcial")?;
@@ -535,7 +573,7 @@ where
 
         last_data = Instant::now();
 
-        if magic_len < GGUF_MAGIC.len() {
+        if gguf && magic_len < GGUF_MAGIC.len() {
             let count = (GGUF_MAGIC.len() - magic_len).min(chunk.len());
 
             magic[magic_len..magic_len + count].copy_from_slice(&chunk[..count]);
@@ -585,7 +623,7 @@ where
         });
     }
 
-    if magic_len < GGUF_MAGIC.len() || &magic != GGUF_MAGIC {
+    if gguf && (magic_len < GGUF_MAGIC.len() || &magic != GGUF_MAGIC) {
         drop(file);
         paths.clear().await?;
 
@@ -621,7 +659,7 @@ where
     Ok(AttemptOutcome::Complete { received, total })
 }
 
-async fn load_resume_state(paths: &DownloadPaths) -> Result<ResumeState> {
+async fn load_resume_state(paths: &DownloadPaths, gguf: bool) -> Result<ResumeState> {
     let metadata = match fs::symlink_metadata(&paths.part).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -655,7 +693,7 @@ async fn load_resume_state(paths: &DownloadPaths) -> Result<ResumeState> {
 
     let etag = read_etag(&paths.etag).await?;
 
-    if etag.is_none() {
+    if gguf && etag.is_none() {
         // Sin un validador fuerte no es seguro añadir datos al parcial.
         paths.clear().await?;
 
@@ -665,7 +703,7 @@ async fn load_resume_state(paths: &DownloadPaths) -> Result<ResumeState> {
         });
     }
 
-    if !has_valid_magic_prefix(&paths.part, size).await? {
+    if gguf && !has_valid_magic_prefix(&paths.part, size).await? {
         paths.clear().await?;
 
         return Ok(ResumeState {
@@ -1495,6 +1533,22 @@ mod tests {
                 total: Some(model.len() as u64),
             })
         );
+    }
+
+    #[tokio::test]
+    async fn sha_replaces_the_header_check_and_removes_bad_downloads() {
+        let server = MockServer::start(Scenario::InvalidGguf).await;
+        let directory = TestDirectory::new().await;
+        let path = directory.destination();
+        let http = test_client();
+        let cancel = CancellationToken::new();
+        let url = server.url();
+        let result = checked(&http, &url, &path, &cancel, |_| {}, Some("incorrecto")).await;
+        assert!(result.unwrap_err().to_string().contains("SHA-256"));
+        assert!(!path.exists() && !DownloadPaths::new(&path).part.exists());
+        let hash = "1d3f4cd5cbdf04c0f64accd358003e05031b6ade8b966f2af9d7cac5443f28d6";
+        checked(&http, &url, &path, &cancel, |_| {}, Some(hash)).await.unwrap();
+        assert!(path.exists());
     }
 
     #[tokio::test]

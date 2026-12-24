@@ -6,7 +6,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  KeyRound,
   Link2,
   LogOut,
   Monitor,
@@ -36,12 +35,13 @@ import type {
 import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
 import { DeviceModelSection } from "./DeviceModel";
+import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
+import { actionsClass, controlClass, InlineConfirmation, SecretField } from "./SettingsFields";
 import {
   Button,
   Field,
   IconButton,
-  inputClass,
   Section,
   Spinner,
   Toggle,
@@ -141,11 +141,9 @@ const dateFormat = new Intl.DateTimeFormat("es-ES", {
   timeStyle: "short",
 });
 
-const controlClass = `${inputClass} w-full min-w-0`;
 const gridClass = "grid min-w-0 gap-4 sm:grid-cols-2";
 const rowClass =
   "flex min-w-0 flex-wrap items-center justify-between gap-3";
-const actionsClass = "flex flex-wrap items-center gap-2";
 const dividerClass = "space-y-4 border-t border-line pt-5";
 const hintClass = "text-sm leading-5 text-soft";
 const headingClass = "text-sm font-semibold text-ink";
@@ -469,173 +467,6 @@ function CopyableText({
           {value}
         </code>
         <CopyButton value={value} />
-      </div>
-    </div>
-  );
-}
-
-function InlineConfirmation({
-  label,
-  question,
-  confirmLabel,
-  onConfirm,
-  disabled = false,
-}: {
-  label: string;
-  question: string;
-  confirmLabel: string;
-  onConfirm: () => Promise<boolean>;
-  disabled?: boolean;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  async function confirm() {
-    setBusy(true);
-
-    try {
-      if (await onConfirm()) {
-        setConfirming(false);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (!confirming) {
-    return (
-      <Button
-        type="button"
-        variant="ghost"
-        disabled={disabled}
-        onClick={() => setConfirming(true)}
-      >
-        {label}
-      </Button>
-    );
-  }
-
-  return (
-    <div className="w-full min-w-0 space-y-3">
-      <p className="text-sm leading-5 text-warn">{question}</p>
-
-      <div className={actionsClass}>
-        <Button
-          type="button"
-          variant="danger"
-          disabled={busy || disabled}
-          onClick={confirm}
-        >
-          {confirmLabel}
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={busy}
-          onClick={() => setConfirming(false)}
-        >
-          Cancelar
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function SecretField({
-  label,
-  name,
-  saved,
-  onSaved,
-}: {
-  label: string;
-  name: SecretName;
-  saved: boolean;
-  onSaved: (name: SecretName, saved: boolean) => void;
-}) {
-  const attempt = useStore((state) => state.attempt);
-  const notify = useStore((state) => state.notify);
-
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function save(next: string): Promise<boolean> {
-    setBusy(true);
-
-    try {
-      const success = await attempt(async () => {
-        await api.saveSecret(name, next);
-        return true;
-      });
-
-      if (!success) {
-        return false;
-      }
-
-      setValue("");
-      onSaved(name, next !== "");
-
-      notify(
-        "info",
-        next === "" ? "Clave borrada." : "Clave guardada.",
-      );
-
-      return true;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="min-w-0 space-y-2">
-      <Field
-        label={label}
-        hint={
-          saved ? (
-            <span className="inline-flex items-center gap-1 text-good">
-              <Check size={14} />
-              Guardada
-            </span>
-          ) : (
-            "Sin guardar"
-          )
-        }
-      >
-        <input
-          type="password"
-          autoComplete="new-password"
-          autoCapitalize="none"
-          spellCheck={false}
-          placeholder={
-            saved ? "Escribe una nueva para sustituirla" : "Introduce la clave"
-          }
-          value={value}
-          disabled={busy}
-          onChange={(event) => setValue(event.currentTarget.value)}
-          className={controlClass}
-        />
-      </Field>
-
-      <div className={actionsClass}>
-        <Button
-          type="button"
-          variant="secondary"
-          icon={<KeyRound size={16} />}
-          disabled={busy || !value.trim()}
-          onClick={() => save(value.trim())}
-        >
-          {saved ? "Sustituir" : "Guardar clave"}
-        </Button>
-
-        {saved && (
-          <InlineConfirmation
-            label="Borrar clave"
-            question="¿Quieres borrar la clave guardada?"
-            confirmLabel="Borrar"
-            disabled={busy}
-            onConfirm={() => save("")}
-          />
-        )}
       </div>
     </div>
   );
@@ -1147,6 +978,7 @@ export function SettingsView() {
   const info = useStore((state) => state.info);
   const connection = useStore((state) => state.connection);
   const engineStatus = useStore((state) => state.brain.engine);
+  const protocol = useStore((state) => state.brain.protocol);
   const downloads = useStore((state) => state.brain.downloads);
   const accounts = useStore((state) => state.brain.accounts);
   const attempt = useStore((state) => state.attempt);
@@ -1352,7 +1184,7 @@ export function SettingsView() {
     const previous = previousDownloads.current;
 
     const finished = Object.entries(downloads).some(
-      ([id, progress]) => progress.done && !previous[id]?.done,
+      ([id, progress]) => id !== "images-local" && progress.done && !previous[id]?.done,
     );
 
     previousDownloads.current = Object.fromEntries(
@@ -2242,6 +2074,15 @@ export function SettingsView() {
                 </details>
               </div>
             </Section>
+
+            {protocol >= 5 && draft.images && (
+              <ImagesSection
+                images={draft.images}
+                reply={reply}
+                onChange={(images) => updateDraft({ images })}
+                onSaved={secretSaved}
+              />
+            )}
 
             <Section title="Agente">
               <div className="min-w-0 space-y-5">

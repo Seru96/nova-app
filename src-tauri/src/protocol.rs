@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// 2: los mensajes del chat admiten imágenes. 3: también archivos. 4: el modelo se
 /// elige desde el chat (`models/choices`).
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {

@@ -74,6 +74,10 @@ const FILES_AND_SHELL: &[Spec] = &[
                 navegador, «url» abre una página y «path» abre un archivo o una carpeta. Solo con «app» abre la aplicación.",
     },
     Spec {
+        name: "create_image",
+        usage: r#"{"title":"…","prompt":"…","shape":"square|landscape|portrait"}: inventa una imagen nueva. Descríbela con detalle en el idioma del usuario. Para fotos que ya existen usa show_image."#,
+    },
+    Spec {
         name: "show_image",
         usage: "{\"title\":\"…\",\"url\":\"https://…\"}: descarga una imagen y se la enseña al usuario en el chat. En vez de «url» \
                 admite «path», para una imagen del equipo, o «search», para buscar una foto libre por palabras.",
@@ -297,6 +301,7 @@ impl Toolbox {
             "run_command" => context.run_command(args).await?,
             "http_get" => context.http_get(args).await?,
             "open" => context.open(args).await?,
+            "create_image" => return context.create_image(args).await,
             "show_image" => return context.show_image(args).await,
             "show_file" => return context.show_file(args).await,
             "create_artifact" => return context.create_artifact(args).await,
@@ -882,6 +887,48 @@ impl ToolContext<'_> {
     }
 
     // ---------------------------------------------------------- Artefactos ---
+
+    async fn create_image(&self, args: &Value) -> Result<ToolOutput> {
+        use crate::images;
+        use std::io::Write;
+
+        let plan = images::plan(self.brain).map_err(|error| {
+            anyhow::anyhow!("{error} Díselo tal cual y termina; no busques una foto en su lugar.")
+        })?;
+        let title = text_arg(args, "title")?;
+        let prompt = text_arg(args, "prompt")?;
+        let shape = args["shape"].as_str().unwrap_or("square");
+        let folder = self.resolve("Imágenes")?;
+        if folder != self.toolbox.workspace.join("Imágenes") || self.is_own_data(&folder) {
+            bail!("Revisa la carpeta Imágenes de tu espacio de trabajo.");
+        }
+        if let Some((question, detail)) = plan.approval(&prompt, self.exposed()) {
+            self.approve(&question, &detail).await?;
+        }
+        let bytes = images::create(self.brain, &plan, &prompt, shape, self.cancel).await?;
+        let picture = prepare_picture(bytes.clone()).await?;
+        let id = new_id();
+        let extension = image::guess_format(&bytes)?.extensions_str()[0];
+        std::fs::create_dir_all(&folder)?;
+        if clean_path(&folder.canonicalize()?) != folder {
+            bail!("Ha cambiado la carpeta Imágenes.");
+        }
+        let label: String = title.chars().filter(|c| c.is_alphanumeric() || matches!(*c, ' ' | '-' | '_')).take(48).collect();
+        let path = folder.join(format!("{}-{id}.{extension}", label.trim()));
+        std::fs::File::create_new(&path)?.write_all(&bytes)?;
+        let text = format!("{}×{} píxeles · {} · {}. El usuario ya la ve en el chat.",
+            picture.width, picture.height, plan.provider, path.display());
+        self.show(Artifact {
+            id, conversation_id: self.conversation_id.into(), title, kind: ArtifactKind::Image,
+            language: None, content: picture.data_url, preview: None, path: Some(path.display().to_string()),
+            external: false, updated_at: Utc::now(),
+        }, Some((&path, &bytes)))?;
+        let image = self.model_sees().then_some(picture.for_model);
+        if image.is_some() {
+            self.taint();
+        }
+        Ok(ToolOutput { text, image })
+    }
 
     async fn show_image(&self, args: &Value) -> Result<ToolOutput> {
         let given = |name: &str| args[name].as_str().map(str::trim).filter(|text| !text.is_empty());
@@ -1633,6 +1680,57 @@ mod tests {
         let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         address
+    }
+
+    #[tokio::test]
+    async fn generated_pictures_require_consent_and_keep_both_originals() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::sync::atomic::AtomicUsize;
+        let count = Arc::new(AtomicUsize::new(0));
+        let requests = count.clone();
+        let server = axum::Router::new().route("/v1/images/generations", axum::routing::post(move || {
+            requests.fetch_add(1, Ordering::SeqCst);
+            async {
+                let png = pictures::testing::png(20, 20, [1, 2, 3, 255]);
+                axum::Json(serde_json::json!({"data":[{"b64_json":STANDARD.encode(png)}]}))
+            }
+        }));
+        let base = serve(server).await;
+        let create = call("create_image", serde_json::json!({"title":"Nieve","prompt":"Búho nevado","shape":"square"}));
+        let setup = |replies: &[&str], skip| {
+            let test = automatic(replies);
+            test.brain.settings.write().unwrap().images.cloud_without_asking = skip;
+            test.brain.secrets.set("openai_api_key", "prueba").unwrap();
+            *test.brain.images.endpoint.lock().unwrap() = Some(base.clone());
+            test
+        };
+        let test = setup(&[&create, END, OK], false);
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        run(&test, "Crea una imagen").await;
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let question = asked.lock().unwrap()[0].clone();
+        assert_eq!(question.question, "¿Creo esta imagen con OpenAI? Puede costar dinero.");
+        let detail = question.detail.unwrap();
+        assert!(detail.contains("Búho nevado") && detail.contains("0,01 $"));
+
+        let test = setup(&[&create, &create, END, OK], true);
+        let asked = answer_all(&test, InterventionAnswer::Approve);
+        run(&test, "Crea dos imágenes").await;
+        assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        let pair = artifacts(&test);
+        assert_eq!(pair.len(), 2);
+        assert_eq!(pair[0].title, pair[1].title);
+        assert_ne!(pair[0].path, pair[1].path);
+        for item in pair {
+            assert!(Path::new(&item.path.unwrap()).is_file());
+        }
+
+        let get = call("http_get", serde_json::json!({"url":format!("{}/pagina", serve(picture_server()).await)}));
+        let test = setup(&[&get, &create, END, OK], true);
+        let asked = answer_all(&test, InterventionAnswer::Approve);
+        run(&test, "Lee y crea").await;
+        assert!(asked.lock().unwrap().iter().any(|q| q.question.contains("Puede costar dinero")));
     }
 
     fn picture_server() -> axum::Router {
