@@ -343,7 +343,11 @@ impl Bridge {
                 }
                 let mut text = message.content;
                 for artifact in self.brain.store.artifacts(&message.conversation_id)? {
-                    let icon = if artifact.kind == ArtifactKind::Image { "🖼️" } else { "📄" };
+                    let icon = match artifact.kind {
+                        ArtifactKind::Image => "🖼️",
+                        ArtifactKind::Sheet => "📊",
+                        _ => "📄",
+                    };
                     text = text.replace(
                         &format!("[[artifact:{}]]", artifact.id),
                         &format!("{icon} {} (ábrelo en la app)", artifact.title),

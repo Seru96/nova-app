@@ -17,6 +17,48 @@ use xml::{Document, Element};
 const MAX_UNPACKED: u64 = 300_000_000;
 const MAX_PARTS: usize = 10_000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Word,
+    Pdf,
+    Sheet,
+}
+
+/// Un archivo hecho y lo que conviene saber de él.
+pub struct Made {
+    pub bytes: Vec<u8>,
+    pub notes: Vec<String>,
+}
+
+impl Format {
+    pub fn parse(extension: &str) -> Option<Self> {
+        Some(match extension.to_lowercase().as_str() {
+            "docx" => Self::Word,
+            "pdf" => Self::Pdf,
+            "xlsx" | "xlsm" => Self::Sheet,
+            _ => return None,
+        })
+    }
+
+    /// Convierte Markdown en un archivo. De Excel solo se usan las tablas.
+    pub fn render(self, content: &str, title: &str, landscape: bool) -> Result<Made> {
+        Ok(match self {
+            Self::Word => Made { bytes: compose::create(content, title, landscape)?, notes: Vec::new() },
+            Self::Pdf => {
+                let (bytes, missing) = pdf::create(content, title, landscape)?;
+                let list: String = missing.iter().take(20).map(|character| format!(" {character}")).collect();
+                let notes = if missing.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![format!("El PDF no puede llevar estos símbolos y se han quitado:{list}. En Word sí se verían.")]
+                };
+                Made { bytes, notes }
+            }
+            Self::Sheet => book::from_markdown(content, title)?,
+        })
+    }
+}
+
 /// Un documento de Office es un ZIP con piezas XML dentro.
 #[derive(Default)]
 pub struct Package {

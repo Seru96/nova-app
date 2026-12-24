@@ -3,7 +3,7 @@
 use super::calc::{canonical, evaluate, for_file};
 use super::sheet::{column_name, is_date, load, name_of, Cell, Sheet, Value};
 use super::xml::{Document, Element, Node};
-use super::{shorten, Package};
+use super::{shorten, Made, Package};
 use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
 use rust_xlsxwriter::{Chart, ChartType, Color, Format, FormatAlign, FormatBorder, Formula, Workbook};
@@ -341,12 +341,6 @@ fn inherit_formats(sheet: &mut Sheet, first: u32) {
             cell.format = common.get(column).cloned().unwrap_or_default();
         }
     }
-}
-
-/// Libro terminado y lo que conviene contarle al modelo.
-pub struct Made {
-    pub bytes: Vec<u8>,
-    pub notes: Vec<String>,
 }
 
 pub fn create(args: &Json) -> Result<Made> {

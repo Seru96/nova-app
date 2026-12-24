@@ -25,6 +25,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
+mod office_files;
+
 const MAX_READ_BYTES: u64 = 2_000_000;
 const MAX_OUTPUT_CHARS: usize = 16_000;
 const MAX_DOWNLOAD: usize = 3_000_000;
@@ -85,6 +87,32 @@ const FILES_AND_SHELL: &[Spec] = &[
     Spec {
         name: "edit_file",
         usage: "{\"path\":\"archivo\",\"old\":\"texto exacto\",\"new\":\"texto\"}: cambia un fragmento que aparece una sola vez.",
+    },
+    Spec {
+        name: "create_document",
+        usage: "{\"path\":\"informe.docx\",\"content\":\"# Título\\n\\nTexto en Markdown\"}: crea un Word (.docx) o un PDF (.pdf) \
+                con títulos, listas, tablas y enlaces, sin tener Office. Una línea \\newpage pasa de página y \
+                \"landscape\":true lo pone en horizontal. En vez de «content» admite «from», para pasar otro archivo a Word o PDF.",
+    },
+    Spec {
+        name: "edit_document",
+        usage: "{\"path\":\"informe.docx\",\"changes\":[{\"old\":\"texto exacto\",\"new\":\"texto\"}]}: cambia un Word sin perder \
+                su formato. Cada cambio puede ser también {\"after\":\"texto de un párrafo\",\"content\":\"Markdown\"}, para añadir \
+                detrás, o {\"append\":\"Markdown\"}, para añadir al final.",
+    },
+    Spec {
+        name: "create_spreadsheet",
+        usage: "{\"path\":\"gastos.xlsx\",\"sheets\":[{\"name\":\"Gastos\",\"rows\":[[\"Concepto\",\"Importe\"],[\"Luz\",80.5],\
+                [\"Agua\",30],[\"Total\",\"=SUM(B2:B3)\"]],\"formats\":{\"B\":\"euro\"}}]}: crea un Excel. Los números van sin \
+                comillas ni símbolos y las fechas como 2026-01-31. Formatos por columna: euro, dollar, percent, integer, \
+                decimal, date, text. Una hoja admite \"chart\":{\"type\":\"column|bar|line|pie\",\"title\":\"…\",\"labels\":\"A\",\
+                \"values\":\"B\"}.",
+    },
+    Spec {
+        name: "edit_spreadsheet",
+        usage: "{\"path\":\"gastos.xlsx\",\"sheet\":\"Gastos\",\"cells\":{\"B2\":95,\"C2\":\"=B2*1.21\"},\"append\":[[\"Gas\",40]]}: \
+                cambia celdas y añade filas al final (antes del total) sin tocar lo demás. También admite \"formats\" y \
+                \"add_sheet\":{\"name\":\"…\",\"rows\":[…]}.",
     },
     Spec {
         name: "search_files",
@@ -234,6 +262,10 @@ impl Toolbox {
             "read_file" => return context.read_file(args).await,
             "write_file" => context.write_file(args).await?,
             "edit_file" => context.edit_file(args).await?,
+            "create_document" => context.create_document(args).await?,
+            "edit_document" => context.edit_document(args).await?,
+            "create_spreadsheet" => context.create_spreadsheet(args).await?,
+            "edit_spreadsheet" => context.edit_spreadsheet(args).await?,
             "search_files" => context.search_files(args).await?,
             "run_command" => context.run_command(args).await?,
             "http_get" => context.http_get(args).await?,
@@ -467,6 +499,9 @@ impl ToolContext<'_> {
     }
 
     async fn write_file(&self, args: &Value) -> Result<String> {
+        if let Some(done) = self.office_instead(args, false).await {
+            return done;
+        }
         let content = args["content"].as_str().context("falta el argumento «content»")?;
         let path = self.writable(&text_arg(args, "path")?, content).await?;
         write_text(&path, content).await?;
@@ -474,6 +509,9 @@ impl ToolContext<'_> {
     }
 
     async fn edit_file(&self, args: &Value) -> Result<String> {
+        if let Some(done) = self.office_instead(args, true).await {
+            return done;
+        }
         let old = args["old"].as_str().filter(|old| !old.is_empty()).context("falta el argumento «old»")?;
         let new = args["new"].as_str().context("falta el argumento «new»")?;
         let path = self.writable(&text_arg(args, "path")?, new).await?;
@@ -820,22 +858,25 @@ impl ToolContext<'_> {
 
     /// El mismo título en la misma conversación es una versión nueva.
     fn publish(&self, title: String, kind: ArtifactKind, language: Option<String>, content: String) -> Result<()> {
-        let store = &self.brain.store;
-        let id = store
+        let id = self
+            .brain
+            .store
             .artifacts(self.conversation_id)?
             .into_iter()
-            .find(|artifact| artifact.title == title)
+            .find(|artifact| artifact.title == title && !artifact.kind.is_file())
             .map_or_else(new_id, |artifact| artifact.id);
-        let artifact = Artifact {
-            id: id.clone(),
-            conversation_id: self.conversation_id.into(),
-            title,
-            kind,
-            language,
-            content,
-            updated_at: Utc::now(),
-        };
+        let conversation_id = self.conversation_id.into();
+        self.show(Artifact { id, conversation_id, title, kind, language, content, updated_at: Utc::now() }, None)
+    }
+
+    /// Guarda el artefacto, con su archivo si lo tiene, y lo enseña.
+    fn show(&self, artifact: Artifact, file: Option<(&Path, &[u8])>) -> Result<()> {
+        let store = &self.brain.store;
+        let id = artifact.id.clone();
         store.save_artifact(&artifact)?;
+        if let Some((path, bytes)) = file {
+            store.save_file(&id, path, bytes)?;
+        }
         self.brain.emit(ServerEvent::ArtifactStarted { artifact: Artifact { content: String::new(), ..artifact.clone() } });
         self.brain.emit(ServerEvent::ArtifactCompleted { artifact });
         let mut shown = self.state.artifacts.lock().unwrap();
@@ -1452,6 +1493,68 @@ mod tests {
         let history = crate::chat::history(&test.brain, &shown[0].conversation_id, 10_000).unwrap();
         let text = &history.last().unwrap().text;
         assert!(text.contains("«Mac mini»") && !text.contains("base64"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn office_documents_are_written_shown_and_edited() {
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let word = call("create_document", json(r##"{"path":"informe","content":"# Informe\n\nCuesta **10 €**."}"##));
+        let edit = call("edit_document", json(r#"{"path":"informe.docx","changes":[{"old":"10 €","new":"12 €"}]}"#));
+        let pdf = call("create_document", json(r#"{"path":"informe.pdf","from":"informe.docx"}"#));
+        let sheet = call(
+            "create_spreadsheet",
+            json(r#"{"path":"g.xlsx","sheets":[{"name":"Gastos","rows":[["Concepto","Importe"],["Luz",80.5],["Total","=SUM(B2:B2)"]],"formats":{"B":"euro"}}]}"#),
+        );
+        let add = call("edit_spreadsheet", json(r#"{"path":"g.xlsx","append":[["Agua",19.5]]}"#));
+        let read = call("read_file", json(r#"{"path":"g.xlsx"}"#));
+        let by_text = call("write_file", json(r#"{"path":"nota.docx","content":"Hola"}"#));
+        let wrong = call("write_file", json(r#"{"path":"g.xlsx","content":"a;b"}"#));
+        let no_pdf = call("edit_document", json(r#"{"path":"informe.pdf","old":"a","new":"b"}"#));
+        let test = TestBrain::new(&[&word, &edit, &pdf, &sheet, &add, &read, &by_text, &wrong, &no_pdf, END, OK]);
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        let steps = run(&test, "Haz un informe").await;
+        assert!(steps[..7].iter().all(|step| step.ok == Some(true)), "{steps:?}");
+        assert!(asked.lock().unwrap().is_empty(), "lo nuevo y lo suyo no se pregunta");
+        assert!(steps[5].output.as_ref().unwrap().contains("| 4 | Total | 100 `=SUM(B2:B3)` |"), "{steps:?}");
+        assert!(steps[7].output.as_ref().unwrap().contains("create_spreadsheet"));
+        assert!(steps[8].output.as_ref().unwrap().contains("no se puede modificar"));
+
+        let shown = artifacts(&test);
+        let titles: Vec<_> = shown.iter().map(|artifact| (artifact.title.as_str(), artifact.kind)).collect();
+        use ArtifactKind::{Pdf, Sheet, Word};
+        assert_eq!(titles, [("informe.docx", Word), ("informe.pdf", Pdf), ("g.xlsx", Sheet), ("nota.docx", Word)]);
+        assert!(shown[0].content.contains("12 €") && shown[1].content.contains("12 €"));
+        assert!(shown[2].content.contains(r#"["100,00 €"]"#), "{}", shown[2].content);
+        let (path, bytes) = test.brain.store.file(&shown[1].id).unwrap().unwrap();
+        assert!(bytes.starts_with(b"%PDF") && std::fs::read(path).unwrap() == bytes);
+        let left: Vec<_> = std::fs::read_dir(test.folder.path().join("workspace")).unwrap().collect();
+        assert_eq!(left.len(), 4, "sin archivos a medias: {left:?}");
+
+        let history = crate::chat::history(&test.brain, &shown[0].conversation_id, 10_000).unwrap();
+        let text = &history.last().unwrap().text;
+        assert!(text.contains("g.xlsx, que el usuario") && text.contains("Agua | 19,50 €"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn documents_of_the_user_need_a_yes() {
+        let edit = call("edit_document", serde_json::json!({ "path": "suyo.docx", "old": "uno", "new": "dos" }));
+        let again = call("create_document", serde_json::json!({ "path": "suyo.docx", "content": "otro" }));
+        for (answer, expected) in
+            [(InterventionAnswer::Approve, "otro"), (InterventionAnswer::Reject { reason: None }, "Tengo uno")]
+        {
+            let approved = matches!(answer, InterventionAnswer::Approve);
+            let test = TestBrain::new(&[&edit, &again, END, OK]);
+            let path = test.folder.path().join("workspace/suyo.docx");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, crate::office::compose::create("Tengo uno", "t", false).unwrap()).unwrap();
+            let asked = answer_all(&test, answer);
+            run(&test, "Cámbialo").await;
+            let asked = asked.lock().unwrap();
+            // Una vez cambiado con permiso, ya es una versión de Nova.
+            assert_eq!(asked.len(), if approved { 1 } else { 2 });
+            assert!(asked[0].question.contains("modificar") && asked[0].detail.as_ref().unwrap().contains("dos"));
+            assert!(crate::documents::read(&path).await.unwrap().unwrap().contains(expected));
+        }
     }
 
     #[test]

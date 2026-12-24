@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 const SCHEMA: &str = "
@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS artifacts (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   updated_at INTEGER NOT NULL, json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS artifact_files (
+  artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, bytes BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_by_path ON artifact_files(path);
 CREATE TABLE IF NOT EXISTS agent_nodes (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -232,6 +237,65 @@ impl Store {
             "SELECT json FROM artifacts WHERE conversation_id = ?1 ORDER BY updated_at, rowid",
             [conversation_id],
         )
+    }
+
+    pub fn artifact(&self, id: &str) -> Result<Option<Artifact>> {
+        Ok(self.all("SELECT json FROM artifacts WHERE id = ?1", [id])?.into_iter().next())
+    }
+
+    /// El documento tal como quedó, para descargarlo aunque luego se mueva.
+    pub fn save_file(&self, artifact_id: &str, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO artifact_files(artifact_id, path, bytes) VALUES (?1, ?2, ?3)
+             ON CONFLICT(artifact_id) DO UPDATE SET path = ?2, bytes = ?3",
+            params![artifact_id, path.to_string_lossy(), bytes],
+        )?;
+        Ok(())
+    }
+
+    pub fn file(&self, artifact_id: &str) -> Result<Option<(PathBuf, Vec<u8>)>> {
+        let found = self
+            .db()
+            .query_row("SELECT path, bytes FROM artifact_files WHERE artifact_id = ?1", [artifact_id], |row| {
+                Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
+            })
+            .optional()?;
+        Ok(found)
+    }
+
+    pub fn file_path(&self, artifact_id: &str) -> Result<Option<String>> {
+        let found = self
+            .db()
+            .query_row("SELECT path FROM artifact_files WHERE artifact_id = ?1", [artifact_id], |row| row.get(0))
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Artefacto de la conversación que enseña ese archivo.
+    pub fn file_artifact(&self, conversation_id: &str, path: &Path) -> Result<Option<String>> {
+        let found = self
+            .db()
+            .query_row(
+                "SELECT artifact_id FROM artifact_files JOIN artifacts ON artifacts.id = artifact_id
+                 WHERE conversation_id = ?1 AND path = ?2",
+                params![conversation_id, path.to_string_lossy()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Nova escribió ese archivo y sigue exactamente igual.
+    pub fn wrote_file(&self, path: &Path, bytes: &[u8]) -> Result<bool> {
+        let found = self
+            .db()
+            .query_row(
+                "SELECT 1 FROM artifact_files WHERE path = ?1 AND bytes = ?2",
+                params![path.to_string_lossy(), bytes],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     // ------------------------------------------------------------- Agentes ---

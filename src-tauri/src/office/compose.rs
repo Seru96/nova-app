@@ -291,17 +291,13 @@ fn push_text(run: &mut Element, text: &str) {
 
 // -------------------------------------------------------------- Documento ---
 
-pub struct Page {
-    pub landscape: bool,
-}
-
 /// Documento nuevo, listo para abrir en Word.
-pub fn create(content: &str, title: &str, page: &Page) -> Result<Vec<u8>> {
+pub fn create(content: &str, title: &str, landscape: bool) -> Result<Vec<u8>> {
     let blocks = markdown::parse(content);
     if blocks.is_empty() {
         bail!("El documento está vacío.");
     }
-    let (width, height) = if page.landscape { (16_838, 11_906) } else { (11_906, 16_838) };
+    let (width, height) = if landscape { (16_838, 11_906) } else { (11_906, 16_838) };
     let mut composer = Composer {
         headings: (1..=4).map(|level| format!("Heading{level}")).collect(),
         title: Some("Title".into()),
@@ -330,7 +326,7 @@ pub fn create(content: &str, title: &str, page: &Page) -> Result<Vec<u8>> {
         section = section.child(el("w:footerReference").with("w:type", "default").with("r:id", id));
     }
     let mut size = el("w:pgSz").with("w:w", width.to_string()).with("w:h", height.to_string());
-    if page.landscape {
+    if landscape {
         size.set("w:orient", "landscape");
     }
     let margin = MARGIN.to_string();
@@ -908,10 +904,9 @@ mod tests {
     use super::super::word;
     use super::*;
 
-    const PAGE: Page = Page { landscape: false };
 
     fn new(content: &str) -> Vec<u8> {
-        create(content, "Prueba", &PAGE).unwrap()
+        create(content, "Prueba", false).unwrap()
     }
 
     fn replace(old: &str, new: &str) -> Change {

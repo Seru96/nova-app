@@ -196,6 +196,43 @@ pub fn read(bytes: &[u8]) -> Result<String> {
     Ok(describe(&sheets))
 }
 
+/// Las celdas como se verían en Excel, para enseñarlas en el chat. De un libro
+/// muy grande solo va el principio.
+pub fn grid(sheets: &[Sheet]) -> serde_json::Value {
+    const ROWS: u32 = 300;
+    const COLUMNS: u32 = 40;
+    const SHEETS: usize = 20;
+    let shown = sheets.iter().take(SHEETS).map(|sheet| {
+        let (rows, columns) = sheet.size();
+        let mut lines = vec![vec![serde_json::Value::from(""); columns.min(COLUMNS) as usize]; rows.min(ROWS) as usize];
+        for ((row, column), cell) in &sheet.cells {
+            let Some(place) = lines.get_mut(*row as usize).and_then(|line| line.get_mut(*column as usize)) else { continue };
+            let text: String = shown(cell).chars().take(500).collect();
+            // Los números van aparte para alinearlos a la derecha.
+            *place = match cell.value {
+                Value::Number(_) | Value::Date(_) => serde_json::json!([text]),
+                _ => text.into(),
+            };
+        }
+        serde_json::json!({ "name": sheet.name, "rows": lines, "total": [rows, columns] })
+    });
+    serde_json::json!({ "sheets": shown.collect::<Vec<_>>(), "more": sheets.len().saturating_sub(SHEETS) })
+}
+
+/// Lo mismo que [`grid`], en texto para el modelo.
+pub fn grid_text(grid: &str) -> String {
+    let grid: serde_json::Value = serde_json::from_str(grid).unwrap_or_default();
+    let mut lines = Vec::new();
+    for sheet in grid["sheets"].as_array().into_iter().flatten() {
+        lines.push(format!("Hoja «{}»:", sheet["name"].as_str().unwrap_or_default()));
+        for row in sheet["rows"].as_array().into_iter().flatten() {
+            let cells = row.as_array().into_iter().flatten().map(|cell| cell[0].as_str().or(cell.as_str()).unwrap_or_default());
+            lines.push(cells.collect::<Vec<_>>().join(" | "));
+        }
+    }
+    lines.join("\n")
+}
+
 pub fn describe(sheets: &[Sheet]) -> String {
     let mut out = String::new();
     for sheet in sheets {

@@ -200,6 +200,20 @@ impl RemoteClient {
     }
 
     pub async fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let response = self.respond(method, path, body).await?;
+        let text = response.text().await?;
+        Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) })
+    }
+
+    /// Un archivo, sin pasar por JavaScript.
+    pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
+        let response = self.respond("GET", path, None).await?;
+        let bytes =
+            response.bytes().await.map_err(|error| anyhow!("La descarga se ha cortado: {}", root_cause(&error)))?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn respond(&self, method: &str, path: &str, body: Option<Value>) -> Result<reqwest::Response> {
         let (url, token) = {
             let guard = self.session.lock().unwrap();
             let session = guard.as_ref().context("Sin conexión con el Nodo Cerebro")?;
@@ -215,15 +229,12 @@ impl RemoteClient {
             .await
             .map_err(|error| anyhow!("Sin conexión con el Nodo Cerebro: {}", root_cause(&error)))?;
         let status = response.status();
-        let text = response.text().await?;
-        let value =
-            if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
         if status.is_success() {
-            Ok(value)
-        } else {
-            let message = value["error"].as_str().map(str::to_string);
-            Err(anyhow!(message.unwrap_or_else(|| format!("El Nodo Cerebro ha respondido {status}"))))
+            return Ok(response);
         }
+        let reply: Value = serde_json::from_str(&response.text().await?).unwrap_or_default();
+        let message = reply["error"].as_str().map(str::to_string);
+        Err(anyhow!(message.unwrap_or_else(|| format!("El Nodo Cerebro ha respondido {status}"))))
     }
 
     pub fn send(&self, message: Value) -> Result<()> {
