@@ -10,7 +10,7 @@ use crate::protocol::*;
 use crate::secrets::Secrets;
 use crate::settings::Settings;
 use crate::store::Store;
-use crate::{agent_loop, chat, email, proactive_watcher};
+use crate::{agent_loop, attachments, chat, email, proactive_watcher};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use std::collections::HashMap;
@@ -167,8 +167,8 @@ impl Brain {
         match message {
             ClientMessage::Ping => self.emit(ServerEvent::Pong),
             ClientMessage::Sync => self.emit(ServerEvent::Snapshot { snapshot: Box::new(self.snapshot()?) }),
-            ClientMessage::SendChat { conversation_id, text, mode } => {
-                self.send_chat(conversation_id, &text, mode)?;
+            ClientMessage::SendChat { conversation_id, text, mode, images } => {
+                self.send_chat(conversation_id, &text, mode, &images)?;
             }
             ClientMessage::CancelRun { run_id } => self.cancel_run(&run_id),
             ClientMessage::AnswerIntervention { intervention_id, answer } => {
@@ -186,15 +186,27 @@ impl Brain {
     }
 
     /// Guarda el mensaje y arranca la respuesta. Devuelve la conversación.
-    pub fn send_chat(self: &Arc<Self>, conversation_id: Option<String>, text: &str, mode: ChatMode) -> Result<String> {
+    pub fn send_chat(
+        self: &Arc<Self>,
+        conversation_id: Option<String>,
+        text: &str,
+        mode: ChatMode,
+        images: &[String],
+    ) -> Result<String> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && images.is_empty() {
             bail!("El mensaje está vacío.");
         }
+        if !images.is_empty() {
+            // Mejor avisar antes de enviar que contestar como si no hubiera imagen.
+            self.engines.interactive()?;
+            self.engines.vision()?;
+        }
+        let images = attachments::read(images)?;
         let now = Utc::now();
         let mut conversation = match &conversation_id {
             Some(id) => self.store.conversation(id)?.context("Esa conversación ya no existe.")?,
-            None => Conversation { id: new_id(), title: chat::title_from(text), updated_at: now },
+            None => Conversation { id: new_id(), title: chat::title_from(if text.is_empty() { "Imagen" } else { text }), updated_at: now },
         };
         if self.runs.lock().unwrap().values().any(|run| run.conversation_id == conversation.id) {
             bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
@@ -208,11 +220,12 @@ impl Brain {
             conversation_id: conversation.id.clone(),
             role: Role::User,
             content: text.into(),
+            images: images.iter().map(|image| image.info.clone()).collect(),
             run_id: None,
             error: None,
             created_at: now,
         };
-        self.store.save_message(&message)?;
+        self.store.save_message_with_images(&message, &images)?;
         self.emit(ServerEvent::MessageCompleted { message });
 
         let run_id = new_id();
@@ -221,7 +234,7 @@ impl Brain {
             run_id.clone(),
             Run { conversation_id: conversation.id.clone(), cancel: cancel.clone() },
         );
-        let (brain, conversation_id, goal) = (Arc::clone(self), conversation.id.clone(), text.to_string());
+        let (brain, conversation_id, goal) = (Arc::clone(self), conversation.id.clone(), chat::text_or_note(text, images.len()));
         tokio::spawn(async move {
             // En su propia tarea, para que un fallo interno no deje el objetivo
             // marcado como activo para siempre.

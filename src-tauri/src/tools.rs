@@ -1048,7 +1048,7 @@ mod tests {
 
     async fn run(test: &TestBrain, goal: &str) -> Vec<AgentStep> {
         let mut events = test.brain.subscribe();
-        let conversation = test.brain.send_chat(None, goal, ChatMode::Agent).unwrap();
+        let conversation = test.brain.send_chat(None, goal, ChatMode::Agent, &[]).unwrap();
         wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
         test.brain.store.nodes_of_conversation(&conversation).unwrap().remove(0).steps
     }

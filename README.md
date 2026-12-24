@@ -43,6 +43,11 @@ recomienda una versión según la gráfica, la RAM y el disco.
 | Híbrida | Lo complejo del chat y los agentes, al proveedor que elijas. |
 | Nube | El chat y los agentes. |
 
+Se pueden adjuntar hasta 6 imágenes por mensaje: con el botón, pegándolas o
+arrastrándolas; en el iPhone y el iPad, también con la cámara. Un modelo local
+necesita su archivo `mmproj` (**Ajustes → Modelo**). En modo híbrido, si el local
+no entiende imágenes, van a la API junto con esa conversación.
+
 El correo se analiza siempre con el modelo local, salvo que actives lo contrario.
 
 Con Claude se usa `claude-opus-5-6`, que exige retención de datos de 30 días en

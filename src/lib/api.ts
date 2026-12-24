@@ -44,6 +44,7 @@ export const api = {
   conversation: (id: string) => request<ConversationDetail>("GET", `conversations/${id}`),
   sendChat: (message: Extract<ClientMessage, { type: "send_chat" }>) =>
     request<{ conversation_id: string }>("POST", "messages", message),
+  image: (id: string) => request<{ jpeg_base64: string }>("GET", `images/${id}`),
   post: (message: ClientMessage) => request<void>("POST", "messages", message),
   settings: () => request<SettingsReply>("GET", "settings"),
   saveSettings: (settings: Settings) => request<SettingsReply>("PUT", "settings", settings),
