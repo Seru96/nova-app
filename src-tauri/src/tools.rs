@@ -139,7 +139,8 @@ const FILES_AND_SHELL: &[Spec] = &[
     Spec {
         name: "create_artifact",
         usage: "{\"title\":\"…\",\"kind\":\"code|document|html|email|diagram\",\"language\":\"\",\"content\":\"…\"}: muestra \
-                un documento, código, página, SVG o diagrama Mermaid en el panel lateral, sin guardarlo como archivo.",
+                un documento, código, página, esquema en SVG o diagrama Mermaid en el panel lateral, sin guardarlo como archivo. Para una \
+                imagen, un logo o un icono usa create_image.",
     },
     Spec {
         name: "remember",
@@ -601,6 +602,7 @@ impl ToolContext<'_> {
             return done;
         }
         let content = args["content"].as_str().context("falta el argumento «content»")?;
+        self.refuse_svg(is_svg(content))?;
         let path = self.writable(&text_arg(args, "path")?, content).await?;
         write_text(&path, content).await?;
         let shown = self.show_written(&path, content, false)?;
@@ -892,6 +894,35 @@ impl ToolContext<'_> {
 
     // ---------------------------------------------------------- Artefactos ---
 
+    /// Falta el modelo de imágenes: se ofrece instalarlo en vez de dar otra cosa.
+    async fn offer_images(&self) -> Result<ToolOutput> {
+        use crate::images;
+        const NOTHING_ELSE: &str = "Termina aquí: no busques una foto ni hagas un SVG en su lugar.";
+        if !images::installing(self.brain) {
+            let detail = "Para crear imágenes hace falta el modelo de imágenes. Es gratis, ocupa 5,3 GB y funciona en este \
+                          equipo. También puedes usar OpenAI o Gemini, de pago, en Ajustes › Imágenes.";
+            if let Err(error) = self.approve("¿Instalo el modelo de imágenes?", detail).await {
+                self.state.image_declined.store(true, Ordering::SeqCst);
+                bail!("{error} Dile que puede instalarlo en Ajustes › Imágenes. {NOTHING_ELSE}");
+            }
+            if !images::installing(self.brain) {
+                images::start(self.brain)?;
+            }
+        }
+        Ok(ToolOutput::text(format!(
+            "La imagen no está hecha: el modelo de imágenes se está descargando. Dile que lo ve en Ajustes › Imágenes y que \
+             vuelva a pedir la imagen cuando termine. {NOTHING_ELSE}"
+        )))
+    }
+
+    /// Un modelo de texto tiende a dibujar en SVG lo que le piden como imagen.
+    fn refuse_svg(&self, svg: bool) -> Result<()> {
+        if self.state.wants_picture && svg {
+            bail!("El usuario quiere una imagen, no un SVG. Usa create_image. Si no se puede crear, di por qué y termina.");
+        }
+        Ok(())
+    }
+
     async fn create_image(&self, args: &Value) -> Result<ToolOutput> {
         use crate::images;
         use std::io::Write;
@@ -904,9 +935,11 @@ impl ToolContext<'_> {
         let shape = args["shape"].as_str();
         let catalog = images::Catalog::load(self.brain, self.conversation_id)?;
         let sources = catalog.select(args.get("from"))?;
-        let plan = images::plan(self.brain).map_err(|error| {
-            anyhow::anyhow!("{error} Díselo tal cual y termina; no busques una foto en su lugar.")
-        })?;
+        let plan = match images::plan(self.brain) {
+            Ok(plan) => plan,
+            Err(_) if images::can_install(self.brain) => return self.offer_images().await,
+            Err(error) => bail!("{error} Díselo tal cual y termina; no busques una foto ni hagas un SVG en su lugar."),
+        };
         let from_photo = sources.iter().any(|s| s.photo);
         let image_sources = sources.iter().map(|s| s.id.clone()).collect();
         let folder = self.resolve("Imágenes")?;
@@ -1087,6 +1120,7 @@ impl ToolContext<'_> {
             return Ok(ToolOutput::text(self.create_document(&args).await?));
         }
         let kind = ArtifactKind::parse(args["kind"].as_str().unwrap_or("document"));
+        self.refuse_svg(args["content"].as_str().is_some_and(is_svg))?;
         if kind == ArtifactKind::Image {
             // Un modelo puede pedirlo así: lo que trae es la dirección o la ruta.
             let content = ["url", "path", "content"]
@@ -1302,6 +1336,12 @@ pub fn describe_email(email: &EmailMessage) -> String {
         email.subject,
         email.body
     )
+}
+
+/// Un dibujo en SVG, también dentro de un bloque de Markdown. Una página que lleva uno no cuenta.
+fn is_svg(content: &str) -> bool {
+    let start: String = content.chars().take(400).collect::<String>().to_lowercase();
+    start.contains("<svg") && !start.contains("<html") && !start.contains("<body")
 }
 
 /// Los tipos que un modelo se inventa para `create_artifact`.
@@ -1843,6 +1883,17 @@ mod tests {
         assert_eq!(question.question, "¿Creo esta imagen con OpenAI? Puede costar dinero.");
         let detail = question.detail.unwrap();
         assert!(detail.contains("Búho nevado") && detail.contains("0,01 $"));
+
+        // Un SVG no vale como imagen, salvo que lo pidan.
+        let svg = call("create_artifact", serde_json::json!({"title":"Búho","kind":"diagram","content":"<svg></svg>"}));
+        let test = setup(&[&svg, &create, END, OK], true);
+        run(&test, "Hazme un icono de un búho").await;
+        let made = artifacts(&test);
+        assert_eq!(made.iter().map(|item| item.kind).collect::<Vec<_>>(), [ArtifactKind::Image]);
+        assert_eq!(count.swap(0, Ordering::SeqCst), 1);
+        let test = setup(&[&svg, END, OK], true);
+        run(&test, "Hazme un icono de un búho en SVG").await;
+        assert_eq!(artifacts(&test)[0].kind, ArtifactKind::Diagram);
 
         let test = setup(&[&create, &create, END, OK], true);
         let asked = answer_all(&test, InterventionAnswer::Approve);

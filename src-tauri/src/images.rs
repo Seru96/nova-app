@@ -463,6 +463,16 @@ pub fn plan(brain: &Brain) -> Result<Plan> {
     choose(brain, brain.settings(), supported() && installed(&root(brain)), supported())
 }
 
+/// Solo falta descargar el motor local: ni está ni se ha elegido la nube.
+pub fn can_install(brain: &Brain) -> bool {
+    let source = brain.settings().images.source;
+    supported() && !installed(&root(brain)) && matches!(source, ImageSource::Local | ImageSource::Auto)
+}
+
+pub fn installing(brain: &Brain) -> bool {
+    brain.images.download.lock().unwrap().is_some()
+}
+
 pub fn status(brain: &Brain) -> Value {
     let supported = supported();
     let local = supported && installed(&root(brain));
