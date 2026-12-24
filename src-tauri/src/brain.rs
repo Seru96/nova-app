@@ -119,7 +119,7 @@ impl Brain {
     pub fn config_changed(&self) {
         self.mailboxes.lock().unwrap().clear();
         self.config_version.send_modify(|version| *version += 1);
-        self.emit(ServerEvent::EngineStatus { status: self.engines.status() });
+        self.emit(ServerEvent::EngineStatus { status: self.engine_status() });
     }
 
     // ------------------------------------------------------------- Eventos ---
@@ -137,6 +137,12 @@ impl Brain {
         self.emit(ServerEvent::Notice { level, message: message.into() });
     }
 
+    pub fn engine_status(&self) -> crate::protocol::EngineStatus {
+        let mut status = self.engines.status();
+        status.can_redesign = Some(crate::images::plan(self).is_ok());
+        status
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
         let settings = self.settings();
         let mut interventions: Vec<Intervention> =
@@ -150,7 +156,7 @@ impl Brain {
             interventions,
             alerts: self.store.alerts()?,
             accounts: self.store.accounts()?,
-            engine: self.engines.status(),
+            engine: self.engine_status(),
             watcher: self.watcher_status(),
             active_runs: self.runs.lock().unwrap().keys().cloned().collect(),
         })
@@ -207,12 +213,25 @@ impl Brain {
         if text.is_empty() && attachments.is_empty() {
             bail!("El mensaje está vacío.");
         }
-        // Mejor avisar antes de enviar que contestar como si no hubiera adjuntos.
+        let mut without_vision = false;
         if !attachments.images.is_empty() {
             self.engines.interactive()?;
-            self.engines.vision()?;
+            if let Err(vision) = self.engines.vision() {
+                if let Err(reason) = crate::images::plan(self) {
+                    bail!("{vision} {reason}");
+                }
+                without_vision = true;
+            }
         }
-        let act = mode == ChatMode::Agent
+        let follow_up = crate::intent::image_follow_up(text)
+            && conversation_id
+                .as_deref()
+                .map(|id| self.store.artifacts(id))
+                .transpose()?
+                .is_some_and(|items| items.iter().any(crate::images::generated));
+        let act = without_vision
+            || follow_up
+            || mode == ChatMode::Agent
             || crate::intent::is_order(text, !attachments.is_empty())
             || !chat::fits(self, conversation_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());

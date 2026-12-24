@@ -49,7 +49,25 @@ pub fn prepare(bytes: &[u8]) -> Result<Picture> {
     Ok(Picture { data_url, width, height, for_model })
 }
 
-fn decode(bytes: &[u8]) -> Result<DynamicImage> {
+pub fn reference(bytes: &[u8], local: bool) -> Result<(Vec<u8>, f64)> {
+    let image = decode(bytes)?;
+    let ratio = f64::from(image.width()) / f64::from(image.height());
+    let image = if local {
+        let (w, h) = edit_size(ratio);
+        image.resize_exact(w, h, FilterType::Lanczos3)
+    } else {
+        shrink(&image, SHOWN_SIDE)
+    };
+    Ok((jpeg(&image, 92)?, ratio))
+}
+
+// Cuadrícula de 16 px. Redondear hacia abajo respeta el límite incluso en panorámicas.
+pub fn edit_size(ratio: f64) -> (u32, u32) {
+    let side = |r: f64| ((62.5 * r.sqrt()).floor() as u32).clamp(1, 3906) * 16;
+    (side(ratio), side(1.0 / ratio))
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);

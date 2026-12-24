@@ -75,7 +75,7 @@ const FILES_AND_SHELL: &[Spec] = &[
     },
     Spec {
         name: "create_image",
-        usage: r#"{"title":"…","prompt":"…","shape":"square|landscape|portrait"}: inventa una imagen nueva. Descríbela con detalle en el idioma del usuario. Para fotos que ya existen usa show_image."#,
+        usage: r#"{"title":"…","prompt":"…","shape":"square|landscape|portrait","from":"id"}: Crea imágenes en el idioma del usuario. Si la foto está en el chat usa from (id o lista de 1 a 3 ids). Sin from inventas una imagen. «Otra versión» parte de la original con otra propuesta. «En esa, cambia…» parte de la última creada. Omite shape salvo petición expresa. En prompt explica qué cambia y qué conservas. En una habitación conserva encuadre, perspectiva, paredes, techo, ventanas, puertas y proporciones. Cambia muebles, textiles, colores, luz y decoración según lo pedido. Si falta estilo, elige uno y dilo sin preguntar."#,
     },
     Spec {
         name: "show_image",
@@ -892,20 +892,36 @@ impl ToolContext<'_> {
         use crate::images;
         use std::io::Write;
 
+        if self.state.image_declined.load(Ordering::SeqCst) {
+            bail!("El usuario ha rechazado la creación. No lo intentes con otro proveedor.");
+        }
+        let title = text_arg(args, "title")?;
+        let prompt = text_arg(args, "prompt")?;
+        let shape = args["shape"].as_str();
+        let catalog = images::Catalog::load(self.brain, self.conversation_id)?;
+        let sources = catalog.select(args.get("from"))?;
         let plan = images::plan(self.brain).map_err(|error| {
             anyhow::anyhow!("{error} Díselo tal cual y termina; no busques una foto en su lugar.")
         })?;
-        let title = text_arg(args, "title")?;
-        let prompt = text_arg(args, "prompt")?;
-        let shape = args["shape"].as_str().unwrap_or("square");
+        let from_photo = sources.iter().any(|s| s.photo);
+        let image_sources = sources.iter().map(|s| s.id.clone()).collect();
         let folder = self.resolve("Imágenes")?;
         if folder != self.toolbox.workspace.join("Imágenes") || self.is_own_data(&folder) {
             bail!("Revisa la carpeta Imágenes de tu espacio de trabajo.");
         }
-        if let Some((question, detail)) = plan.approval(&prompt, self.exposed()) {
-            self.approve(&question, &detail).await?;
+        let approval = if sources.is_empty() {
+            plan.approval(&prompt, self.exposed())
+        } else {
+            let labels = sources.iter().map(|s| catalog.describe(s)).collect::<Vec<_>>().join("\n");
+            plan.edit_approval(&labels, &prompt)
+        };
+        if let Some((question, detail)) = approval {
+            self.approve(&question, &detail).await.inspect_err(|_| {
+                self.state.image_declined.store(true, Ordering::SeqCst);
+            })?;
         }
-        let bytes = images::create(self.brain, &plan, &prompt, shape, self.cancel).await?;
+        let references = sources.iter().map(|s| s.bytes(self.brain)).collect::<Result<Vec<_>>>()?;
+        let bytes = images::create(self.brain, &plan, &prompt, shape, references, self.cancel).await?;
         let picture = prepare_picture(bytes.clone()).await?;
         let id = new_id();
         let extension = image::guess_format(&bytes)?.extensions_str()[0];
@@ -916,14 +932,38 @@ impl ToolContext<'_> {
         let label: String = title.chars().filter(|c| c.is_alphanumeric() || matches!(*c, ' ' | '-' | '_')).take(48).collect();
         let path = folder.join(format!("{}-{id}.{extension}", label.trim()));
         std::fs::File::create_new(&path)?.write_all(&bytes)?;
-        let text = format!("{}×{} píxeles · {} · {}. El usuario ya la ve en el chat.",
-            picture.width, picture.height, plan.provider, path.display());
-        self.show(Artifact {
-            id, conversation_id: self.conversation_id.into(), title, kind: ArtifactKind::Image,
-            language: None, content: picture.data_url, preview: None, path: Some(path.display().to_string()),
-            external: false, created_in: Some(self.run_id.into()), updated_at: Utc::now(),
-        }, Some((&path, &bytes)))?;
-        let image = self.model_sees().then_some(picture.for_model);
+        let text = format!(
+            "Imagen {} · {}×{} píxeles · {} · {}. El usuario ya la ve en el chat.",
+            catalog.short(&id),
+            picture.width,
+            picture.height,
+            plan.provider,
+            path.display()
+        );
+        self.show(
+            Artifact {
+                id,
+                conversation_id: self.conversation_id.into(),
+                title,
+                kind: ArtifactKind::Image,
+                language: None,
+                content: picture.data_url,
+                preview: None,
+                path: Some(path.display().to_string()),
+                image_sources,
+                from_photo,
+                external: false,
+                created_in: Some(self.run_id.into()),
+                updated_at: Utc::now(),
+            },
+            Some((&path, &bytes)),
+        )?;
+        let image = self
+            .brain
+            .engines
+            .interactive()
+            .is_ok_and(|engine| engine.supports_vision() && (!from_photo || engine.is_local()))
+            .then_some(picture.for_model);
         if image.is_some() {
             self.taint();
         }
@@ -1076,6 +1116,8 @@ impl ToolContext<'_> {
             content,
             preview: None,
             path: None,
+            image_sources: Vec::new(),
+            from_photo: false,
             external: false,
             created_in: None,
             updated_at: Utc::now(),
@@ -1681,6 +1723,90 @@ mod tests {
         let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         address
+    }
+
+    #[tokio::test]
+    async fn edits_use_only_this_chat_and_require_explicit_permission() {
+        use crate::attachments::Attachments;
+        use crate::images::Catalog;
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use serde_json::json;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let requests = calls.clone();
+        let base = serve(axum::Router::new().route(
+            "/{*path}",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                requests.lock().unwrap().push(body);
+                async {
+                    let png = pictures::testing::png(40, 30, [1, 2, 3, 255]);
+                    axum::Json(json!({"data":[{"b64_json":STANDARD.encode(png)}]}))
+                }
+            }),
+        ))
+        .await;
+        for approve in [false, true] {
+            let input = STANDARD.encode(pictures::testing::png(40, 30, [9, 8, 7, 255]));
+            let attached = Attachments::read(vec![input], vec![]).await.unwrap();
+            let id = attached.images[0].info.id.clone();
+            let short = &id[..8];
+            let edit = call("create_image", json!({"title":"Salón","prompt":"Conserva las ventanas","from":short}));
+            let test = automatic(&[&edit, END, OK]);
+            test.brain.settings.write().unwrap().images.cloud_without_asking = true;
+            test.brain.settings.write().unwrap().engine.cloud_provider = crate::settings::CloudProvider::Gemini;
+            test.brain.secrets.set("openai_api_key", "prueba").unwrap();
+            *test.brain.images.endpoint.lock().unwrap() = Some(base.clone());
+            assert_eq!(test.brain.snapshot().unwrap().engine.can_redesign, Some(true));
+            let asked = answer_all(
+                &test,
+                if approve { InterventionAnswer::Approve } else { InterventionAnswer::Reject { reason: None } },
+            );
+            let mut events = test.brain.subscribe();
+            let chat = test.brain.send_chat(None, "Redecórala", ChatMode::Chat, attached).unwrap();
+            wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
+            {
+                let requests = test.engine.requests.lock().unwrap();
+                assert!(requests[0].messages[0].text.contains("No puedes ver las imágenes"));
+                assert!(requests[0].messages[0].text.contains(short));
+                assert!(requests.iter().flat_map(|r| &r.messages).all(|m| m.images.is_empty()));
+            }
+            let question = asked.lock().unwrap()[0].clone();
+            assert_eq!(question.question, "¿Envío tu foto a OpenAI para rediseñarla? Puede costar dinero.");
+            let detail = question.detail.unwrap();
+            assert!(detail.contains(short) && detail.contains("Conserva las ventanas"));
+            assert_eq!(calls.lock().unwrap().len(), usize::from(approve));
+            if !approve {
+                continue;
+            }
+            let item = test.brain.store.artifacts(&chat).unwrap().remove(0);
+            assert!(item.from_photo);
+            assert_eq!(item.image_sources.as_slice(), std::slice::from_ref(&id));
+            let catalog = Catalog::load(&test.brain, &chat).unwrap();
+            assert!(catalog.list().contains(&format!("a partir de {short}")));
+            let sources = catalog.select(Some(&json!([short, &item.id[..8], id]))).unwrap();
+            assert_eq!(sources.len(), 3);
+            assert!(sources[1].photo);
+            assert!(image::load_from_memory(&sources[1].bytes(&test.brain).unwrap()).is_ok());
+            assert!(catalog.select(Some(&json!(["a", "b", "c", "d"]))).is_err());
+            assert!(catalog.select(Some(&json!("desconocido"))).err().unwrap().to_string().contains(short));
+            assert!(Catalog::load(&test.brain, "otro").unwrap().select(Some(&json!(id))).is_err());
+            for (goal, from) in
+                [("En esa, cambia el sofá", json!(&item.id[..8])), ("Otra versión", json!([short, item.id]))]
+            {
+                let edit = call("create_image", json!({"title":"Variante","prompt":"Sofá verde","from":from}));
+                test.engine.replies.lock().unwrap().extend([edit, END.into(), OK.into()]);
+                test.brain.send_chat(Some(chat.clone()), goal, ChatMode::Chat, Default::default()).unwrap();
+                wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
+            }
+            assert_eq!(asked.lock().unwrap().len(), 3);
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert_eq!(calls[2]["images"].as_array().unwrap().len(), 2);
+            assert_eq!(calls[2]["images"][1], calls[1]["images"][0]);
+            let items = test.brain.store.artifacts(&chat).unwrap();
+            assert!(items[1].from_photo);
+            assert_eq!(items[1].image_sources, [item.id]);
+            assert!(test.engine.requests.lock().unwrap().iter().flat_map(|r| &r.messages).all(|m| m.images.is_empty()));
+        }
     }
 
     #[tokio::test]

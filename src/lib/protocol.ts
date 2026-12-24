@@ -63,6 +63,9 @@ export interface Artifact {
   path?: string;
   /** Imagen creada por Nova: la petición de la que sale. */
   created_in?: string;
+  image_sources?: string[];
+  /** Parte de una foto del usuario. */
+  from_photo?: boolean;
   updated_at: string;
 }
 
@@ -137,6 +140,7 @@ export interface ProactiveAlert {
 }
 
 export interface EngineStatus {
+  can_redesign?: boolean;
   state: EngineState;
   engine: string;
   vision: boolean;

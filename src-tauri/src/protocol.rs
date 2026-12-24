@@ -255,6 +255,12 @@ pub struct Artifact {
     /// Imagen que ha creado Nova: el `run_id` de la petición. Quien la hizo la guarda en su app Fotos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_in: Option<String>,
+    /// Imágenes de la conversación de las que parte esta.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_sources: Vec<String>,
+    /// Alguna de ellas, o una anterior, es una foto del usuario.
+    #[serde(default)]
+    pub from_photo: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -454,6 +460,9 @@ pub struct EngineStatus {
     pub state: EngineState,
     pub engine: String,
     pub vision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Puede rediseñar fotos aunque el modelo del chat no las vea.
+    pub can_redesign: Option<bool>,
     pub detail: Option<String>,
 }
 

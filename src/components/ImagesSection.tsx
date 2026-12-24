@@ -120,7 +120,7 @@ export function ImagesSection({ images, reply, onChange, onSaved }: Props) {
           );
         })}
         <Toggle label="Crear con la nube sin preguntar" checked={images.cloud_without_asking}
-          hint="Si el agente ha leído contenido externo o datos privados, te pedirá permiso igualmente."
+          hint="Para enviar una foto tuya pregunta siempre. Si el agente ha leído contenido externo o datos privados, te pedirá permiso igualmente."
           onChange={(cloud_without_asking) => onChange({ ...images, cloud_without_asking })} />
       </div>
     </Section>

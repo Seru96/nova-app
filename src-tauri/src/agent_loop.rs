@@ -40,6 +40,7 @@ const SHOWN_OUTPUT: usize = 3_000;
 /// Estado compartido por todos los nodos de un mismo objetivo.
 #[derive(Default)]
 pub struct RunState {
+    pub image_declined: AtomicBool,
     /// Se han leído textos de terceros: correo, web o pantalla.
     pub tainted: AtomicBool,
     /// Se han leído datos personales.
@@ -125,6 +126,7 @@ struct Goal {
 
 #[derive(Clone)]
 struct Executor {
+    editing_photo: bool,
     brain: Arc<Brain>,
     run_id: String,
     conversation_id: String,
@@ -171,6 +173,7 @@ pub async fn resolve(
             brain.notice(NoticeLevel::Error, problem);
         }
         let executor = Executor {
+            editing_photo: crate::intent::photo_order(goal) || crate::intent::image_follow_up(goal),
             brain: Arc::clone(brain),
             run_id: run_id.into(),
             conversation_id: conversation_id.into(),
@@ -180,7 +183,7 @@ pub async fn resolve(
             memories: Arc::new(brain.recall(goal, 5).await),
             done_before: Arc::new(earlier_steps(brain, conversation_id, Some(run_id))?),
         };
-        let (mut earlier, images) = earlier_messages(brain, conversation_id)?;
+        let (mut earlier, images) = earlier_messages(brain, conversation_id, executor.editing_photo)?;
         let (note, files) = attached_files(brain, conversation_id).await?;
         earlier.push_str(&note);
         if !images.is_empty() || !files.is_empty() {
@@ -236,8 +239,14 @@ pub async fn resolve(
 
 /// Lo hablado antes, para entender «hazlo otra vez» o «el segundo», y las
 /// imágenes que acompañan al objetivo.
-fn earlier_messages(brain: &Brain, conversation_id: &str) -> Result<(String, Vec<ImageData>)> {
-    let sees = brain.engines.interactive()?.supports_vision();
+fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool) -> Result<(String, Vec<ImageData>)> {
+    let engine = brain.engines.interactive()?;
+    // Para editar basta el id. Evita mandar la referencia al chat en la nube antes del permiso.
+    let sees = if editing {
+        engine.is_local() && engine.supports_vision()
+    } else {
+        engine.supports_vision() || brain.engines.vision().is_ok()
+    };
     let mut messages = history(brain, conversation_id, 2_500, sees, false)?;
     let images = messages.iter_mut().flat_map(|message| std::mem::take(&mut message.images)).collect();
     // El último del usuario es el propio objetivo. Detrás puede ir lo que Nova
@@ -405,6 +414,11 @@ impl Executor {
              falla, cuenta el error.\n\
              - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
              {{\"app\":\"Safari\",\"search\":\"Mac mini\"}}.\n\
+             - Al editar una foto del chat usa create_image con from o inventarás otra. Para «otra versión» usa la \
+             original con otra propuesta. Para «en esa, cambia…» usa la última creada. En prompt especifica los cambios \
+             y lo que conservas. En interiores respeta encuadre, perspectiva, paredes, techo, ventanas, puertas y \
+             proporciones. Cambia muebles, textiles, colores, luz y decoración. Si falta estilo, elige uno y dilo sin \
+             preguntar.\n\
              - Para inventar una imagen usa create_image. Para enseñar una foto existente usa show_image. Las imágenes \
              escritas en Markdown no se ven.\n\
              - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
@@ -455,6 +469,14 @@ impl Executor {
             opening.push_str(&format!("\n\nCONTEXTO:\n{}", goal.context.trim()));
         }
         opening.push_str(&goal.wanted.agent_note());
+        let list = crate::images::Catalog::load(&self.brain, &self.conversation_id)?.list();
+        if !list.is_empty() {
+            opening.push_str(&format!("\n\nImágenes de esta conversación:\n{list}"));
+            if goal.images.is_empty() && crate::images::plan(&self.brain).is_ok() {
+                opening
+                    .push_str("\nNo puedes ver las imágenes, pero sí rediseñarlas con create_image. No las describas.");
+            }
+        }
         if !goal.images.is_empty() {
             opening.push_str(
                 "\n\nEl usuario ha adjuntado las imágenes de este mensaje. Ya las ves tú y ya las ve él en el chat: para \
@@ -485,6 +507,11 @@ impl Executor {
             let needs_eyes = messages.iter().any(|message| !message.images.is_empty());
             let current =
                 if needs_eyes && !engine.supports_vision() { self.brain.engines.vision()? } else { engine.clone() };
+            if self.editing_photo && !current.is_local() {
+                for message in &mut messages {
+                    message.images.clear();
+                }
+            }
             compact(&mut messages, &system, current.context_window());
 
             let request = GenerateRequest {
@@ -839,7 +866,7 @@ impl Executor {
                 )
             })
             .collect();
-        let sees = engine.supports_vision();
+        let sees = engine.supports_vision() && (!self.editing_photo || engine.is_local());
         let (files, all_valid) = self.made_files().await?;
         let request = GenerateRequest {
             system: format!("Revisas el trabajo de un agente. Decide si el resultado cumple el objetivo y si lo que afirma está \
@@ -1159,6 +1186,7 @@ mod tests {
         settings.computer.mode = ComputerMode::DryRun;
         test.brain.save_settings(settings.clone()).unwrap();
         let executor = Executor {
+            editing_photo: false,
             brain: Arc::clone(&test.brain),
             run_id: new_id(),
             conversation_id: new_id(),

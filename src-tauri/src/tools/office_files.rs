@@ -245,6 +245,8 @@ impl ToolContext<'_> {
             language: None,
             preview: None,
             path: Some(target.to_string_lossy().into_owned()),
+            image_sources: Vec::new(),
+            from_photo: false,
             external: false,
             created_in: None,
             content: preview,

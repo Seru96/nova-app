@@ -1,7 +1,7 @@
 //! Crear imágenes: motor local en un proceso aparte, u OpenAI y Gemini.
 
 use crate::brain::Brain;
-use crate::protocol::{DownloadProgress, ServerEvent};
+use crate::protocol::{Artifact, ArtifactKind, DownloadProgress, Role, ServerEvent};
 use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, ImageSettings, ImageSource, Settings};
 use crate::{downloads, shell};
 use anyhow::{bail, ensure, Context, Result};
@@ -112,6 +112,7 @@ pub fn delete(brain: &Brain) -> Result<()> {
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
+    brain.emit(ServerEvent::EngineStatus { status: brain.engine_status() });
     Ok(())
 }
 
@@ -146,6 +147,7 @@ pub fn start(brain: &Arc<Brain>) -> Result<()> {
                 error: result.err().filter(|_| !cancel.is_cancelled()).map(|e| format!("{e:#}")),
             },
         });
+        brain.emit(ServerEvent::EngineStatus { status: brain.engine_status() });
         drop(guard);
     });
     Ok(())
@@ -255,7 +257,135 @@ pub struct Plan {
     ask: bool,
 }
 
+pub fn generated(item: &Artifact) -> bool {
+    item.kind == ArtifactKind::Image && item.created_in.is_some()
+}
+
+pub struct Source {
+    pub id: String,
+    pub photo: bool,
+    label: String,
+    current: bool,
+    parents: Vec<String>,
+    content: Option<String>,
+}
+
+pub struct Catalog(Vec<Source>);
+
+fn prefix(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+impl Catalog {
+    pub fn load(brain: &Brain, conversation: &str) -> Result<Self> {
+        let messages = brain.store.messages(conversation)?;
+        let current = messages.iter().rposition(|m| m.role == Role::User);
+        let mut entries = Vec::new();
+        for (index, message) in messages.into_iter().enumerate() {
+            for image in message.images {
+                entries.push((
+                    message.created_at,
+                    Source {
+                        id: image.id,
+                        photo: true,
+                        current: Some(index) == current,
+                        label: format!("foto adjunta por el usuario · {}×{}", image.width, image.height),
+                        parents: Vec::new(),
+                        content: None,
+                    },
+                ));
+            }
+        }
+        for item in brain.store.artifacts(conversation)?.into_iter().filter(|a| a.kind == ArtifactKind::Image) {
+            let origin = if generated(&item) { "creada por Nova" } else { "mostrada por Nova" };
+            entries.push((
+                item.updated_at,
+                Source {
+                    label: format!("{origin} · «{}»", item.title),
+                    id: item.id,
+                    current: false,
+                    photo: item.from_photo,
+                    parents: item.image_sources,
+                    content: Some(item.content),
+                },
+            ));
+        }
+        entries.sort_by_key(|e| e.0);
+        Ok(Self(entries.into_iter().map(|e| e.1).collect()))
+    }
+
+    pub fn short<'a>(&self, id: &'a str) -> &'a str {
+        if self.0.iter().any(|s| s.id != id && prefix(&s.id) == prefix(id)) {
+            id
+        } else {
+            prefix(id)
+        }
+    }
+
+    pub fn describe(&self, s: &Source) -> String {
+        let mut line = format!("{} · {}", self.short(&s.id), s.label);
+        if s.current {
+            line.push_str(" · en este mensaje");
+        }
+        if !s.parents.is_empty() {
+            let ids = s.parents.iter().map(|id| self.short(id)).collect::<Vec<_>>();
+            line.push_str(&format!(" · a partir de {}", ids.join(", ")));
+        }
+        line
+    }
+
+    pub fn list(&self) -> String {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| s.current || i + 12 >= self.0.len())
+            .map(|(_, s)| self.describe(s))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn select(&self, from: Option<&Value>) -> Result<Vec<&Source>> {
+        let ids = match from {
+            None => return Ok(Vec::new()),
+            Some(Value::Array(ids)) if (1..=3).contains(&ids.len()) => ids.as_slice(),
+            Some(id @ Value::String(_)) => std::slice::from_ref(id),
+            _ => bail!("Usa de uno a tres ids en from."),
+        };
+        ids.iter()
+            .map(|value| {
+                let id = value.as_str().context("Cada id debe ser texto.")?;
+                self.0.iter().find(|s| s.id == id || self.short(&s.id) == id).with_context(|| {
+                    format!("No encuentro «{id}» en esta conversación. Imágenes disponibles:\n{}", self.list())
+                })
+            })
+            .collect()
+    }
+}
+
+impl Source {
+    pub fn bytes(&self, brain: &Brain) -> Result<Vec<u8>> {
+        match &self.content {
+            None => brain.store.image(&self.id)?.context("No encuentro la foto adjunta."),
+            Some(data) => Ok(STANDARD.decode(data.split_once(";base64,").context("Imagen dañada.")?.1)?),
+        }
+    }
+}
+
 impl Plan {
+    pub fn edit_approval(&self, images: &str, prompt: &str) -> Option<(String, String)> {
+        if self.source == ImageSource::Local {
+            return None;
+        }
+        let company = if self.source == ImageSource::Gemini { "Google" } else { "OpenAI" };
+        Some((
+            format!("¿Envío tu foto a {company} para rediseñarla? Puede costar dinero."),
+            format!(
+                "Tu foto sale de este equipo y la recibe {company}. Modelo {} · unos céntimos.\n{images}\n\n{prompt}",
+                self.model
+            ),
+        ))
+    }
+
     pub fn approval(&self, prompt: &str, exposed: bool) -> Option<(String, String)> {
         if self.source == ImageSource::Local || (!self.ask && !exposed) {
             return None;
@@ -345,11 +475,12 @@ pub fn status(brain: &Brain) -> Value {
     })
 }
 
-#[derive(Clone, Copy)]
 struct Shape {
+    references: Vec<Vec<u8>>,
+    steps: u32,
     width: u32,
     height: u32,
-    size: &'static str,
+    size: String,
     ratio: &'static str,
 }
 
@@ -360,22 +491,65 @@ fn shape(value: &str) -> Result<Shape> {
         "portrait" => (832, 1216, "1024x1536", "2:3"),
         _ => bail!("Elige square, landscape o portrait."),
     };
-    Ok(Shape { width, height, size, ratio })
+    Ok(Shape { width, height, size: size.into(), ratio, references: Vec::new(), steps: 4 })
+}
+
+fn edit_shape(format: Option<&str>, references: Vec<Vec<u8>>, local: bool) -> Result<Shape> {
+    let mut result = shape(format.unwrap_or("square"))?;
+    for bytes in references {
+        let (jpeg, original) = crate::pictures::reference(&bytes, local)?;
+        if result.references.is_empty() {
+            let ratio = match format {
+                Some("square") => 1.0,
+                Some("landscape") => 1.5,
+                Some("portrait") => 2.0 / 3.0,
+                _ => original,
+            };
+            (result.width, result.height) = crate::pictures::edit_size(ratio);
+            let (mut w, mut h) = crate::pictures::edit_size(ratio.clamp(1.0 / 3.0, 3.0));
+            w = w.min(3 * h);
+            h = h.min(3 * w);
+            result.size = format!("{w}x{h}");
+            result.ratio = [
+                (1., 1., "1:1"),
+                (3., 2., "3:2"),
+                (2., 3., "2:3"),
+                (4., 3., "4:3"),
+                (3., 4., "3:4"),
+                (16., 9., "16:9"),
+                (9., 16., "9:16"),
+            ]
+            .into_iter()
+            .min_by_key(|(w, h, _)| ((ratio - w / h).abs() * 1e6) as u64)
+            .unwrap()
+            .2;
+        }
+        result.references.push(jpeg);
+    }
+    Ok(result)
 }
 
 pub async fn create(
     brain: &Brain,
     selected: &Plan,
     prompt: &str,
-    format: &str,
+    format: Option<&str>,
+    references: Vec<Vec<u8>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>> {
-    let shape = shape(format)?;
     let stop = &brain.images.stop;
     let cancelled = async {
         tokio::select! { _ = cancel.cancelled() => (), _ = stop.cancelled() => () }
     };
-    if selected.source == ImageSource::Local {
+    let local_engine = selected.source == ImageSource::Local;
+    let format = format.map(str::to_owned);
+    tokio::pin!(cancelled);
+    let shape = tokio::select! {
+        biased;
+        _ = &mut cancelled => bail!("Cancelado"),
+        result = tokio::task::spawn_blocking(move || edit_shape(format.as_deref(), references, local_engine)) => result??,
+    };
+    if local_engine {
         let _lock = tokio::select! {
             biased;
             _ = cancelled => bail!("Cancelado"),
@@ -392,7 +566,8 @@ pub async fn create(
     }
     ensure!(plan(brain)? == *selected, "Han cambiado tus ajustes. Vuelve a pedir la imagen.");
     let url = if selected.source == ImageSource::Openai {
-        "https://api.openai.com/v1/images/generations".to_owned()
+        let action = if shape.references.is_empty() { "generations" } else { "edits" };
+        format!("https://api.openai.com/v1/images/{action}")
     } else {
         format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", selected.model)
     };
@@ -422,12 +597,20 @@ async fn cloud(brain: &Brain, plan: &Plan, prompt: &str, shape: Shape, url: &str
     let request = || {
         let post = client.post(url);
         if openai {
-            post.bearer_auth(&plan.key).json(&json!({
+            let mut body = json!({
                 "model": plan.model, "prompt": prompt, "size": shape.size, "quality": "medium", "output_format": "png"
-            }))
+            });
+            if !shape.references.is_empty() {
+                body["images"] = Value::Array(shape.references.iter().map(|jpeg|
+                    json!({"image_url":format!("data:image/jpeg;base64,{}",STANDARD.encode(jpeg))})).collect());
+            }
+            post.bearer_auth(&plan.key).json(&body)
         } else {
+            let mut parts = vec![json!({"text":prompt})];
+            parts.extend(shape.references.iter().map(|jpeg|
+                json!({"inlineData":{"mimeType":"image/jpeg","data":STANDARD.encode(jpeg)}})));
             post.header("x-goog-api-key", &plan.key).json(&json!({
-                "contents":[{"role":"user","parts":[{"text":prompt}]}],
+                "contents":[{"role":"user","parts":parts}],
                 "generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"aspectRatio":shape.ratio,"imageSize":"1K"}}
             }))
         }.send()
@@ -514,13 +697,27 @@ async fn invoke_cli(
         .arg(name(MODELS[2].0))
         .arg("--prompt-file")
         .arg(input)
-        .args(["--cfg-scale", "1.0", "--steps", "4", "--sampling-method", "euler", "--offload-to-cpu", "--seed", "-1"])
+        .args([
+            "--cfg-scale",
+            "1.0",
+            "--steps",
+            &shape.steps.to_string(),
+            "--sampling-method",
+            "euler",
+            "--offload-to-cpu",
+            "--seed",
+            "-1",
+        ])
         .arg("-W")
         .arg(shape.width.to_string())
         .arg("-H")
-        .arg(shape.height.to_string())
-        .arg("-o")
-        .arg(&output);
+        .arg(shape.height.to_string());
+    for (index, jpeg) in shape.references.iter().enumerate() {
+        let reference = temp.0.join(format!("ref-{index}.jpg"));
+        fs::write(&reference, jpeg)?;
+        command.arg("-r").arg(reference);
+    }
+    command.arg("-o").arg(&output);
     run(command, &log, cancel, stop).await?;
     fs::read(output).context("El motor no ha guardado la imagen.")
 }
@@ -578,6 +775,26 @@ mod tests {
         routing::post,
         Json, Router,
     };
+
+    #[test]
+    fn catalog_disambiguates_collisions_and_keeps_current_photos() {
+        let catalog = Catalog(
+            (0..15)
+                .map(|i| Source {
+                    id: format!("12345678-{i}"),
+                    label: format!("foto {i}"),
+                    photo: true,
+                    current: i == 0,
+                    parents: Vec::new(),
+                    content: None,
+                })
+                .collect(),
+        );
+        assert_eq!(catalog.list().lines().count(), 13);
+        assert!(catalog.list().contains("12345678-0 · foto 0 · en este mensaje"));
+        assert!(catalog.select(Some(&json!("12345678"))).is_err());
+        assert_eq!(catalog.select(Some(&json!("12345678-1"))).unwrap()[0].label, "foto 1");
+    }
 
     #[test]
     fn providers_and_policy() {
@@ -638,10 +855,10 @@ mod tests {
                 let index = list.len();
                 async move {
                     let (code, value) = match index {
-                        1 => (200, json!({"data":[{"b64_json":"YWJj"}]})),
+                        1 | 9 => (200, json!({"data":[{"b64_json":"YWJj"}]})),
                         2 => (403, json!({})),
                         3 => (500, json!({"error":{"message":"secreto"}})),
-                        4 => (
+                        4 | 10 => (
                             200,
                             json!({"candidates":[{"content":{"parts":[
                                 {"inlineData":{"data":"AA=="}}, {"inlineData":{"data":"YWJj"}},
@@ -660,7 +877,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         *brain.images.endpoint.lock().unwrap() = Some(format!("http://{}", listener.local_addr().unwrap()));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let send = || async { create(brain, &plan(brain)?, "Búho", "portrait", &CancellationToken::new()).await };
+        let send = || async {
+            create(brain, &plan(brain)?, "Búho", Some("portrait"), Vec::new(), &CancellationToken::new()).await
+        };
         assert_eq!(send().await.unwrap(), b"abc");
         assert!(send().await.unwrap_err().to_string().contains("verificar"));
         let err = send().await.unwrap_err().to_string();
@@ -671,8 +890,30 @@ mod tests {
         for reason in ["SAFETY", "BLOCKED", "Rechazo"] {
             assert!(send().await.unwrap_err().to_string().contains(reason));
         }
+        let png = crate::pictures::testing::png(40, 30, [1, 2, 3, 255]);
+        let jpeg = STANDARD.encode(crate::pictures::reference(&png, false).unwrap().0);
+        for source in [ImageSource::Openai, ImageSource::Gemini] {
+            brain.settings.write().unwrap().images.source = source;
+            let selected = plan(brain).unwrap();
+            create(brain, &selected, "Editar", None, vec![png.clone(), png.clone()], &CancellationToken::new())
+                .await
+                .unwrap();
+        }
         let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 10);
+        assert_eq!(calls[8].1.path(), "/v1/images/edits");
+        let url = format!("data:image/jpeg;base64,{jpeg}");
+        assert_eq!(
+            calls[8].2,
+            json!({"model":"gpt-image-2.6-flare","prompt":"Editar","quality":"medium",
+            "output_format":"png","size":"1152x864","images":[{"image_url":url},{"image_url":url}]})
+        );
+        let part = json!({"inlineData":{"mimeType":"image/jpeg","data":jpeg}});
+        assert_eq!(
+            calls[9].2,
+            json!({"contents":[{"role":"user","parts":[{"text":"Editar"},part,part]}],
+            "generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"aspectRatio":"4:3","imageSize":"1K"}}})
+        );
         assert_eq!(calls[0].0["authorization"], "Bearer secreto");
         assert_eq!(calls[0].1.path(), "/v1/images/generations");
         assert_eq!(
@@ -769,6 +1010,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_references_are_jpeg_and_removed() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        #[cfg(windows)]
+        let mut command = shell::command(Path::new("cmd.exe"));
+        #[cfg(windows)]
+        {
+            fs::write(dir.path().join("edit.cmd"), "@echo off\r\n:next\r\nif \"%1\"==\"-r\" goto refs\r\nif \"%1\"==\"-o\" exit /b 1\r\nshift\r\ngoto next\r\n:refs\r\nif not exist %2 exit /b 2\r\nif not \"%3\"==\"-r\" exit /b 3\r\nif not \"%5\"==\"-o\" exit /b 4\r\ncopy /b %4 %6 >nul\r\n").unwrap();
+            command.args(["/d", "/c", r".\edit.cmd"]);
+        }
+        #[cfg(unix)]
+        let mut command = shell::command(Path::new("/bin/sh"));
+        #[cfg(unix)]
+        command.args(["-c",r#"while [ "$1" != "-r" ]; do shift || exit 1; done; test -f "$2" && test "$3" = "-r" && test "$5" = "-o" && cp "$4" "$6""#,"edit"]);
+        let png = crate::pictures::testing::png(80, 60, [23, 45, 67, 255]);
+        let mut jpeg = crate::pictures::reference(&png, false).unwrap().0;
+        jpeg.splice(
+            2..2,
+            b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0"
+                .iter()
+                .copied(),
+        );
+        let shape = edit_shape(None, vec![jpeg.clone(), jpeg], true).unwrap();
+        assert_eq!((shape.width, shape.height), (864, 1152));
+        let result = invoke_cli(command, dir.path(), data.path(), "Foto", shape, &cancel, &cancel).await.unwrap();
+        assert!(result.starts_with(&[255, 216]));
+        assert!(!result.windows(4).any(|w| w == b"Exif"));
+        let image = image::load_from_memory(&result).unwrap();
+        assert_eq!((image.width(), image.height()), (864, 1152));
+        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn fake_cli_reads_utf8_and_leaves_no_temporary_files() {
         let data = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -846,22 +1121,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "necesita el modelo de chat y el motor de imágenes"]
     async fn a_real_model_creates_images_and_resumes_chat() -> Result<()> {
-        let dir = std::path::absolute(std::env::var("NOVA_TEST_IMAGES")?)?;
-        let out = PathBuf::from(std::env::var("NOVA_TEST_OUTPUT")?);
-        fs::create_dir_all(&out)?;
-        let out = std::path::absolute(out)?;
-        let mut settings = Settings::default();
-        settings.engine.model_path = std::env::var("NOVA_TEST_MODEL")?;
-        settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ")?;
-        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {}))?;
+        let (dir, out, engine) = loaded_engine().await?;
         let cancel = CancellationToken::new();
-        let chat = || async {
-            let answer = engine.generate(request(), None, cancel.clone()).await?;
-            println!("Chat: {answer}");
-            ensure!(!answer.trim().is_empty(), "El chat no ha contestado.");
-            Ok::<_, anyhow::Error>(())
-        };
-        chat().await?;
         for (format, prompt) in [
             ("square", "Un búho sobre una rama nevada al amanecer, fotografía de naturaleza."),
             ("landscape", "Un valle entre montañas con un río y un cielo azul, acuarela."),
@@ -870,14 +1131,75 @@ mod tests {
             let shape = shape(format)?;
             let start = std::time::Instant::now();
             let loan = engine.lend().await?;
+            let expected = (shape.width, shape.height);
             let result = local(&dir, &out, prompt, shape, &cancel, &cancel).await;
             drop(loan);
             println!("{format}: {:.2} s", start.elapsed().as_secs_f32());
             let bytes = result?;
             fs::write(out.join(format!("{format}.png")), &bytes)?;
             let picture = crate::pictures::prepare(&bytes)?;
-            assert_eq!((picture.width, picture.height), (shape.width, shape.height));
+            assert_eq!((picture.width, picture.height), expected);
         }
-        chat().await
+        check_chat(&engine).await
+    }
+
+    #[cfg(feature = "local-llm")]
+    async fn loaded_engine() -> Result<(PathBuf, PathBuf, LocalEngine)> {
+        let dir = std::path::absolute(std::env::var("NOVA_TEST_IMAGES")?)?;
+        let out = PathBuf::from(std::env::var("NOVA_TEST_OUTPUT")?);
+        fs::create_dir_all(&out)?;
+        let out = std::path::absolute(out)?;
+        let mut settings = Settings::default();
+        settings.engine.model_path = std::env::var("NOVA_TEST_MODEL")?;
+        settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ")?;
+        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {}))?;
+        check_chat(&engine).await?;
+        Ok((dir, out, engine))
+    }
+
+    #[cfg(feature = "local-llm")]
+    async fn check_chat(engine: &LocalEngine) -> Result<()> {
+        let answer = engine.generate(request(), None, CancellationToken::new()).await?;
+        println!("Chat: {answer}");
+        ensure!(!answer.trim().is_empty(), "El chat no ha contestado.");
+        Ok(())
+    }
+
+    #[cfg(feature = "local-llm")]
+    #[tokio::test]
+    #[ignore = "necesita el modelo de chat, el motor local y NOVA_TEST_PHOTO"]
+    async fn a_real_model_redesigns_a_room() -> Result<()> {
+        let (dir, out, engine) = loaded_engine().await?;
+        let cancel = CancellationToken::new();
+        let original = fs::read(std::env::var("NOVA_TEST_PHOTO")?)?;
+        crate::pictures::decode(&original)?.save(out.join("original.png"))?;
+        let steps = std::env::var("NOVA_TEST_STEPS").unwrap_or_else(|_| "4".into()).parse::<u32>()?;
+        let mut warm = None;
+        let keep = "Edita la fotografía de referencia. Conserva exactamente encuadre, perspectiva, paredes, techo, ventanas, puertas, proporciones y distribución. Mantén cada abertura en su sitio y el punto de vista de la cámara. Resultado fotográfico realista.";
+        for (name, change) in [
+            ("01-nordico","Redecora esta habitación en estilo nórdico luminoso. Sustituye los muebles por piezas de roble claro y un sofá de lino crudo. Usa textiles grises, una alfombra de lana, decoración sencilla y luz natural suave."),
+            ("02-calido","Haz otra propuesta nórdica más cálida. Cambia los muebles por piezas de madera color miel y un sofá de lino arena. Añade cojines terracota, una manta de punto y lámparas de luz cálida."),
+            ("03-sofa-verde","Cambia únicamente el sofá por uno de tapicería verde bosque del mismo tamaño y en el mismo sitio. Conserva todos los demás muebles, textiles, colores, luz y decoración sin cambios."),
+        ] {
+            let start = std::time::Instant::now();
+            let source = if name == "03-sofa-verde" {
+                warm.take().context("Falta la segunda versión")?
+            } else {
+                original.clone()
+            };
+            let mut shape = edit_shape(None, vec![source], true)?;
+            shape.steps = steps;
+            let loan = engine.lend().await?;
+            let result = local(&dir, &out, &format!("{keep} {change}"), shape, &cancel, &cancel).await;
+            drop(loan);
+            let bytes = result?;
+            println!("{name} ({steps} pasos): {:.2} s",start.elapsed().as_secs_f32());
+            fs::write(out.join(format!("{name}.png")), &bytes)?;
+            if name == "02-calido" {
+                warm = Some(bytes);
+            }
+            check_chat(&engine).await?;
+        }
+        Ok(())
     }
 }

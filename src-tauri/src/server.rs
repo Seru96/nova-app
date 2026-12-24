@@ -298,7 +298,7 @@ async fn status(State(server): App) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "protocol_version": PROTOCOL_VERSION,
         "platform": std::env::consts::OS,
-        "engine": server.brain.engines.status(),
+        "engine": server.brain.engine_status(),
     }))
 }
 
@@ -794,6 +794,8 @@ mod tests {
             language: None,
             preview: None,
             path: None,
+            image_sources: Vec::new(),
+            from_photo: false,
             external: false,
             created_in: None,
             content: "# Informe\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |".into(),

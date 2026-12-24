@@ -129,6 +129,8 @@ impl ToolContext<'_> {
             preview: if kind == ArtifactKind::Html { self.bundled(path, &content) } else { None },
             content,
             path: Some(path.to_string_lossy().into_owned()),
+            image_sources: Vec::new(),
+            from_photo: false,
             external,
             created_in: None,
             updated_at: Utc::now(),
