@@ -2,10 +2,9 @@ import { Menu, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
 import { Chat } from "./components/Chat";
-import { DeviceSettings } from "./components/DeviceModel";
 import { Pairing } from "./components/Pairing";
 import { Proactive } from "./components/Proactive";
-import { SettingsView } from "./components/SettingsView";
+import { DeviceSettings, SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { IconButton } from "./components/ui";
 import { answerer } from "./lib/device";
@@ -18,6 +17,7 @@ export function App() {
   const alone = useStore(
     ({ device, resuming }) => device?.mode === "device" || (resuming && device?.mode === "auto" && device.status.available),
   );
+  useSafeDrops();
 
   useEffect(() => {
     let stopped = false;
@@ -40,6 +40,19 @@ export function App() {
       <Toasts />
     </>
   );
+}
+
+/** Un archivo soltado fuera del chat sustituiría la app por ese archivo. */
+function useSafeDrops() {
+  useEffect(() => {
+    const ignore = (event: DragEvent) => event.preventDefault();
+    window.addEventListener("dragover", ignore);
+    window.addEventListener("drop", ignore);
+    return () => {
+      window.removeEventListener("dragover", ignore);
+      window.removeEventListener("drop", ignore);
+    };
+  }, []);
 }
 
 function Workspace() {

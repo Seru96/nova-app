@@ -1,10 +1,12 @@
 //! Conversación directa con el modelo, con artefactos en vivo.
 
 use crate::brain::Brain;
-use crate::model_engine::{EngineMessage, GenerateRequest, OutputFormat};
+use crate::attachments::IMAGE_TOKENS;
+use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, OutputFormat};
 use crate::protocol::*;
 use crate::stream_parser::{Piece, StreamParser};
-use anyhow::Result;
+use anyhow::{bail, Result};
+use base64::Engine;
 use chrono::Utc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,7 +38,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count() / 3 + 1
 }
 
-pub use crate::protocol::title_from;
+pub use crate::protocol::{text_or_note, title_from};
 
 /// Construye la respuesta según llega y la reparte entre chat y artefactos.
 pub struct ReplyWriter {
@@ -55,6 +57,7 @@ impl ReplyWriter {
             conversation_id: conversation_id.into(),
             role: Role::Assistant,
             content: String::new(),
+            images: Vec::new(),
             run_id: Some(run_id.into()),
             error: None,
             created_at: Utc::now(),
@@ -151,8 +154,8 @@ impl ReplyWriter {
 }
 
 /// Historial listo para el modelo, con los artefactos en su sitio y recortado
-/// por el principio para que quepa.
-pub fn history(brain: &Brain, conversation_id: &str, budget: usize) -> Result<Vec<EngineMessage>> {
+/// por el principio para que quepa. `sees` indica si el modelo entiende imágenes.
+pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool) -> Result<Vec<EngineMessage>> {
     let artifacts = brain.store.artifacts(conversation_id)?;
     let messages = brain.store.messages(conversation_id)?;
     let mut picked = Vec::new();
@@ -177,8 +180,23 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize) -> Result<Ve
         if let Some(error) = message.error.as_ref().filter(|_| text.trim().is_empty()) {
             text = format!("[No hubo respuesta: {error}]");
         }
+        text = text_or_note(&text, message.images.len());
         if text.trim().is_empty() {
             continue;
+        }
+        // Las del último mensaje van siempre; las anteriores, mientras quepan.
+        let cost = message.images.len() * IMAGE_TOKENS;
+        let shown = picked.is_empty() || (sees && used + estimate_tokens(&text) + cost <= budget);
+        let mut images = Vec::new();
+        if shown {
+            used += cost;
+            for image in &message.images {
+                if let Some(jpeg) = brain.store.image(&image.id)? {
+                    images.push(ImageData { jpeg_base64: base64::engine::general_purpose::STANDARD.encode(jpeg) });
+                }
+            }
+        } else if !message.images.is_empty() {
+            text.push_str("\n[Llevaba imágenes que ya no puedes ver. Si las necesitas, pide que te las envíe otra vez.]");
         }
         used += estimate_tokens(&text);
         if used > budget && !picked.is_empty() {
@@ -186,9 +204,9 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize) -> Result<Ve
         }
         // El último mensaje siempre va, aunque haya que recortarlo.
         if used > budget {
-            text = text.chars().take(budget * 3).collect();
+            text = text.chars().take(budget.saturating_sub(cost).max(200) * 3).collect();
         }
-        picked.push(EngineMessage::new(message.role, text));
+        picked.push(EngineMessage { role: message.role, text, images });
     }
     picked.reverse();
     // Las API exigen que empiece el usuario.
@@ -236,13 +254,29 @@ async fn generate(
     writer: &mut ReplyWriter,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let engine = brain.engines.interactive()?;
+    let mut engine = brain.engines.interactive()?;
+    let earlier = brain.store.messages(conversation_id)?;
+    let attached = earlier.iter().rfind(|message| message.role == Role::User).map_or(0, |message| message.images.len());
+    // También para seguir hablando de una imagen que envió antes.
+    if !engine.supports_vision() && earlier.iter().any(|message| !message.images.is_empty()) {
+        match brain.engines.vision() {
+            Ok(other) => engine = other,
+            Err(error) if attached > 0 => return Err(error),
+            Err(_) => {}
+        }
+    }
     let window = engine.context_window();
     let max_tokens = MAX_REPLY_TOKENS.min((window / 3) as u32);
     let budget = window
         .saturating_sub(max_tokens as usize + estimate_tokens(PROMPT) + 600)
         .clamp(500, MAX_HISTORY_TOKENS);
-    let messages = history(brain, conversation_id, budget)?;
+    if attached * IMAGE_TOKENS > budget {
+        bail!(
+            "Tantas imágenes no caben en el contexto de {}. Envía menos o amplía el contexto en Ajustes › Modelo.",
+            engine.name()
+        );
+    }
+    let messages = history(brain, conversation_id, budget, engine.supports_vision())?;
     let question = messages.last().map(|message| message.text.clone()).unwrap_or_default();
     let memories = brain.recall(&question, 5).await;
     let request = GenerateRequest {
@@ -271,11 +305,12 @@ async fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attachments::testing::png;
     use crate::brain::testing::{wait_for, TestBrain};
 
     async fn say(test: &TestBrain, conversation: Option<String>, text: &str) -> (String, ChatMessage) {
         let mut events = test.brain.subscribe();
-        let id = test.brain.send_chat(conversation, text, ChatMode::Chat).unwrap();
+        let id = test.brain.send_chat(conversation, text, ChatMode::Chat, &[]).unwrap();
         let reply = wait_for(&mut events, |event| match event {
             ServerEvent::MessageCompleted { message } if message.role == Role::Assistant => Some(message.clone()),
             _ => None,
@@ -311,6 +346,84 @@ mod tests {
         assert!(!test.brain.busy());
     }
 
+    async fn finished(events: &mut tokio::sync::broadcast::Receiver<ServerEvent>) {
+        wait_for(events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
+    }
+
+    #[tokio::test]
+    async fn images_reach_the_model_and_stay_in_the_conversation() {
+        let test = TestBrain::with_vision(&["Un cuadrado rojo.", "Sí, rojo."], true);
+        let mut events = test.brain.subscribe();
+        let id = test.brain.send_chat(None, "", ChatMode::Chat, &[png(20, 20, [255, 0, 0, 255])]).unwrap();
+        finished(&mut events).await;
+        test.brain.send_chat(Some(id.clone()), "¿Seguro?", ChatMode::Chat, &[]).unwrap();
+        finished(&mut events).await;
+
+        let messages = test.brain.store.messages(&id).unwrap();
+        assert_eq!((messages[0].images.len(), messages[0].images[0].width), (1, 20));
+        assert!(test.brain.store.image(&messages[0].images[0].id).unwrap().is_some());
+        {
+            let requests = test.engine.requests.lock().unwrap();
+            assert!(requests[0].messages[0].text.contains("sin texto"));
+            assert_eq!(requests[1].messages[0].images.len(), 1);
+            assert!(requests[1].messages[2].images.is_empty());
+        }
+        // Con poco sitio, se queda la explicación en lugar de la imagen.
+        let short = history(&test.brain, &id, 500, true).unwrap();
+        assert!(short[0].images.is_empty() && short[0].text.contains("ya no puedes ver"));
+
+        test.brain.handle(ClientMessage::DeleteConversation { conversation_id: id }).await.unwrap();
+        assert!(test.brain.store.image(&messages[0].images[0].id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_model_without_vision_says_so_before_sending() {
+        let test = TestBrain::new(&[]);
+        let error = test.brain.send_chat(None, "¿Qué es?", ChatMode::Chat, &[png(4, 4, [0, 0, 0, 255])]).unwrap_err();
+        assert!(error.to_string().contains("no entiende imágenes"));
+        assert!(test.brain.store.conversations().unwrap().is_empty());
+        assert!(!test.brain.snapshot().unwrap().engine.vision);
+    }
+
+    /// Con un modelo de verdad: `NOVA_TEST_MODEL`, `NOVA_TEST_MMPROJ` y
+    /// `NOVA_TEST_IMAGE` (JPG o PNG); `NOVA_TEST_EXPECT` es una palabra que
+    /// debe aparecer en la respuesta. Se ejecuta con `cargo test -- --ignored`.
+    #[cfg(feature = "local-llm")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "necesita un modelo con visión descargado"]
+    async fn a_local_model_understands_an_attached_image() {
+        use crate::brain::{Brain, BrainParts};
+        let given = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("falta {name}"));
+        let mut settings = crate::settings::Settings::default();
+        settings.engine.policy = crate::settings::EnginePolicy::Local;
+        settings.engine.model_path = given("NOVA_TEST_MODEL");
+        settings.engine.mmproj_path = given("NOVA_TEST_MMPROJ");
+        let settings = Arc::new(std::sync::RwLock::new(settings));
+        let folder = tempfile::tempdir().unwrap();
+        let brain = Brain::new(BrainParts {
+            data_dir: folder.path().into(),
+            settings: Arc::clone(&settings),
+            secrets: Arc::new(crate::secrets::Secrets::in_memory()),
+            store: crate::store::Store::in_memory(),
+            local: Arc::new(crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap()),
+            computer: crate::computer::testing::control(&Arc::default()),
+        })
+        .unwrap();
+        let photo = std::fs::read(given("NOVA_TEST_IMAGE")).unwrap();
+        let photo = base64::engine::general_purpose::STANDARD.encode(photo);
+        let mut events = brain.subscribe();
+        let question = "Describe la imagen y copia el texto que aparezca.";
+        let id = brain.send_chat(None, question, ChatMode::Chat, &[photo]).unwrap();
+        while !matches!(events.recv().await.unwrap(), ServerEvent::RunFinished { .. }) {}
+        let reply = brain.store.messages(&id).unwrap().pop().unwrap();
+        // El modelo puede contestar dentro de un artefacto.
+        let artifacts = brain.store.artifacts(&id).unwrap();
+        println!("{reply:#?}\n{artifacts:#?}");
+        assert!(reply.error.is_none());
+        let said: String = artifacts.into_iter().map(|artifact| artifact.content).chain([reply.content]).collect();
+        assert!(said.to_lowercase().contains(&given("NOVA_TEST_EXPECT").to_lowercase()));
+    }
+
     #[test]
     fn long_histories_lose_the_oldest_messages() {
         let test = TestBrain::new(&[]);
@@ -324,13 +437,14 @@ mod tests {
                     conversation_id: "c".into(),
                     role: if index % 2 == 0 { Role::User } else { Role::Assistant },
                     content: format!("{index} {}", "x".repeat(297)),
+                    images: Vec::new(),
                     run_id: None,
                     error: None,
                     created_at: Utc::now(),
                 })
                 .unwrap();
         }
-        let picked = history(&test.brain, "c", 420).unwrap();
+        let picked = history(&test.brain, "c", 420, false).unwrap();
         assert_eq!(picked[0].role, Role::User);
         assert!(picked.len() < 5 && picked.last().unwrap().text.starts_with('9'));
     }

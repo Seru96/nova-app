@@ -42,7 +42,10 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   return (
     <nav aria-label="Principal" className="safe-top safe-bottom flex h-full flex-col bg-side">
       <div className="space-y-0.5 p-3">
-        <p className="px-3 pt-1 pb-3 font-serif text-2xl">Nova</p>
+        <p className="flex items-center gap-2.5 px-3 pt-1 pb-3 font-serif text-2xl">
+          <img src="/nova.svg" alt="" className="size-7" />
+          Nova
+        </p>
         <Item icon={<MessageSquarePlus size={18} aria-hidden />} active={view === "chat" && !conversationId} onClick={go(() => openConversation(null))}>
           Nueva conversación
         </Item>

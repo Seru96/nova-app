@@ -10,10 +10,12 @@ import {
   Link2,
   LogOut,
   Monitor,
+  Moon,
   Plus,
   RefreshCw,
   Save,
   Send,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,8 +32,10 @@ import type {
   Settings,
   SettingsReply,
 } from "../lib/protocol";
+import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
-import { DeviceModelSection, DeviceSettings } from "./DeviceModel";
+import { DeviceModelSection } from "./DeviceModel";
+import { ModelSearch } from "./ModelSearch";
 import {
   Button,
   Field,
@@ -262,6 +266,58 @@ function ChoiceGroup<T extends string>({
           </span>
         </label>
       ))}
+    </fieldset>
+  );
+}
+
+const themes = [
+  { value: "system", label: "Sistema", Icon: Monitor },
+  { value: "light", label: "Claro", Icon: Sun },
+  { value: "dark", label: "Oscuro", Icon: Moon },
+] as const;
+
+function ThemePicker() {
+  const attempt = useStore((state) => state.attempt);
+  const [theme, setTheme] = useState(savedTheme);
+
+  function choose(next: Theme) {
+    setTheme(next);
+    void attempt(() => saveTheme(next));
+  }
+
+  return (
+    <fieldset className="min-w-0 space-y-3">
+      <legend className="sr-only">Tema</legend>
+
+      <div className="grid grid-cols-3 gap-1 rounded-lg border border-line bg-side p-1">
+        {themes.map(({ value, label, Icon }) => (
+          <label
+            key={value}
+            className={`flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border text-sm font-medium has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent ${
+              theme === value
+                ? "border-line bg-card text-ink"
+                : "border-transparent text-soft hover:text-ink"
+            }`}
+          >
+            <input
+              type="radio"
+              name="nova-theme"
+              value={value}
+              checked={theme === value}
+              onChange={() => choose(value)}
+              className="sr-only"
+            />
+            <Icon size={16} aria-hidden />
+            {label}
+          </label>
+        ))}
+      </div>
+
+      <p className={hintClass}>
+        {theme === "system"
+          ? "Nova cambia de tema a la vez que este dispositivo."
+          : "Solo afecta a este dispositivo."}
+      </p>
     </fieldset>
   );
 }
@@ -1660,8 +1716,8 @@ export function SettingsView() {
             </h1>
 
             <p className={hintClass}>
-              Las claves, los modelos, las cuentas y los recuerdos se
-              guardan al momento. Guarda los demás cambios al terminar.
+              La apariencia, las claves, los modelos, las cuentas y los
+              recuerdos se guardan al momento. Guarda los demás cambios al terminar.
             </p>
           </header>
 
@@ -1670,6 +1726,9 @@ export function SettingsView() {
             className="min-w-0 space-y-6 disabled:opacity-70"
           >
             <DeviceModelSection />
+            <Section title="Apariencia">
+              <ThemePicker />
+            </Section>
 
             <Section title="Este dispositivo">
               <div className="min-w-0 space-y-5">
@@ -1797,6 +1856,12 @@ export function SettingsView() {
                     </div>
                   )}
                 </div>
+
+                {reply.local_engine && (
+                  <div className={dividerClass}>
+                    <ModelSearch onInstalled={refreshModels} />
+                  </div>
+                )}
 
                 <div className={dividerClass}>
                   <h3 className={headingClass}>Modelo en la nube</h3>
@@ -2014,11 +2079,28 @@ export function SettingsView() {
                 />
 
                 <Toggle
+                  label="Modo automático"
+                  hint="El agente trabaja sin pedirte permiso en lo cotidiano. Siempre te preguntará antes de borrar, pagar, enviar correos, instalar programas, tocar claves o cambiar archivos tuyos fuera de la carpeta de trabajo. Si no respondes en 15 minutos, no lo hace y sigue con lo demás. Reduce el riesgo, no lo elimina."
+                  checked={agent.auto_mode}
+                  onChange={(auto_mode) =>
+                    updateAgent(
+                      auto_mode
+                        ? { auto_mode, approve_all_commands: false }
+                        : { auto_mode },
+                    )
+                  }
+                />
+
+                <Toggle
                   label="Pedir permiso para todos los comandos"
                   hint="Nova te pedirá confirmación antes de ejecutar cada comando."
                   checked={agent.approve_all_commands}
                   onChange={(approve_all_commands) =>
-                    updateAgent({ approve_all_commands })
+                    updateAgent(
+                      approve_all_commands
+                        ? { approve_all_commands, auto_mode: false }
+                        : { approve_all_commands },
+                    )
                   }
                 />
 
@@ -2604,6 +2686,22 @@ export function SettingsView() {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Ajustes sin ordenador: los demás viven en él. */
+export function DeviceSettings() {
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
+        <h1 className="text-2xl font-semibold tracking-tight">Ajustes</h1>
+        <DeviceModelSection />
+        <Section title="Apariencia">
+          <ThemePicker />
+        </Section>
+        <p className="text-sm text-soft">Los demás ajustes están en tu ordenador y aparecen al conectarte a él.</p>
       </div>
     </div>
   );

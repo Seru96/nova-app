@@ -42,19 +42,6 @@ export function DeviceModelSection() {
   );
 }
 
-/** Ajustes sin ordenador: los demás viven en él. */
-export function DeviceSettings() {
-  return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Ajustes</h1>
-        <DeviceModelSection />
-        <p className="text-sm text-soft">Los demás ajustes están en tu ordenador y aparecen al conectarte a él.</p>
-      </div>
-    </div>
-  );
-}
-
 /** Una línea siempre visible junto al mensaje: qué modelo va a contestar. */
 export function Answering() {
   const device = useStore((state) => state.device);

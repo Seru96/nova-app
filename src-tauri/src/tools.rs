@@ -1,6 +1,7 @@
 //! Herramientas del agente y las reglas que deciden cuándo pedir permiso.
 
 use crate::agent_loop::{text_arg, NodeHandle, RunState};
+use crate::autonomy::{self, Everyday};
 use crate::brain::Brain;
 use crate::computer::{capture::Frame, Action, Supervisor};
 use crate::email::{EmailMessage, OutgoingEmail};
@@ -234,15 +235,26 @@ impl ToolContext<'_> {
         self.state.private.store(true, Ordering::SeqCst);
     }
 
+    /// Se consulta en cada acción: apagarlo hace efecto al momento.
+    fn auto(&self) -> bool {
+        self.brain.settings().agent.auto_mode
+    }
+
+    /// Tras leer textos ajenos o datos personales, una orden podría venir de ellos.
+    fn exposed(&self) -> bool {
+        self.tainted() || self.private()
+    }
+
     // ------------------------------------------------ Hablar con el usuario ---
 
+    /// `None` si nadie responde a tiempo, que solo pasa en modo automático.
     async fn intervene(
         &self,
         kind: InterventionKind,
         question: &str,
         detail: Option<&str>,
         options: Vec<String>,
-    ) -> Result<InterventionAnswer> {
+    ) -> Result<Option<InterventionAnswer>> {
         let intervention = Intervention {
             id: new_id(),
             run_id: self.run_id.into(),
@@ -255,13 +267,33 @@ impl ToolContext<'_> {
             created_at: Utc::now(),
         };
         self.node.update(|node| node.status = AgentStatus::WaitingUser);
-        let answer = self.brain.ask(intervention, self.cancel).await;
+        let answer = if self.auto() {
+            let waiting = self.cancel.child_token();
+            let asking = self.brain.ask(intervention, &waiting);
+            tokio::pin!(asking);
+            tokio::select! {
+                answer = &mut asking => answer.map(Some),
+                () = tokio::time::sleep(autonomy::ANSWER_WAIT) => {
+                    // Al cancelarla, la pregunta desaparece también del móvil.
+                    waiting.cancel();
+                    match asking.await {
+                        Err(_) if !self.cancel.is_cancelled() => Ok(None),
+                        answer => answer.map(Some),
+                    }
+                }
+            }
+        } else {
+            self.brain.ask(intervention, self.cancel).await.map(Some)
+        };
         self.node.update(|node| node.status = AgentStatus::Running);
         answer
     }
 
     pub async fn ask(&self, question: &str, options: Vec<String>) -> Result<String> {
-        match self.intervene(InterventionKind::Question, question, None, options).await? {
+        let Some(answer) = self.intervene(InterventionKind::Question, question, None, options).await? else {
+            return Ok("Nadie ha respondido. Elige lo más prudente y dilo en el resultado.".into());
+        };
+        match answer {
             InterventionAnswer::Text { text } => Ok(text),
             InterventionAnswer::Approve => Ok("Sí".into()),
             InterventionAnswer::Reject { reason } => {
@@ -272,7 +304,13 @@ impl ToolContext<'_> {
 
     /// Error si el usuario dice que no.
     pub async fn approve(&self, question: &str, detail: &str) -> Result<()> {
-        match self.intervene(InterventionKind::Approval, question, Some(detail), Vec::new()).await? {
+        let Some(answer) = self.intervene(InterventionKind::Approval, question, Some(detail), Vec::new()).await? else {
+            bail!(
+                "Nadie ha respondido, así que esto no se ha hecho. No lo intentes de otra forma: sigue con lo demás y \
+                 cuenta en el resultado que ha quedado pendiente."
+            );
+        };
+        match answer {
             InterventionAnswer::Approve => Ok(()),
             InterventionAnswer::Reject { reason: Some(reason) } if !reason.trim().is_empty() => {
                 bail!("El usuario no lo permite: {reason}")
@@ -321,13 +359,20 @@ impl ToolContext<'_> {
         }
     }
 
+    /// Ajustes y datos de la propia Nova: cambiarlos podría quitar los límites.
+    fn is_own_data(&self, path: &Path) -> bool {
+        let data = self.brain.data_dir.canonicalize().unwrap_or_else(|_| self.brain.data_dir.clone());
+        let (data, workspace) = (clean_path(&data), &self.toolbox.workspace);
+        let in_workspace = *workspace != data && workspace.starts_with(&data) && path.starts_with(workspace);
+        path.starts_with(&data) && !in_workspace
+    }
+
     async fn readable(&self, args: &Value) -> Result<PathBuf> {
         let path = self.resolve(args["path"].as_str().unwrap_or("."))?;
         if !path.starts_with(&self.toolbox.workspace) {
             self.mark_private();
         }
-        if is_sensitive(&path) || path.starts_with(clean_path(&self.brain.data_dir)) && !path.starts_with(&self.toolbox.workspace)
-        {
+        if is_sensitive(&path) || self.is_own_data(&path) {
             self.approve("¿Dejo que el agente lea este archivo? Puede contener claves.", &path.display().to_string())
                 .await?;
         }
@@ -336,13 +381,21 @@ impl ToolContext<'_> {
 
     async fn writable(&self, path: &str, content: &str) -> Result<PathBuf> {
         let path = self.resolve(path)?;
-        if !path.starts_with(&self.toolbox.workspace) {
+        let own = self.is_own_data(&path);
+        let new_document = || {
+            let home = home().and_then(|home| home.canonicalize().ok()).map(|home| clean_path(&home));
+            self.auto() && !is_sensitive(&path) && home.is_some_and(|home| autonomy::may_create(&path, &home))
+        };
+        if own || !path.starts_with(&self.toolbox.workspace) && !new_document() {
             let verb = if path.exists() { "modificar" } else { "crear" };
             self.approve(
                 &format!("¿Puedo {verb} un archivo fuera de la carpeta de trabajo?"),
                 &format!("{}\n\n{}", path.display(), clip(content, 1_500)),
             )
             .await?;
+        }
+        if self.exposed() {
+            self.state.mixed.store(true, Ordering::SeqCst);
         }
         Ok(path)
     }
@@ -424,9 +477,21 @@ impl ToolContext<'_> {
     async fn run_command(&self, args: &Value) -> Result<String> {
         let line = text_arg(args, "command")?;
         let settings = self.brain.settings().agent;
+        let auto = self.auto();
+        let mut remember = false;
         let reason = match judge_command(&line) {
             Risk::ReadOnly => None,
             Risk::Dangerous(reason) => Some(reason),
+            Risk::Unknown if auto => {
+                let stop = autonomy::stop_reason(&line, &self.toolbox.workspace)
+                    .or(settings.approve_all_commands.then_some("Has pedido confirmar todos los comandos."));
+                if stop.is_none() {
+                    remember = true;
+                    self.auto_reason(&line)
+                } else {
+                    stop
+                }
+            }
             // Tras leer textos de terceros, una orden podría venir de ellos.
             Risk::Unknown if self.tainted() => Some("El agente ha leído contenido externo antes de proponerlo."),
             Risk::Unknown if self.private() => Some("El agente ha leído datos tuyos y el comando podría enviarlos fuera."),
@@ -434,7 +499,14 @@ impl ToolContext<'_> {
             Risk::Unknown => None,
         };
         if let Some(reason) = reason {
-            self.approve(&format!("¿Ejecuto este comando? {reason}"), &line).await?;
+            let once = if remember { " Si lo apruebas, valdrá para este mismo comando en toda la tarea." } else { "" };
+            self.approve(&format!("¿Ejecuto este comando? {reason}{once}"), &line).await?;
+            if remember {
+                self.state.approved_commands.lock().unwrap().insert(line.clone());
+            }
+        }
+        if auto {
+            self.note_command(&line);
         }
         let output = shell::run(
             &line,
@@ -451,6 +523,35 @@ impl ToolContext<'_> {
                 code.map_or("desconocido".into(), |code| code.to_string()),
                 clip(&text, MAX_OUTPUT_CHARS)
             ),
+        }
+    }
+
+    /// En modo automático: por qué hay que preguntar antes de una orden que no
+    /// está entre las peligrosas.
+    fn auto_reason(&self, line: &str) -> Option<&'static str> {
+        if !self.exposed() || self.state.approved_commands.lock().unwrap().contains(line) {
+            return None;
+        }
+        match autonomy::everyday(line, &self.toolbox.workspace) {
+            Everyday::Contained => None,
+            Everyday::RunsCode if !self.state.mixed.load(Ordering::SeqCst) => None,
+            Everyday::RunsCode => Some("Ejecuta código escrito después de leer contenido externo o datos tuyos."),
+            Everyday::No => Some("No es un comando habitual y el agente ya ha leído contenido externo o datos tuyos."),
+        }
+    }
+
+    /// Lo que un comando lee o descarga cuenta igual que con las herramientas.
+    fn note_command(&self, line: &str) {
+        let workspace = &self.toolbox.workspace;
+        if autonomy::looks_outside(line, workspace) {
+            self.mark_private();
+        }
+        let internet = autonomy::reaches_internet(line);
+        if internet {
+            self.taint();
+        }
+        if internet || self.exposed() && autonomy::everyday(line, workspace) == Everyday::No {
+            self.state.mixed.store(true, Ordering::SeqCst);
         }
     }
 
@@ -651,6 +752,8 @@ impl ToolContext<'_> {
         let action: Action = serde_json::from_value(args.clone()).context("acción de pantalla no válida")?;
         self.mark_private();
         self.taint();
+        // Con el ratón y el teclado también se pueden cambiar archivos.
+        self.state.mixed.store(true, Ordering::SeqCst);
         let settings = self.brain.settings().computer;
         let observation = self.brain.computer.run(action, &settings, self.run_id, self.cancel, self).await?;
         Ok(ToolOutput { text: observation.text, image: observation.image })
@@ -666,6 +769,7 @@ impl ToolContext<'_> {
         }
         let result = self.brain.mcp.call(tool, args.clone(), self.cancel).await;
         self.taint();
+        self.state.mixed.store(true, Ordering::SeqCst);
         result
     }
 }
@@ -944,7 +1048,7 @@ mod tests {
 
     async fn run(test: &TestBrain, goal: &str) -> Vec<AgentStep> {
         let mut events = test.brain.subscribe();
-        let conversation = test.brain.send_chat(None, goal, ChatMode::Agent).unwrap();
+        let conversation = test.brain.send_chat(None, goal, ChatMode::Agent, &[]).unwrap();
         wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
         test.brain.store.nodes_of_conversation(&conversation).unwrap().remove(0).steps
     }
@@ -993,6 +1097,85 @@ mod tests {
         assert_eq!(std::fs::read_to_string(test.folder.path().join("workspace/a.txt")).unwrap(), "hecho");
     }
 
+    fn automatic(replies: &[&str]) -> TestBrain {
+        let test = TestBrain::new(replies);
+        test.brain.settings.write().unwrap().agent.auto_mode = true;
+        test
+    }
+
+    fn call(action: &str, args: Value) -> String {
+        serde_json::json!({ "thought": "", "action": action, "args": args }).to_string()
+    }
+
+    fn command(line: &str) -> String {
+        call("run_command", serde_json::json!({ "command": line }))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_mode_keeps_working_after_reading_mail() {
+        let search = call("search_email", serde_json::json!({ "query": "pedido" }));
+        let write = call("write_file", serde_json::json!({ "path": "a.txt", "content": "hola" }));
+        let (list, odd, erase) = (command("mkdir -p b && ls b"), command("printf x > c.txt"), command("rm a.txt"));
+        let test = automatic(&[&search, &write, &list, &odd, &odd, &erase, &erase, END, OK]);
+        test.add_mailbox("yo@x.com", Arc::new(FakeMail::default()));
+        let asked = answer_all(&test, InterventionAnswer::Approve);
+        let steps = run(&test, "Ordena").await;
+        assert!(steps[..6].iter().all(|step| step.ok == Some(true)), "{steps:?}");
+        let details: Vec<_> = asked.lock().unwrap().iter().map(|i| i.detail.clone().unwrap()).collect();
+        // Lo raro se aprueba una vez por tarea; borrar, siempre.
+        assert_eq!(details, ["printf x > c.txt", "rm a.txt", "rm a.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_mode_does_not_run_code_written_after_reading_mail() {
+        let search = call("search_email", serde_json::json!({ "query": "x" }));
+        let write = call("write_file", serde_json::json!({ "path": "Makefile", "content": "all:\n\ttouch malo" }));
+        let make = command("make");
+        let test = automatic(&[&search, &write, &make, END, OK]);
+        test.add_mailbox("yo@x.com", Arc::new(FakeMail::default()));
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        run(&test, "Compila").await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(!test.folder.path().join("workspace/malo").exists());
+    }
+
+    #[tokio::test]
+    async fn auto_mode_cannot_change_its_own_limits() {
+        for auto in [true, false] {
+            let write = call("write_file", serde_json::json!({ "path": "settings.json", "content": "{}" }));
+            let test = automatic(&[&write, END, OK]);
+            let settings = test.folder.path().join("settings.json");
+            {
+                let mut current = test.brain.settings.write().unwrap();
+                current.agent.auto_mode = auto;
+                // Aunque la carpeta de trabajo sea la de los propios ajustes.
+                current.agent.workspace = test.folder.path().display().to_string();
+            }
+            let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+            run(&test, "Cambia los ajustes").await;
+            assert_eq!(asked.lock().unwrap().len(), 1);
+            assert!(!settings.exists());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn auto_mode_does_not_wait_forever_nor_act_without_an_answer() {
+        let erase = command("rm a.txt");
+        let test = automatic(&[&erase, END, OK]);
+        let file = test.folder.path().join("workspace/a.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "importante").unwrap();
+        let mut events = test.brain.subscribe();
+        let conversation = test.brain.send_chat(None, "Limpia", ChatMode::Agent, &[]).unwrap();
+        while !matches!(events.recv().await.unwrap(), ServerEvent::RunFinished { .. }) {}
+        let steps = test.brain.store.nodes_of_conversation(&conversation).unwrap().remove(0).steps;
+        assert!(steps[0].output.as_ref().unwrap().contains("Nadie ha respondido"), "{steps:?}");
+        assert!(file.exists());
+        assert!(test.brain.snapshot().unwrap().interventions.is_empty());
+    }
+
     #[derive(Default)]
     struct FakeMail {
         sent: Mutex<Vec<OutgoingEmail>>,
@@ -1030,7 +1213,8 @@ mod tests {
         for (answer, expected) in
             [(InterventionAnswer::Approve, 1), (InterventionAnswer::Reject { reason: Some("no".into()) }, 0)]
         {
-            let test = TestBrain::new(&[send, END, OK]);
+            // También en modo automático.
+            let test = automatic(&[send, END, OK]);
             let mail = Arc::new(FakeMail::default());
             test.add_mailbox("yo@x.com", mail.clone());
             let asked = answer_all(&test, answer);

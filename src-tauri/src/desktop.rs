@@ -15,7 +15,9 @@ use crate::secrets::Secrets;
 use crate::server::Server;
 use crate::settings::Settings;
 use crate::store::Store;
-use anyhow::{Context, Result};
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+use anyhow::Result;
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -135,8 +137,14 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
     let line = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &watch, &halt, &line, &exit])?;
 
-    TrayIconBuilder::with_id("nova")
-        .icon(app.default_window_icon().context("falta el icono de la app")?.clone())
+    let tray = TrayIconBuilder::with_id("nova");
+    // En la barra de menús de macOS va una silueta que el sistema tiñe de claro u oscuro.
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_templated(tauri::include_image!("icons/tray-macos.png"));
+    #[cfg(not(target_os = "macos"))]
+    let tray = tray.icon(app.default_window_icon().context("falta el icono de la app")?.clone());
+
+    tray
         .tooltip("Nova")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))

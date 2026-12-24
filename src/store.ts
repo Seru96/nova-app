@@ -36,6 +36,8 @@ interface Store {
   mode: ChatMode;
   artifactId: string | null;
   highlightedAlert: string | null;
+  /** Ajustes debe abrirse en el buscador de modelos. */
+  findingModels: boolean;
   toasts: Toast[];
 
   start: () => Promise<() => void>;
@@ -45,7 +47,7 @@ interface Store {
   openArtifact: (id: string | null) => void;
   loadConversation: (id: string, fromDevice?: boolean) => Promise<void>;
   setAnswerMode: (mode: AnswerMode) => Promise<void>;
-  sendChat: (text: string) => Promise<boolean>;
+  sendChat: (text: string, images?: string[]) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   answer: (interventionId: string, answer: InterventionAnswer) => Promise<void>;
@@ -167,6 +169,7 @@ export const useStore = create<Store>((set, get) => {
     mode: "chat",
     artifactId: null,
     highlightedAlert: null,
+    findingModels: false,
     toasts: [],
 
     start: async () => {
@@ -266,7 +269,7 @@ export const useStore = create<Store>((set, get) => {
       });
     },
 
-    sendChat: async (text) => {
+    sendChat: async (text, images = []) => {
       const { conversationId, mode, device, connection, brain } = get();
       if (answerer(connection, device) === "device") return sendToDevice(text);
       let offline = false;
@@ -277,10 +280,11 @@ export const useStore = create<Store>((set, get) => {
             await api.deviceSync(conversationId);
             flush();
           }
-          return await api.sendChat({ type: "send_chat", text, mode, ...(conversationId && { conversation_id: conversationId }) });
+          return await api.sendChat({ type: "send_chat", text, mode, images, ...(conversationId && { conversation_id: conversationId }) });
         } catch (error) {
           // La conexión se ha perdido y aún no había aviso de ello.
-          offline = device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
+          // El modelo del móvil no lee imágenes: con ellas, el mensaje se queda sin enviar.
+          offline = images.length === 0 && device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
           if (offline) return undefined;
           throw error;
         }

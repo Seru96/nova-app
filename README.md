@@ -1,3 +1,5 @@
+<img src="public/nova.svg" alt="" width="96" />
+
 # Nova
 
 Agentes autónomos que viven en tu ordenador y te acompañan en el iPhone y el iPad.
@@ -30,13 +32,27 @@ de NVIDIA, AMD o Intel.
 2. En **Ajustes → Modelo**, instala un modelo local o añade una clave de Claude, OpenAI o Gemini.
 3. Para usarla en el móvil, copia la dirección y el token de **Ajustes → Este dispositivo**.
 
+### Apariencia
+
+En **Ajustes → Apariencia** eliges **Sistema**, **Claro** u **Oscuro**. Cada
+dispositivo recuerda el suyo.
+
 ### Modelo
+
+**Buscar más modelos** consulta Hugging Face en directo y enseña solo los modelos
+GGUF que entiende el llama.cpp de Nova y que caben en el equipo. En cada uno
+recomienda una versión según la gráfica, la RAM y el disco.
 
 | Política | Qué sale de tu equipo |
 |---|---|
 | Local | Nada. |
 | Híbrida | Lo complejo del chat y los agentes, al proveedor que elijas. |
 | Nube | El chat y los agentes. |
+
+Se pueden adjuntar hasta 6 imágenes por mensaje: con el botón, pegándolas o
+arrastrándolas; en el iPhone y el iPad, también con la cámara. Un modelo local
+necesita su archivo `mmproj` (**Ajustes → Modelo**). En modo híbrido, si el local
+no entiende imágenes, van a la API junto con esa conversación.
 
 El correo se analiza siempre con el modelo local, salvo que actives lo contrario.
 
@@ -97,6 +113,28 @@ La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.
   de leerlos, las acciones con efectos necesitan tu aprobación.
 - Enviar un correo siempre necesita tu aprobación.
 
+### Modo automático
+
+Se activa en **Ajustes → Agente** y viene apagado. Con él, el agente no pregunta
+en lo cotidiano: comandos habituales dentro de la carpeta de trabajo, compilar y
+probar un proyecto, o crear documentos nuevos en tus carpetas.
+
+Sigue preguntando siempre antes de:
+
+- borrar, o modificar archivos que ya existen fuera de la carpeta de trabajo;
+- pagar, enviar correos o publicar;
+- instalar programas, cambiar el sistema o usar privilegios;
+- leer claves o tocar los ajustes de Nova;
+- abrir una web nueva después de leer datos tuyos;
+- ejecutar código escrito después de leer un correo, una web o la pantalla;
+- usar un servidor MCP que no hayas marcado como de confianza.
+
+Estos límites son reglas fijas (`autonomy.rs`, `tools.rs` y `computer/safety.rs`):
+no los decide el modelo, así que un correo malicioso no puede convencerlo de
+saltárselos. Reconocen los comandos por su forma, así que reducen el riesgo pero
+no lo eliminan. Si no respondes en 15 minutos, la acción no se hace y el agente
+sigue con lo demás. En la pantalla, `Esc` dos veces lo para todo.
+
 El agente ejecuta órdenes con los permisos de tu usuario: no hay un entorno
 aislado. Lee lo que apruebas.
 
@@ -142,6 +180,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `client.rs` | Cliente remoto, compartido con iOS |
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
+| `autonomy.rs` | Límites del modo automático |
 | `computer/` | Captura, ratón, teclado y seguridad del control de pantalla |
 | `proactive_watcher.rs`, `email/`, `oauth.rs` | Vigilancia del correo |
 | `mobile_bridge.rs`, `telegram.rs` | Avisos |

@@ -270,6 +270,7 @@ impl DeviceChat {
                 conversation_id: chat.conversation.id.clone(),
                 role,
                 content: content.into(),
+                images: Vec::new(),
                 run_id: Some(run_id.clone()),
                 error: None,
                 created_at: now + chrono::Duration::milliseconds(after),
@@ -450,7 +451,7 @@ fn history(messages: &[ChatMessage], context_size: usize) -> Vec<(Role, String)>
         .iter()
         .rev()
         .filter(|message| message.role != Role::System)
-        .map(|message| (message.role, without_artifacts(&message.content)))
+        .map(|message| (message.role, text_or_note(&without_artifacts(&message.content), message.images.len())))
         .filter(|(_, text)| !text.trim().is_empty())
         .take_while(|(_, text)| {
             let fits = text.len() <= room;
@@ -562,6 +563,7 @@ mod tests {
             conversation_id: "pc".into(),
             role,
             content: content.into(),
+            images: Vec::new(),
             run_id: Some("pc-run".into()),
             error: None,
             created_at: Utc::now(),
