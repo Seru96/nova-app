@@ -388,11 +388,12 @@ impl ComputerControl {
         let Some((x, y)) = session.mouse else { return Ok(()) };
         let (now_x, now_y) = self.blocking(|input| input.position()).await?;
         if (now_x - x).abs() > USER_MOVED || (now_y - y).abs() > USER_MOVED {
-            session.mouse = None;
             session.seen = None;
+            // Sin un sí, la próxima acción vuelve a preguntar.
             supervisor
                 .approve("Has movido el ratón, así que me he parado. ¿Sigo?", "Continuar controlando la pantalla")
                 .await?;
+            session.mouse = None;
             bail!("El usuario ha usado el equipo mientras tanto. Vuelve a mirar la pantalla antes de seguir.");
         }
         Ok(())
@@ -687,6 +688,9 @@ mod tests {
 
         control.run(click("menú"), &live, "r", &run, &no).await.unwrap();
         *desktop.mouse.lock().unwrap() = (10, 10);
+        for _ in 0..2 {
+            assert!(control.run(click("menú"), &live, "r", &run, &no).await.is_err());
+        }
         let yes = judge(true);
         assert!(control.run(click("menú"), &live, "r", &run, &yes).await.is_err());
         assert!(yes.asked.lock().unwrap()[0].contains("movido el ratón"));

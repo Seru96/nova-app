@@ -239,6 +239,7 @@ export interface Settings {
     workspace: string;
     shell_timeout_secs: number;
     approve_all_commands: boolean;
+    auto_mode: boolean;
     mcp_servers: McpServer[];
   };
   computer: {
