@@ -30,10 +30,34 @@ pub struct Request {
     text: String,
     /// Puede bastar con convertir un documento que ya está en la conversación.
     converts: bool,
+    /// Pide un formato que Nova no comprueba, como Markdown o CSV.
+    pub other: bool,
+    /// Se queja de lo que ha recibido, y formatos que no quiere.
+    complains: bool,
+    refused: Vec<Format>,
+    /// El documento del que se queja: su id y su título.
+    subject: Option<(String, String)>,
 }
 
 static MENTION: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"\b(docx|word|xlsx|excel|pdfs?|hojas? de calculo|spreadsheet)\b"));
+    LazyLock::new(|| pattern(r"\b(docx|word|xlsx|excel|pdfs?|hojas? de calculo|spreadsheet|markdown|md|csv|txt|html|json|pptx|powerpoint)\b"));
+/// Lo que va delante de un formato que falta: «eso no es un…», «no me has dado un…».
+static LACKS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"((^|[^\w\s]\s*|\b(eso|esto|este|ese|pero|sigue|aun|todavia|has \w+) )no (es|son|era)|\bsigue sin ser|\bno (me|nos) has \w+) (un |una |el )?(archivo |documento |fichero )?(de |en )?(microsoft )?$",
+    )
+});
+/// Lo que va delante de un formato que no quiere: «no me vale en…», «eso es un…».
+static REFUSES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(\bno ((me|nos|te|lo|la|los|las) )*(vale|valen|sirve|sirven|quiero|queria|necesito|pedi|he pedido|hagas|crees)( que sea)?|(^|[^\w\s]\s*|\b(eso|esto|este|ese|pero|sino|y) )(es|son|sigue siendo|esta)|\b(me|nos) has (dado|hecho|enviado|mandado|creado|generado|pasado)) (en |un |una |el |como )*(archivo |documento |fichero )?(de |en )?$",
+    )
+});
+static NOT_ASKED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"\bno (es|era) (eso )?lo que (te )?(habia |he )?pedi(do)?\b|\bno (es|era|me vale|me sirve)\b[^.]*\b(formato|archivo|fichero)\b")
+});
+/// Habla de un archivo suyo, no de lo que ha hecho Nova.
+static THEIRS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(adjunt\w+|he subido|te paso|mi (archivo|documento|fichero))\b"));
 /// Pedir algo hecho. «Lee», «resume» o «explica» no lo son.
 static ASKS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -101,26 +125,85 @@ impl Request {
         let mut request = Self { text: text.trim().into(), ..Self::default() };
         let plain = simple(&request.text);
         let bare = BARE.is_match(&plain) && plain.split_whitespace().count() <= 12;
-        if ABOUT.is_match(&plain) || !(ASKS.is_match(&plain) || bare) {
+        if ABOUT.is_match(&plain) {
             return request;
         }
+        let asks = ASKS.is_match(&plain) || bare;
+        let theirs = THEIRS.is_match(&plain);
+        request.complains = !theirs && NOT_ASKED.is_match(&plain);
         for found in MENTION.find_iter(&plain) {
             let format = match found.as_str() {
-                "docx" | "word" => Format::Word,
-                "pdf" | "pdfs" => Format::Pdf,
-                _ => Format::Sheet,
+                "docx" | "word" => Some(Format::Word),
+                "pdf" | "pdfs" => Some(Format::Pdf),
+                "markdown" | "md" | "csv" | "txt" | "html" | "json" | "pptx" | "powerpoint" => None,
+                _ => Some(Format::Sheet),
             };
             let mut before = plain[..found.start()].trim_end_matches('.');
             let named = before.len() < found.start() && before.ends_with(|c: char| c.is_alphanumeric());
             if named {
                 before = before.trim_end_matches(|c: char| !c.is_whitespace());
             }
-            if is_target(before, named) && !request.formats.contains(&format) {
-                request.formats.push(format);
+            let lacks = !theirs && LACKS.is_match(before);
+            if !lacks && REFUSES.is_match(before) {
+                request.complains |= !theirs;
+                request.refused.extend(format);
+                continue;
+            }
+            request.complains |= lacks;
+            if lacks || asks && is_target(before, named) {
+                match format {
+                    Some(format) if !request.formats.contains(&format) => request.formats.push(format),
+                    Some(_) => {}
+                    None => request.other = true,
+                }
             }
         }
-        request.converts = !request.formats.is_empty() && CONVERTS.is_match(&plain);
+        request.converts = !request.formats.is_empty() && (request.complains || CONVERTS.is_match(&plain));
         request
+    }
+
+    /// Como `read`, pero una queja como «eso es un Markdown» se refiere al
+    /// formato que se pidió antes en la conversación.
+    pub fn read_in(brain: &Brain, conversation_id: &str, text: &str) -> Result<Self> {
+        let mut request = Self::read(text);
+        if !request.complains {
+            return Ok(request);
+        }
+        if request.is_empty() && !request.other {
+            request.inherit(brain, conversation_id)?;
+        }
+        if !request.is_empty() {
+            let artifacts = brain.store.artifacts(conversation_id)?;
+            let last = artifacts.into_iter().rev().find(|one| written(one).is_some() || one.kind == ArtifactKind::Sheet);
+            request.subject = last.filter(|one| request.can_come_from(one)).map(|one| (one.id, one.title));
+        }
+        Ok(request)
+    }
+
+    /// Todo lo pedido sale de `artifact` sin escribir nada más.
+    fn can_come_from(&self, artifact: &Artifact) -> bool {
+        let content = written(artifact);
+        self.formats
+            .iter()
+            .all(|format| artifact.kind == kind_of(*format) || content.as_deref().is_some_and(|text| usable(text, *format)))
+    }
+
+    /// Se queja de un documento que Nova puede entregar bien sin el modelo.
+    pub fn fixes_earlier(&self) -> bool {
+        self.subject.is_some()
+    }
+
+    fn inherit(&mut self, brain: &Brain, conversation_id: &str) -> Result<()> {
+        let messages = brain.store.messages(conversation_id)?;
+        // El último es el mensaje que se está leyendo.
+        let asked = messages.iter().rev().filter(|message| message.role == Role::User).skip(1).take(4);
+        if let Some(asked) = asked.map(|message| Self::read(&message.content)).find(|asked| !asked.is_empty() || asked.other) {
+            self.other = asked.other;
+            self.formats = asked.formats;
+            self.formats.retain(|format| !self.refused.contains(format));
+            self.converts = !self.formats.is_empty();
+        }
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -129,6 +212,14 @@ impl Request {
 
     fn names(&self) -> String {
         self.formats.iter().map(|format| label(*format)).collect::<Vec<_>>().join(" y ")
+    }
+
+    fn topic_note(&self) -> &'static str {
+        if self.complains {
+            "Es el mismo encargo de antes en la conversación: no cambies de tema."
+        } else {
+            "Si no ha dicho de qué trata, elige tú un ejemplo útil en vez de preguntar."
+        }
     }
 
     /// Lo que debe saber el modelo cuando solo puede escribir.
@@ -140,9 +231,12 @@ impl Request {
             "\n\nEl usuario espera recibir un archivo: {}. En este modo sí puedes dárselo, porque Nova lo crea con lo que \
              escribas. Escribe el documento completo y terminado, en Markdown, dentro de <artifact kind=\"document\" \
              title=\"Título del documento\">…</artifact>, y fuera solo una frase corta. No digas que no puedes crear \
-             archivos, no hables de Markdown ni de copiar y pegar, y no le pidas cambiar de modo. Si no ha dicho de qué \
-             trata, elige tú un ejemplo útil.",
-            self.names()
+             archivos, no hables de Markdown ni de copiar y pegar, y no le pidas cambiar de modo. {}",
+            self.names(),
+            match &self.subject {
+                Some((_, title)) => format!("Se refiere a «{title}», que ya está en la conversación: no cambies de tema."),
+                None => self.topic_note().into(),
+            }
         );
         if self.formats.contains(&Format::Sheet) {
             note.push(' ');
@@ -171,11 +265,21 @@ impl Request {
                 Format::Sheet => "create_spreadsheet",
             })
             .collect();
+        if let Some((_, title)) = &self.subject {
+            return format!(
+                "\n\nEl usuario espera recibir un archivo: {}. Se queja del formato de «{title}», que ya está en la \
+                 conversación: trabaja con ese mismo documento, sin cambiar de tema ni inventar otro. Si no pide más \
+                 cambios, no lo escribas otra vez: usa finish con una frase corta y Nova le entrega el archivo con el \
+                 contenido entero. Si pide cambios, créalo con {}.",
+                self.names(),
+                tools.join(" y ")
+            );
+        }
         format!(
-            "\n\nEl usuario espera recibir un archivo: {}. Créalo con {}. Si no ha dicho de qué trata, elige tú un ejemplo \
-             útil en vez de preguntar.",
+            "\n\nEl usuario espera recibir un archivo: {}. Créalo con {}. {}",
             self.names(),
-            tools.join(" y ")
+            tools.join(" y "),
+            self.topic_note()
         )
     }
 
@@ -385,13 +489,35 @@ pub async fn complete(
     for id in MARK.captures_iter(&message.content).map(|found| found[1].to_string()) {
         shown.extend(brain.store.artifact(&id)?);
     }
-    let missing: Vec<Format> =
+    let mut missing: Vec<Format> =
         request.formats.iter().copied().filter(|format| !shown.iter().any(|one| one.kind == kind_of(*format))).collect();
     if missing.is_empty() {
         if done || !request.is_empty() {
             message.content = without_excuses(&message.content);
         }
         return Ok(());
+    }
+
+    // Si ya era un archivo bueno, otro igual no arregla nada: se enseña y se explica.
+    if let Some((id, _)) = &request.subject {
+        if let Some(artifact) = brain.store.artifact(id)? {
+            let format = format_of(artifact.kind).filter(|format| missing.contains(format));
+            let path = brain.store.file_path(id)?.or(artifact.path);
+            if let (Some(format), Some(path)) = (format, path) {
+                if matches!(crate::documents::read(Path::new(&path)).await, Some(Ok(_))) {
+                    message.content.push_str(&format!(
+                        "\n\n[[artifact:{id}]]\n\nLo he comprobado: este archivo ya es un {} de verdad y se abre bien. En el \
+                         chat ves una vista previa; ábrelo o descárgalo desde su tarjeta.",
+                        label(format)
+                    ));
+                    missing.retain(|one| *one != format);
+                }
+            }
+        }
+        if missing.is_empty() {
+            message.content = without_excuses(&message.content);
+            return Ok(());
+        }
     }
 
     let mut sources: Vec<(Option<String>, String, String)> = shown
@@ -630,6 +756,75 @@ mod tests {
             "Escribe un correo diciendo que adjunto el PDF", "Dame ideas sin pdf",
         ] {
             assert_eq!(formats(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn complaints_say_what_is_missing_and_what_is_not_wanted() {
+        use Format::{Pdf, Sheet, Word};
+        for (text, expected) in [
+            ("eso no es un word, es un markdown...", vec![Word]),
+            ("Esto no es un PDF, es un Word", vec![Pdf]),
+            ("No me has dado un excel", vec![Sheet]),
+            ("No me vale en PDF, hazlo en Word", vec![Word]),
+            ("Hazme un Word de 2 páginas, no me vale en markdown", vec![Word]),
+            ("Me has dado un pdf y quiero un excel", vec![Sheet]),
+            ("Lo que quiero es un word", vec![Word]),
+        ] {
+            let request = Request::read(text);
+            assert_eq!(request.formats, expected, "{text}");
+            assert!(!request.other, "{text}");
+        }
+        for text in ["El archivo que te adjunto no es un PDF", "No quiero un PDF", "Eso es un markdown"] {
+            assert_eq!(formats(text), [], "{text}");
+        }
+        assert!(Request::read("Guárdamelo en markdown").other && Request::read("Hazme un CSV").other);
+    }
+
+    /// Un documento que no cabe en el historial no se lleva por delante su tema.
+    #[tokio::test]
+    async fn a_complaint_about_a_long_document_keeps_its_subject() {
+        let long = format!("# Inteligencia artificial\n\n{}", "Las redes neuronales aprenden de ejemplos.\n\n".repeat(300));
+        let tag = format!("<artifact kind=\"document\" title=\"Informe\">{long}</artifact>");
+        let done = r#"{"thought":"","action":"finish","args":{"result":"He creado el archivo."}}"#;
+
+        // Ya era un Word: se enseña el mismo, sin escribir otro.
+        let test = TestBrain::new(&[&tag, done]);
+        let (first, _) = say(&test, None, "Hazme un Word de 2 páginas sobre inteligencia artificial", ChatMode::Chat).await;
+        let (reply, artifacts) =
+            say(&test, Some(first.conversation_id), "eso no es un word, es un markdown...", ChatMode::Agent).await;
+        assert_eq!((artifacts.len(), reply.error.as_deref()), (1, None));
+        assert!(reply.content.contains(&format!("[[artifact:{}]]\n\nLo he comprobado", artifacts[0].id)), "{reply:?}");
+        let opening = test.engine.requests.lock().unwrap()[1].messages[0].text.clone();
+        assert!(opening.contains("Hazme un Word de 2 páginas sobre inteligencia artificial"), "{opening}");
+        assert!(opening.contains("Las redes neuronales") && opening.contains("caracteres omitidos"));
+        assert!(opening.contains("Se queja del formato de «Informe.docx»") && !opening.contains("ejemplo útil"));
+
+        // Era solo texto: se convierte entero.
+        let test = TestBrain::new(&[&tag, done]);
+        let (first, _) = say(&test, None, "Escribe un informe sobre inteligencia artificial", ChatMode::Chat).await;
+        let (reply, artifacts) =
+            say(&test, Some(first.conversation_id), "eso no es un word, es un markdown...", ChatMode::Agent).await;
+        let word = artifacts.iter().find(|one| one.kind == ArtifactKind::Word).expect("falta el Word");
+        assert_eq!(word.content.trim(), long.trim());
+        assert!(reply.content.contains(&word.id) && !reply.content.contains("Lo he comprobado"), "{reply:?}");
+    }
+
+    /// La conversación del Mac: el repaso tomó la queja por una petición de Markdown.
+    #[tokio::test]
+    async fn a_complaint_about_the_format_ends_in_the_right_file() {
+        let create = r#"{"thought":"","action":"create_document","args":{"path":"mareas.docx","content":"Las mareas"}}"#;
+        let finish = r#"{"thought":"","action":"finish","args":{"result":"Aquí tienes el Word."}}"#;
+        let doubt = r#"{"ok":false,"problem":"El contenido generado es Markdown y el usuario solicitó explícitamente un archivo Markdown"}"#;
+        for complaint in ["eso no es un word, es un markdown...", "eso es un markdown", "No es lo que te pedí"] {
+            let test = TestBrain::new(&["<artifact kind=\"document\" title=\"Mareas\"># Mareas</artifact>", create, finish, doubt]);
+            let (reply, _) = say(&test, None, "Hazme un Word de 2 páginas sobre las mareas, no me vale en markdown", ChatMode::Chat).await;
+            let (reply, artifacts) = say(&test, Some(reply.conversation_id), complaint, ChatMode::Agent).await;
+            assert!(reply.content.ends_with("]]\n\nAquí tienes el Word."), "{complaint}: {reply:?}");
+            assert!(artifacts.iter().any(|one| one.title == "mareas.docx" && one.kind == ArtifactKind::Word));
+            let requests = test.engine.requests.lock().unwrap();
+            assert_eq!(requests.len(), 4, "{complaint}");
+            assert!(requests[1].messages[0].text.contains("espera recibir un archivo: Word"), "{complaint}");
         }
     }
 

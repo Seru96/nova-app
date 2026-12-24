@@ -300,8 +300,9 @@ files: Vec::new(),
 pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool, open: bool) -> Result<Vec<EngineMessage>> {
     let artifacts = brain.store.artifacts(conversation_id)?;
     let messages = brain.store.messages(conversation_id)?;
-    let mut picked = Vec::new();
+    let mut picked: Vec<EngineMessage> = Vec::new();
     let mut used = 0;
+    let mut full = false;
     // Solo la última mención de cada artefacto lleva el contenido.
     let mut expanded: Vec<&str> = Vec::new();
     for message in messages.iter().rev() {
@@ -373,10 +374,24 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool, 
                 text.push_str(&format!("\n[Adjuntó «{}»]", file.name));
             }
         }
-        used += estimate_tokens(&text);
-        if used > budget && !picked.is_empty() {
-            break;
+        if !picked.is_empty() && used + estimate_tokens(&text) > budget {
+            // Un documento largo se recorta y deja sitio a lo que lo pidió: sin
+            // eso, el modelo no sabría de qué se habla.
+            let asks = message.role == Role::User;
+            let left = budget.saturating_sub(used + if asks { 0 } else { budget / 5 });
+            if left < 60 || (full && !asks) {
+                break;
+            }
+            text = crate::tools::clip(&text, (left - 20) * 3);
+            used += estimate_tokens(&text);
+            picked.push(EngineMessage { role: message.role, text, images });
+            if asks {
+                break;
+            }
+            full = true;
+            continue;
         }
+        used += estimate_tokens(&text);
         // El último mensaje siempre va, aunque haya que recortarlo.
         if used > budget {
             text = text.chars().take(budget.saturating_sub(cost).max(200) * 3).collect();
@@ -462,7 +477,7 @@ async fn generate(
     // Lo que ha escrito el usuario, sin el contenido de sus archivos.
     let question = earlier.iter().rfind(|message| message.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
     let memories = brain.recall(&question, 5).await;
-    let wanted = Request::read(&question);
+    let wanted = Request::read_in(brain, conversation_id, &question)?;
     let note = wanted.chat_note(brain, conversation_id)?;
     writer.expect(&wanted);
     let request = GenerateRequest {

@@ -163,7 +163,7 @@ pub async fn resolve(
     cancel: CancellationToken,
 ) -> AgentStatus {
     let state = Arc::new(RunState::default());
-    let wanted = Request::read(goal);
+    let wanted = Request::read_in(brain, conversation_id, goal).unwrap_or_else(|_| Request::read(goal));
     writer.expect(&wanted);
     let work = async {
         let (toolbox, problems) = Toolbox::load(brain).await?;
@@ -558,6 +558,10 @@ impl Executor {
                 if goal.depth == 0 {
                     *self.state.draft.lock().unwrap() = Some(result.clone());
                 }
+                // El documento ya existe: al cerrar, Nova lo entrega en su formato.
+                if goal.wanted.fixes_earlier() && !self.delivered(&goal.wanted)? {
+                    return Ok(result);
+                }
                 let mut doubt = None;
                 // Los modelos pequeños se rinden antes de probar: se les empuja una vez.
                 let complaint = if !last_step && !reminded && !self.delivered(&goal.wanted)? {
@@ -845,7 +849,8 @@ impl Executor {
                      paso lo prueba, no es válido. El agente ya tenía delante lo que adjuntó el usuario: lo que diga de \
                      ello no necesita ningún paso. Si hay ARCHIVOS \
                      COMPROBADOS, Nova los ha abierto: existen, tienen el formato que dice y el usuario ya los ve en el \
-                     chat. No dudes de eso; mira solo si el contenido cumple el objetivo. Responde solo con JSON: {{\"ok\":true,\"problem\":\"\"}} o \
+                     chat. No dudes de eso: create_document recibe Markdown y lo \
+                     convierte, así que esa entrada es normal. Mira solo si el contenido cumple el objetivo. Responde solo con JSON: {{\"ok\":true,\"problem\":\"\"}} o \
                      {{\"ok\":false,\"problem\":\"qué falta, en una frase\"}}.",
                 self.toolbox.names().join(", ")
             ),
@@ -871,7 +876,9 @@ impl Executor {
                 let Ok(verdict) = first_json(&reply) else { return Ok(None) };
                 let problem = verdict["problem"].as_str().unwrap_or_default().trim();
                 let rejected = verdict["ok"] == Value::Bool(false) && !problem.is_empty();
-                if rejected && all_valid && self.has_all(goal)? && FORMAT_DOUBT.is_match(problem) {
+                // Si pidió otro formato, o falta uno de los suyos, la duda puede ser buena.
+                let right = !goal.wanted.other && self.delivered(&goal.wanted)?;
+                if rejected && all_valid && right && FORMAT_DOUBT.is_match(problem) {
                     tracing::info!(problem, "el repaso duda de un archivo que sí es válido");
                     return Ok(None);
                 }
@@ -1052,7 +1059,7 @@ fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
 /// Quejas del repaso sobre si un archivo existe o es de verdad del formato pedido.
 static FORMAT_DOUBT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)texto plano|\b(archivo|documento|fichero|word|excel|pdf|docx|xlsx)s? (real|válido|auténtico|binario)|\bno (es|son) (un |una )?(archivo|documento|fichero|word|excel|pdf|\.?docx|\.?xlsx|\.pdf)|\bno (se )?(ha |han )?(creado|generado|entregado|adjuntado|proporcionado) (el|un|ningún) (archivo|documento|fichero|word|excel|pdf)",
+        r"(?i)texto plano|\bmarkdown\b|\b(archivo|documento|fichero|word|excel|pdf|docx|xlsx)s? (real|válido|auténtico|binario)|\bno (es|son) (un |una )?(archivo|documento|fichero|word|excel|pdf|\.?docx|\.?xlsx|\.pdf)|\bno (se )?(ha |han )?(creado|generado|entregado|adjuntado|proporcionado) (el|un|ningún) (archivo|documento|fichero|word|excel|pdf)",
     )
     .unwrap()
 });
@@ -1275,7 +1282,7 @@ mod tests {
 
     #[test]
     fn doubts_about_the_format_are_told_apart_from_the_content() {
-        for doubt in ["es texto plano, no un .docx real", "No se ha creado el archivo", "no es un PDF válido"] {
+        for doubt in ["El contenido generado es Markdown", "es texto plano, no un .docx real", "No se ha creado el archivo", "no es un PDF válido"] {
             assert!(FORMAT_DOUBT.is_match(doubt), "{doubt}");
         }
         for real in ["Falta el total en el .xlsx", "No se ha enviado el correo", "El documento no menciona las ventas reales"] {
