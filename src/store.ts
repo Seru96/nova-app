@@ -46,6 +46,7 @@ interface Store {
   openConversation: (id: string | null) => void;
   openArtifact: (id: string | null) => void;
   loadConversation: (id: string, fromDevice?: boolean) => Promise<void>;
+  refreshDevice: () => Promise<void>;
   setAnswerMode: (mode: AnswerMode) => Promise<void>;
   sendChat: (text: string, images?: string[], files?: FileUpload[], mode?: ChatMode) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
@@ -91,6 +92,9 @@ export const useStore = create<Store>((set, get) => {
       // Un archivo de código no quita de la vista la página que se está mirando.
       const aside = event.artifact.path && viewerOf(event.artifact) === "code" && get().artifactId;
       if (!aside && window.matchMedia("(min-width: 1024px)").matches) set({ artifactId: event.artifact.id });
+    }
+    if (event.type === "run_finished" && isDeviceRun(event.run_id) && get().device?.cloud?.engine === "chatgpt") {
+      void get().attempt(refreshDevice);
     }
     if (event.type === "run_finished" && isDeviceRun(event.run_id) && get().connection?.state === "connected") {
       // La conexión volvió mientras contestaba este dispositivo.
@@ -228,6 +232,7 @@ export const useStore = create<Store>((set, get) => {
       if (id) void get().loadConversation(id);
     },
 
+    refreshDevice,
     setAnswerMode: async (mode) => {
       const { device } = get();
       if (!device || device.mode === mode) return;

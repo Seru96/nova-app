@@ -1,9 +1,11 @@
-import { answerer } from "./device";
-import type { ConnectionState, DeviceState, ModelChoice } from "./protocol";
+import { answerer, providers } from "./device";
+import type { ConnectionState, DeviceEngine, DeviceState, ModelChoice } from "./protocol";
 import type { BrainState } from "./state";
 
 interface Option {
   model: ModelChoice | null;
+  engine?: DeviceEngine;
+  disabled?: boolean;
   name: string;
   checked: boolean;
   details: string[];
@@ -49,15 +51,27 @@ export function modelMenu(
     }
   }
   if (device && !outdated) {
-    const { status } = device;
+    const { status, cloud } = device;
+    const apple = cloud?.apple ?? status;
+    const current = cloud?.engine ?? "apple";
+    const options: Option[] = [{
+      model: null,
+      engine: "apple",
+      name: apple.model || "Apple Intelligence",
+      checked: onDevice && current === "apple",
+      disabled: !apple.available,
+      details: !apple.available && apple.detail ? ["Apple", apple.detail] : ["Apple"],
+    }];
+    for (const engine of cloud?.configured ?? []) {
+      if (!cloud) continue;
+      const name = engine === "chatgpt"
+        ? cloud.account.models.find((item) => item.slug === cloud.models.chatgpt)?.display_name ?? "ChatGPT"
+        : cloud.models[engine];
+      options.push({ model: null, engine, name, checked: onDevice && current === engine, details: [providers[engine]] });
+    }
     groups.push({
       title: `En este ${status.device}`,
-      options: [{
-        model: null,
-        name: status.model,
-        checked: onDevice,
-        details: !status.available && status.detail ? [status.detail] : [],
-      }],
+      options,
     });
   }
   return { groups, label, loading, error: !onDevice && engine.state === "error", outdated, computer };

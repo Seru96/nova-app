@@ -5,6 +5,7 @@
 //! aquí y pasa al ordenador cuando vuelve.
 
 use crate::client::ClientSink;
+use crate::device_cloud::{CloudState, DeviceModels, Engine, Selection, CONNECTION};
 use crate::protocol::*;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -91,6 +92,10 @@ impl Chat {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
+    #[serde(flatten)]
+    selection: Selection,
+    #[serde(default)]
+    pending_cloud: Option<String>,
     #[serde(default)]
     mode: AnswerMode,
     #[serde(default)]
@@ -120,11 +125,12 @@ pub struct Seed {
 pub struct DeviceState {
     pub mode: AnswerMode,
     pub status: DeviceStatus,
+    pub cloud: CloudState,
     pub conversations: Vec<Value>,
 }
 
 pub struct DeviceChat {
-    model: Arc<dyn DeviceModel>,
+    pub(crate) model: DeviceModels,
     sink: Arc<dyn ClientSink>,
     path: PathBuf,
     state: Mutex<State>,
@@ -138,7 +144,12 @@ fn shown(conversation: &Conversation, on_device: bool) -> Value {
 }
 
 impl DeviceChat {
-    pub fn open(model: Arc<dyn DeviceModel>, sink: Arc<dyn ClientSink>, path: PathBuf) -> Result<Self> {
+    #[cfg(test)]
+    fn open(model: Arc<dyn DeviceModel>, sink: Arc<dyn ClientSink>, path: PathBuf) -> Result<Self> {
+        Self::with_models(DeviceModels::new(model, Arc::new(crate::secrets::Secrets::in_memory()))?, sink, path)
+    }
+
+    pub fn with_models(model: DeviceModels, sink: Arc<dyn ClientSink>, path: PathBuf) -> Result<Self> {
         let mut saved: Saved = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 // Se aparta en vez de pisarlo: puede haber conversaciones dentro.
@@ -149,8 +160,15 @@ impl DeviceChat {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(error) => return Err(error).context("no se pudieron abrir las conversaciones del dispositivo"),
         };
+        for (engine, model) in Selection::default().models {
+            saved.selection.models.entry(engine).or_insert(model);
+        }
+        let pending = saved.pending_cloud.take();
+        model.configure(saved.selection.clone());
         for message in saved.chats.iter_mut().flat_map(|chat| &mut chat.messages) {
-            if message.role == Role::Assistant
+            if message.role == Role::Assistant && pending.is_some() && message.run_id == pending {
+                message.error = Some(CONNECTION.into());
+            } else if message.role == Role::Assistant
                 && message.content.is_empty()
                 && message.error.is_none()
                 && is_device_run(message.run_id.as_deref())
@@ -193,11 +211,40 @@ impl DeviceChat {
         self.save(&state.saved)
     }
 
+    pub fn select(&self, engine: Engine, model: Option<String>) -> Result<()> {
+        let mut state = self.state();
+        if state.run.is_some() {
+            bail!("Espera a que termine la respuesta o párala antes de cambiar de modelo.");
+        }
+        let mut next = state.saved.selection.clone();
+        if let Some(model) = model {
+            let model = model.trim();
+            if engine == Engine::Apple || model.is_empty() || model.len() > 256 {
+                bail!("Revisa el nombre del modelo.");
+            }
+            if engine == Engine::Chatgpt && !self.model.chatgpt.account()?.models.iter().any(|m| m.slug == model) {
+                bail!("Elige un modelo de tu cuenta de ChatGPT.");
+            }
+            next.models.insert(engine, model.into());
+        } else {
+            next.engine = engine;
+        }
+        let old = std::mem::replace(&mut state.saved.selection, next.clone());
+        if let Err(error) = self.save(&state.saved) {
+            state.saved.selection = old;
+            return Err(error);
+        }
+        self.model.configure(next);
+        Ok(())
+    }
+
     pub async fn describe(&self) -> Result<DeviceState> {
-        let status = self.model.status().await?;
+        let cloud = self.model.state().await?;
+        let status = cloud.status();
         let state = self.state();
         Ok(DeviceState {
             mode: state.saved.mode,
+            cloud,
             status,
             conversations: state.saved.chats.iter().map(|chat| shown(&chat.conversation, true)).collect(),
         })
@@ -224,16 +271,22 @@ impl DeviceChat {
         if text.is_empty() {
             bail!("El mensaje está vacío.");
         }
+        let engine = self.state().saved.selection.engine;
         let status = self.model.status().await?;
         if !status.available {
             bail!(status.detail.unwrap_or_else(|| "Este dispositivo no tiene un modelo que Nova pueda usar.".into()));
         }
 
-        let run_id = format!("{DEVICE_RUN}{}-{}", status.device.to_lowercase(), new_id());
+        let cloud = engine != Engine::Apple;
+        let suffix = if cloud { format!("-{}", engine.id()) } else { String::new() };
+        let run_id = format!("{DEVICE_RUN}{}{suffix}-{}", status.device.to_lowercase(), new_id());
         let (request, conversation, messages) = {
             let mut state = self.state();
             if state.run.is_some() {
                 bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
+            }
+            if state.saved.selection.engine != engine {
+                bail!("Ha cambiado el modelo. Vuelve a enviar tu mensaje.");
             }
             let known = conversation_id
                 .as_ref()
@@ -259,7 +312,7 @@ impl DeviceChat {
             let chat = &mut state.saved.chats[index];
             let request = DeviceRequest {
                 id: run_id.clone(),
-                instructions: instructions(),
+                instructions: instructions(cloud),
                 history: history(&chat.messages, status.context_size),
                 prompt: text.into(),
             };
@@ -280,6 +333,7 @@ impl DeviceChat {
             let messages = [message(Role::User, text, 0), message(Role::Assistant, "", 1)];
             chat.messages.extend(messages.iter().cloned());
             let conversation = chat.conversation.clone();
+            state.saved.pending_cloud = cloud.then(|| run_id.clone());
             state.run = Some(Run { id: run_id.clone(), conversation_id: conversation.id.clone(), cancelled: false });
             if let Err(error) = self.save(&state.saved) {
                 // Se contesta igual: peor sería perder también la respuesta.
@@ -301,6 +355,9 @@ impl DeviceChat {
         let run_id = request.id.clone();
         let (sender, mut texts) = mpsc::unbounded_channel();
         let work = self.model.generate(request, sender);
+        if self.state().run.as_ref().is_some_and(|run| run.cancelled) {
+            self.model.cancel(&run_id);
+        }
         tokio::pin!(work);
         let outcome = loop {
             tokio::select! {
@@ -316,6 +373,7 @@ impl DeviceChat {
 
         let (message, status) = {
             let mut state = self.state();
+            state.saved.pending_cloud = None;
             let cancelled = state.run.take().is_some_and(|run| run.cancelled);
             let (status, error) = match outcome {
                 _ if cancelled => (AgentStatus::Cancelled, None),
@@ -440,8 +498,9 @@ fn reply_mut<'a>(saved: &'a mut Saved, conversation_id: &str, run_id: &str) -> O
         .find(|message| message.role == Role::Assistant && message.run_id.as_deref() == Some(run_id))
 }
 
-fn instructions() -> String {
-    format!("{PROMPT}\n\nFecha y hora: {}.", chrono::Local::now().format("%d/%m/%Y %H:%M"))
+fn instructions(cloud: bool) -> String {
+    let prompt = if cloud { PROMPT.replace("solo con el modelo de este dispositivo, ", "") } else { PROMPT.into() };
+    format!("{prompt}\n\nFecha y hora: {}.", chrono::Local::now().format("%d/%m/%Y %H:%M"))
 }
 
 /// Lo más reciente de la conversación. El recorte exacto lo hace el modelo, que
@@ -558,6 +617,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn old_file_uses_apple_and_keeps_the_mode() {
+        let test = fixture(&[], false);
+        let path = test.folder.path().join("device-chats.json");
+        std::fs::write(&path, r#"{"mode":"device","chats":[]}"#).unwrap();
+        let chat = DeviceChat::open(test.model.clone(), test.chat.sink.clone(), path.clone()).unwrap();
+        assert_eq!(chat.mode(), AnswerMode::Device);
+        assert_eq!(chat.describe().await.unwrap().cloud.selection.engine, Engine::Apple);
+        chat.select(Engine::Claude, Some("otro".into())).unwrap();
+        chat.select(Engine::Claude, None).unwrap();
+        let again = DeviceChat::open(test.model, test.chat.sink.clone(), path).unwrap();
+        let state = again.describe().await.unwrap();
+        assert_eq!(state.status.device, "iPhone");
+        assert_eq!(state.status.model, "otro");
+        assert!(!state.status.available);
+        assert!(state.status.detail.unwrap().contains("Ajustes"));
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn selected_engine_stays_until_the_reply_ends() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let release = gate.clone();
+        let routes = Router::new()
+            .route("/models", get(|| async { Json(json!({"data": []})) }))
+            .route("/chat/completions", post(move |Json(body): Json<Value>| async move {
+                release.notified().await;
+                let prompt = body["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("sin el ordenador del usuario"));
+                assert!(!prompt.contains("solo con el modelo"));
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hola\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut test = fixture(&[], false);
+        let chat = Arc::get_mut(&mut test.chat).unwrap();
+        chat.model.set_test_base(format!("http://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        chat.model.set_key(Engine::Openai, "prueba").await.unwrap();
+        chat.select(Engine::Openai, None).unwrap();
+        let id = test.chat.send(None, None, "Saluda").await.unwrap();
+        assert!(test.chat.select(Engine::Apple, None).is_err());
+        gate.notify_one();
+        test.finish().await;
+        let reply = test.chat.conversation(&id).unwrap()["messages"][1].clone();
+        assert_eq!(reply["content"], "hola");
+        assert!(reply["run_id"].as_str().unwrap().starts_with("device-iphone-openai-"));
+        test.chat.select(Engine::Apple, None).unwrap();
     }
 
     fn computer_chat() -> Seed {

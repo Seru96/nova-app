@@ -9,9 +9,22 @@ Agentes autónomos que viven en tu ordenador y te acompañan en el iPhone y el i
   servidor privado para tus otros dispositivos.
 - **Cliente (iOS y iPadOS):** la misma interfaz, conectada por Tailscale. Sin
   conexión, o si lo prefieres, contesta el modelo de Apple Intelligence que ya
-  trae el dispositivo.
+  trae el dispositivo o un modelo de la nube que elijas en Ajustes.
 
 Hecha con Tauri 2, Rust, React y Tailwind. Sin Python ni servicios externos obligatorios.
+
+## Modelos de la nube en el iPhone y el iPad
+
+En **Ajustes → Modelos de la nube**, configura y elige quién contesta.
+Con internet puedes chatear aunque el ordenador esté apagado. El proveedor
+recibe la conversación sin adjuntos. Las claves se guardan en el llavero.
+
+| Motor | Cómo se conecta | Quién paga |
+|---|---|---|
+| `chatgpt` | Continuar con ChatGPT | Tu plan de ChatGPT |
+| `openai` | Clave de la API | Saldo de la API |
+| `claude` | Clave de la API | Saldo de la API |
+| `gemini` | Clave de la API | API de Google |
 
 ## Instalar
 

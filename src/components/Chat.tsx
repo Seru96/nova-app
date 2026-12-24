@@ -5,7 +5,7 @@ import {
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
-import { answerer, deviceOfRun, isDeviceRun } from "../lib/device";
+import { answerer, deviceOfRun, engineOfRun, isDeviceRun, providers } from "../lib/device";
 import { type Viewer, viewerOf } from "../lib/preview";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
@@ -144,7 +144,7 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
       {last && message.error?.includes("«Reabrir Nova»") && <ReopenButton />}
       {isDeviceRun(message.run_id) && !live && (
-        <p className="text-xs text-soft">Contestado por el modelo de Apple en el {deviceOfRun(message.run_id)}</p>
+        <p className="text-xs text-soft">Contestado por {engineOfRun(message.run_id) === "apple" ? "el modelo de Apple" : providers[engineOfRun(message.run_id)]} en el {deviceOfRun(message.run_id)}</p>
       )}
     </article>
   );

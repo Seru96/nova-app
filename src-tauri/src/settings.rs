@@ -59,13 +59,7 @@ pub enum EnginePolicy {
     Cloud,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloudProvider {
-    Claude,
-    Openai,
-    Gemini,
-}
+pub use crate::engine::CloudProvider;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

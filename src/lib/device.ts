@@ -1,4 +1,4 @@
-import type { AnswerMode, ConnectionState, DeviceState } from "./protocol";
+import type { AnswerMode, ConnectionState, DeviceEngine, DeviceState } from "./protocol";
 import { type BrainState, emptyBrain } from "./state";
 
 /** Quién contesta al próximo mensaje. En el escritorio, siempre el Nodo Cerebro. */
@@ -11,6 +11,13 @@ export function answerer(connection: ConnectionState | null, device: DeviceState
 /** Respuestas del modelo del iPhone o el iPad, también las que ya están en el ordenador. */
 export function isDeviceRun(runId: string | null): runId is string {
   return runId?.startsWith("device-") ?? false;
+}
+
+export const providers = { apple: "Apple", claude: "Claude", openai: "OpenAI", gemini: "Gemini", chatgpt: "ChatGPT" };
+
+export function engineOfRun(runId: string): DeviceEngine {
+  const match = /^device-(?:iphone|ipad)-(chatgpt|claude|openai|gemini)-/.exec(runId);
+  return (match?.[1] as DeviceEngine | undefined) ?? "apple";
 }
 
 export function deviceOfRun(runId: string): string {
@@ -34,17 +41,18 @@ export function onlyDevice(brain: BrainState, keep?: string | null): BrainState 
   };
 }
 
-export const answerModes: { value: AnswerMode; label: string; description: (device: string) => string }[] = [
+export const answerModes: { value: AnswerMode; label: string; description: (device: string, engine: DeviceEngine) => string }[] = [
   {
     value: "auto",
     label: "Automático",
-    description: (device) => `Contesta tu ordenador. Si se pierde la conexión, sigue el ${device} y luego le pasa la conversación.`,
+    description: (device, engine) => `Contesta tu ordenador. Sin conexión con él, contesta ${providers[engine]} desde el ${device}. Cuando vuelva, la conversación pasa al ordenador.`,
   },
   {
     value: "device",
     label: "Solo este dispositivo",
-    description: (device) =>
-      `Todo se queda en el ${device}, sin conectarse al ordenador. Una conversación solo pasa a él si la sigues allí más adelante.`,
+    description: (device, engine) => engine !== "apple"
+      ? `El ${device} envía la conversación a ${providers[engine]} por internet. Solo pasa al ordenador si la sigues allí.`
+      : `Todo se queda en el ${device}, sin conectarse al ordenador. Una conversación solo pasa a él si la sigues allí más adelante.`,
   },
   {
     value: "computer",

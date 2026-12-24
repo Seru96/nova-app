@@ -1,41 +1,17 @@
 //! `ModelEngine`: una sola interfaz para el modelo embebido y las APIs.
 
 use crate::placement::Memory;
-use crate::protocol::{EngineState, EngineStatus, Role};
+use crate::protocol::{EngineState, EngineStatus};
 use crate::secrets::Secrets;
 use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, Settings};
 use anyhow::{bail, Result};
+#[cfg(test)]
 use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
-use tokio::sync::mpsc;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
-/// Imagen JPEG codificada en base64.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImageData {
-    pub jpeg_base64: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct EngineMessage {
-    pub role: Role,
-    pub text: String,
-    pub images: Vec<ImageData>,
-}
-
-impl EngineMessage {
-    pub fn new(role: Role, text: impl Into<String>) -> Self {
-        Self { role, text: text.into(), images: Vec::new() }
-    }
-
-    pub fn user(text: impl Into<String>) -> Self {
-        Self::new(Role::User, text)
-    }
-
-    pub fn assistant(text: impl Into<String>) -> Self {
-        Self::new(Role::Assistant, text)
-    }
-}
+pub use crate::engine::{EngineMessage, GenerateRequest, ImageData, ModelEngine, OutputFormat, TokenSink, CANCELLED};
 
 /// La respuesta no terminaba: ha llegado al tope o se repetía.
 pub fn too_long(error: &anyhow::Error) -> bool {
@@ -54,59 +30,6 @@ pub fn is_looping(text: &str) -> bool {
     let tail = &text.as_bytes()[start..];
     (1..=MAX_PERIOD).any(|period| tail[period..] == tail[..TAIL - period])
 }
-
-/// Formato que se exige a la respuesta.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum OutputFormat {
-    #[default]
-    Text,
-    /// Un objeto JSON. El modelo local lo cumple por gramática.
-    Json { grammar: String },
-}
-
-#[derive(Debug, Clone)]
-pub struct GenerateRequest {
-    pub system: String,
-    pub messages: Vec<EngineMessage>,
-    pub max_tokens: u32,
-    pub format: OutputFormat,
-}
-
-/// Canal por el que salen los fragmentos según se generan.
-pub type TokenSink = mpsc::UnboundedSender<String>;
-
-#[async_trait]
-pub trait ModelEngine: Send + Sync {
-    /// Nombre visible, por ejemplo `local · Qwen3.5-9B` o `claude-opus-5-6`.
-    fn name(&self) -> String;
-    fn is_local(&self) -> bool;
-    fn supports_vision(&self) -> bool;
-    /// Tokens que caben entre la petición y la respuesta.
-    fn context_window(&self) -> usize;
-
-    /// Genera una respuesta. Los fragmentos se emiten por `sink` y el texto
-    /// completo se devuelve al final. Cancelar es un error.
-    async fn generate(
-        &self,
-        request: GenerateRequest,
-        sink: Option<TokenSink>,
-        cancel: CancellationToken,
-    ) -> Result<String>;
-
-    /// Vector normalizado para la memoria semántica, si el motor sabe hacerlo.
-    async fn embed(&self, _text: &str) -> Result<Option<Vec<f32>>> {
-        Ok(None)
-    }
-
-    /// Libera la memoria del modelo.
-    async fn unload(&self) {}
-
-    async fn lend(&self) -> Result<std::sync::mpsc::Sender<()>> {
-        Ok(std::sync::mpsc::channel().0)
-    }
-}
-
-pub const CANCELLED: &str = "Cancelado";
 
 /// Elige motor según la política y la tarea.
 pub struct EngineRouter {
@@ -141,7 +64,12 @@ impl EngineRouter {
     fn cloud(&self) -> Result<Option<Arc<dyn ModelEngine>>> {
         let settings = self.engine_settings();
         let Some(key) = self.cloud_key(&settings, settings.cloud_provider)? else { return Ok(None) };
-        Ok(Some(crate::cloud_engines::build(&settings, key)?))
+        let model = match settings.cloud_provider {
+            CloudProvider::Claude => settings.claude_model,
+            CloudProvider::Openai => settings.openai_model,
+            CloudProvider::Gemini => settings.gemini_model,
+        };
+        Ok(Some(crate::cloud_engines::build(settings.cloud_provider, model, &settings.openai_base_url, key)?))
     }
 
     /// `true` si ese proveedor se puede usar: tiene clave o no la necesita.
