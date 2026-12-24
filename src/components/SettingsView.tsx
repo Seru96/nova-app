@@ -6,7 +6,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  KeyRound,
   Link2,
   LogOut,
   Monitor,
@@ -38,11 +37,11 @@ import { errorText, useStore } from "../store";
 import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
+import { actionsClass, controlClass, InlineConfirmation, SecretField } from "./SettingsFields";
 import {
   Button,
   Field,
   IconButton,
-  inputClass,
   Section,
   Spinner,
   Toggle,
@@ -142,11 +141,9 @@ const dateFormat = new Intl.DateTimeFormat("es-ES", {
   timeStyle: "short",
 });
 
-const controlClass = `${inputClass} w-full min-w-0`;
 const gridClass = "grid min-w-0 gap-4 sm:grid-cols-2";
 const rowClass =
   "flex min-w-0 flex-wrap items-center justify-between gap-3";
-const actionsClass = "flex flex-wrap items-center gap-2";
 const dividerClass = "space-y-4 border-t border-line pt-5";
 const hintClass = "text-sm leading-5 text-soft";
 const headingClass = "text-sm font-semibold text-ink";
@@ -475,173 +472,6 @@ function CopyableText({
   );
 }
 
-export function InlineConfirmation({
-  label,
-  question,
-  confirmLabel,
-  onConfirm,
-  disabled = false,
-}: {
-  label: string;
-  question: string;
-  confirmLabel: string;
-  onConfirm: () => Promise<boolean>;
-  disabled?: boolean;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  async function confirm() {
-    setBusy(true);
-
-    try {
-      if (await onConfirm()) {
-        setConfirming(false);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (!confirming) {
-    return (
-      <Button
-        type="button"
-        variant="ghost"
-        disabled={disabled}
-        onClick={() => setConfirming(true)}
-      >
-        {label}
-      </Button>
-    );
-  }
-
-  return (
-    <div className="w-full min-w-0 space-y-3">
-      <p className="text-sm leading-5 text-warn">{question}</p>
-
-      <div className={actionsClass}>
-        <Button
-          type="button"
-          variant="danger"
-          disabled={busy || disabled}
-          onClick={confirm}
-        >
-          {confirmLabel}
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={busy}
-          onClick={() => setConfirming(false)}
-        >
-          Cancelar
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-export function SecretField({
-  label,
-  name,
-  saved,
-  onSaved,
-}: {
-  label: string;
-  name: SecretName;
-  saved: boolean;
-  onSaved: (name: SecretName, saved: boolean) => void;
-}) {
-  const attempt = useStore((state) => state.attempt);
-  const notify = useStore((state) => state.notify);
-
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function save(next: string): Promise<boolean> {
-    setBusy(true);
-
-    try {
-      const success = await attempt(async () => {
-        await api.saveSecret(name, next);
-        return true;
-      });
-
-      if (!success) {
-        return false;
-      }
-
-      setValue("");
-      onSaved(name, next !== "");
-
-      notify(
-        "info",
-        next === "" ? "Clave borrada." : "Clave guardada.",
-      );
-
-      return true;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="min-w-0 space-y-2">
-      <Field
-        label={label}
-        hint={
-          saved ? (
-            <span className="inline-flex items-center gap-1 text-good">
-              <Check size={14} />
-              Guardada
-            </span>
-          ) : (
-            "Sin guardar"
-          )
-        }
-      >
-        <input
-          type="password"
-          autoComplete="new-password"
-          autoCapitalize="none"
-          spellCheck={false}
-          placeholder={
-            saved ? "Escribe una nueva para sustituirla" : "Introduce la clave"
-          }
-          value={value}
-          disabled={busy}
-          onChange={(event) => setValue(event.currentTarget.value)}
-          className={controlClass}
-        />
-      </Field>
-
-      <div className={actionsClass}>
-        <Button
-          type="button"
-          variant="secondary"
-          icon={<KeyRound size={16} />}
-          disabled={busy || !value.trim()}
-          onClick={() => save(value.trim())}
-        >
-          {saved ? "Sustituir" : "Guardar clave"}
-        </Button>
-
-        {saved && (
-          <InlineConfirmation
-            label="Borrar clave"
-            question="¿Quieres borrar la clave guardada?"
-            confirmLabel="Borrar"
-            disabled={busy}
-            onConfirm={() => save("")}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
 function PairingControls({
   pairing,
   onChange,
@@ -853,7 +683,8 @@ function ModelRow({
           ? `Ocupa ${formatBytes(model.disk_bytes)} en el disco`
           : `${formatSize(model.size_mb)} de descarga`}{" "}
         ·{" "}
-        {numberFormat.format(model.memory_gb)} GB de memoria
+        {numberFormat.format(model.memory_gb)} GB de memoria ·{" "}
+        {model.vision ? "Ve imágenes" : "Solo texto"}
       </p>
 
       {downloading && (
@@ -1581,6 +1412,21 @@ export function SettingsView() {
     await refreshModels();
   }
 
+  async function forgetModel(path: string) {
+    const success = await attempt(async () => {
+      await api.forgetModel(path);
+      return true;
+    });
+
+    await refreshModels();
+
+    if (success) {
+      notify("info", "Modelo quitado de la lista.");
+    }
+
+    return success === true;
+  }
+
   async function deleteModel(id: string) {
     const success = await attempt(async () => {
       await api.deleteModel(id);
@@ -1838,6 +1684,8 @@ export function SettingsView() {
 
   const dirty = !sameSettings(draft, reply.settings);
   const provider = providers[engine.cloud_provider];
+  // Un ordenador con una versión anterior no manda la lista.
+  const external = reply.settings.engine.custom_models ?? [];
 
   const connected = connection?.state === "connected";
   const telegramLinked = bridge.telegram_chat_id !== null;
@@ -2010,6 +1858,49 @@ export function SettingsView() {
                     </div>
                   )}
                 </div>
+
+                {external.length > 0 && (
+                  <div className={dividerClass}>
+                    <h3 className={headingClass}>Modelos de otras carpetas</h3>
+
+                    <div className="min-w-0 divide-y divide-line">
+                      {external.map(({ path }) => (
+                        <div
+                          key={path}
+                          className="min-w-0 space-y-3 py-4 first:pt-0 last:pb-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="break-all text-sm font-semibold text-ink">
+                              {path.split(/[\\/]/).pop()}
+                            </h4>
+
+                            {path === reply.settings.engine.model_path && (
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-good">
+                                <Check size={14} />
+                                Activo
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="break-all text-xs leading-5 text-soft">
+                            {path}
+                          </p>
+
+                          <InlineConfirmation
+                            label="Quitar de la lista"
+                            question={`Nova dejará de ofrecer este modelo. Su archivo no se borra.${
+                              path === reply.settings.engine.model_path
+                                ? " Es el que estás usando: tendrás que elegir otro para seguir usando Nova sin conexión."
+                                : ""
+                            }`}
+                            confirmLabel="Quitar"
+                            onConfirm={() => forgetModel(path)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {reply.local_engine && (
                   <div className={dividerClass}>

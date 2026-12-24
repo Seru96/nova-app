@@ -16,8 +16,10 @@ env:
 jobs:
   ios:
     name: Verificar iOS / iPadOS
-    runs-on: macos-latest
-    timeout-minutes: 60
+    # Las máquinas arm64 escasean y el trabajo se cancela sin empezar; en las Intel
+    # se compila lo mismo.
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -26,7 +28,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,x86_64-apple-ios
           # swift-rs usa llvm-objcopy para exportar las funciones de los plugins en Swift.
           components: llvm-tools
       - uses: Swatinem/rust-cache@v2
@@ -49,4 +51,5 @@ jobs:
       - run: npm run tauri -- ios init --ci
       - run: npm run ios:icons
       - name: Proyecto de Xcode compilado para el simulador (sin firma)
-        run: npm run tauri -- ios build --debug --target aarch64-sim --ci
+        # El simulador de la propia máquina: con otro, Tauri intenta archivar y pide firma.
+        run: npm run tauri -- ios build --debug --target x86_64 --ci

@@ -260,6 +260,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/models/search", get(search_models))
         .route("/models/details", get(model_details))
         .route("/models/{id}", post(install_model).delete(cancel_model))
+        .route("/models/forget", post(forget_model))
         .route("/models/{id}/files", delete(delete_model))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", delete(delete_memory))
@@ -555,6 +556,16 @@ async fn install_model(State(server): App, Path(id): Path<String>) -> Api<Json<V
 async fn cancel_model(State(server): App, Path(id): Path<String>) -> Json<Value> {
     server.models.cancel(&id);
     Json(json!({}))
+}
+
+#[derive(Deserialize)]
+struct ExternalModel {
+    path: String,
+}
+
+async fn forget_model(State(server): App, Json(model): Json<ExternalModel>) -> Api<Json<Value>> {
+    model_choice::forget(&server.models, &model.path).await?;
+    Ok(Json(json!({})))
 }
 
 async fn delete_model(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {

@@ -40,6 +40,14 @@ impl Format {
         })
     }
 
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Word => "docx",
+            Self::Pdf => "pdf",
+            Self::Sheet => "xlsx",
+        }
+    }
+
     /// Convierte Markdown en un archivo. De Excel solo se usan las tablas.
     pub fn render(self, content: &str, title: &str, landscape: bool) -> Result<Made> {
         Ok(match self {

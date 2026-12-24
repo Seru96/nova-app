@@ -233,7 +233,8 @@ mod worker {
 #[cfg(feature = "local-llm")]
 mod worker {
     use super::*;
-    use crate::model_engine::{EngineMessage, OutputFormat, CANCELLED};
+    use crate::chat_template::Turn;
+    use crate::model_engine::{is_looping, EngineMessage, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
     use crate::protocol::Role;
     use anyhow::{bail, Context};
@@ -491,25 +492,39 @@ mod worker {
 
     fn build_prompt(model: &LlamaModel, system: &str, messages: &[EngineMessage]) -> Result<String> {
         let marker = mtmd_default_marker();
-        let mut turns = vec![LlamaChatMessage::new("system".into(), system.into())?];
+        let mut turns = vec![Turn { role: "system", content: system.into() }];
         for message in messages {
             let role = if message.role == Role::Assistant { "assistant" } else { "user" };
             // El texto no puede colar marcadores: el número de imágenes no cuadraría.
             let text = message.text.replace(marker, "").replace('\0', "");
             let content = format!("{}{text}", format!("{marker}\n").repeat(message.images.len()));
-            turns.push(LlamaChatMessage::new(role.into(), content)?);
+            turns.push(Turn { role, content });
         }
+        let known = turns
+            .iter()
+            .map(|turn| LlamaChatMessage::new(turn.role.into(), turn.content.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
         let own = model.chat_template(None).ok();
+        let source = own.as_ref().and_then(|template| template.to_str().ok()).unwrap_or_default();
         // Qwen y otros modelos recientes razonan salvo que se les abra el
         // turno con el razonamiento ya cerrado.
-        let thinks = own
-            .as_ref()
-            .and_then(|template| template.to_str().ok())
-            .is_some_and(|template| template.contains("enable_thinking"));
-        let rendered = own.and_then(|template| model.apply_chat_template(&template, &turns, true).ok());
+        let mut thinks = source.contains("enable_thinking");
+        let rendered = own.as_ref().and_then(|template| model.apply_chat_template(template, &known, true).ok());
         let mut prompt = match rendered {
             Some(prompt) => prompt,
-            None => model.apply_chat_template(&LlamaChatTemplate::new("chatml")?, &turns, true)?,
+            None => match crate::chat_template::render(source, &turns) {
+                Ok(prompt) if !source.is_empty() => {
+                    // La plantilla ya ha recibido `enable_thinking`.
+                    thinks = false;
+                    prompt
+                }
+                outcome => {
+                    if let Err(error) = outcome {
+                        tracing::warn!(%error, "no se pudo interpretar el formato de chat del modelo");
+                    }
+                    model.apply_chat_template(&LlamaChatTemplate::new("chatml")?, &known, true)?
+                }
+            },
         };
         if thinks && !prompt.trim_end().ends_with("</think>") {
             prompt.push_str("<think>\n\n</think>\n\n");
@@ -586,6 +601,7 @@ mod worker {
         samplers.push(LlamaSampler::dist(rand::random()));
         let mut sampler = LlamaSampler::chain_simple(samplers);
 
+        let mut written = 0_u32;
         let mut text = String::new();
         let mut pending = Vec::new();
         let mut batch = LlamaBatch::new(1, 1);
@@ -606,6 +622,10 @@ mod worker {
                 if let Some(sink) = sink {
                     let _ = sink.send(piece);
                 }
+            }
+            written += 1;
+            if json && written.is_multiple_of(64) && is_looping(&text) {
+                bail!(LOOPING);
             }
             if position >= limit {
                 if json {
@@ -733,6 +753,38 @@ mod worker {
             assert_eq!(take_utf8(&mut broken), "a\u{fffd}b");
         }
 
+        /// Con un modelo de verdad y su `mmproj`:
+        /// `NOVA_TEST_MODEL=ruta.gguf NOVA_TEST_MMPROJ=mmproj.gguf cargo test a_real_model_sees -- --ignored --nocapture`
+        #[tokio::test]
+        #[ignore = "necesita un modelo descargado"]
+        async fn a_real_model_sees_an_image() {
+            let mut settings = Settings::default();
+            settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
+            settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ").expect("falta NOVA_TEST_MMPROJ");
+            settings.engine.context_size = 4096;
+            let engine = LocalEngine::start(Arc::new(RwLock::new(settings)), Arc::new(|| {})).unwrap();
+            let mut seen = Vec::new();
+            for (color, name) in [([220, 20, 20], "rojo"), ([20, 60, 220], "azul")] {
+                let picture = image::RgbImage::from_pixel(336, 336, image::Rgb(color));
+                let mut jpeg = std::io::Cursor::new(Vec::new());
+                picture.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+                let mut question = EngineMessage::user("¿De qué color es la imagen? Contesta con una sola palabra.");
+                let jpeg_base64 = base64::engine::general_purpose::STANDARD.encode(jpeg.into_inner());
+                question.images.push(crate::model_engine::ImageData { jpeg_base64 });
+                let request = GenerateRequest {
+                    system: "Responde en español.".into(),
+                    messages: vec![question],
+                    max_tokens: 24,
+                    format: OutputFormat::Text,
+                };
+                let answer = engine.generate(request, None, CancellationToken::new()).await;
+                println!("{name}: {answer:?}, {:?}", engine.status());
+                seen.push(answer.is_ok_and(|answer| answer.to_lowercase().contains(name)));
+            }
+            engine.unload().await;
+            assert_eq!(seen, [true, true]);
+        }
+
         /// Con un modelo de verdad:
         /// `NOVA_TEST_MODEL=ruta.gguf cargo test --release a_real_model -- --ignored --nocapture`
         #[tokio::test]
@@ -747,7 +799,7 @@ mod worker {
                 let request = GenerateRequest {
                     system: "Responde en español.".into(),
                     messages: vec![EngineMessage::user("Explica en unas 150 palabras qué es una marea.")],
-                    max_tokens: 400,
+                    max_tokens: std::env::var("NOVA_TEST_TOKENS").map_or(400, |count| count.parse().unwrap()),
                     format: OutputFormat::Text,
                 };
                 let (sink, mut pieces) = tokio::sync::mpsc::unbounded_channel();

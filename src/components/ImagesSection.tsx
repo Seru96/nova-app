@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { ImageSettings, ImageStatus, SecretName, SettingsReply } from "../lib/protocol";
 import { errorText, useStore } from "../store";
-import { InlineConfirmation, SecretField } from "./SettingsView";
+import { InlineConfirmation, SecretField } from "./SettingsFields";
 import { Button, Field, inputClass, Section, Toggle } from "./ui";
 
 interface Props {
@@ -61,11 +61,12 @@ export function ImagesSection({ images, reply, onChange, onSaved }: Props) {
           {local?.supported ? (
             <>
               <p className="text-sm text-soft">
-                Gratis · 5,3 GB. Mientras crea una imagen, tu modelo se descarga de la memoria. La respuesta siguiente tardará algo más.
+                Gratis · 5,3 GB. Mientras crea una imagen, tu modelo sale de la memoria. La respuesta siguiente tardará algo más.
               </p>
               {local.downloading ? (
                 <>
-                  <progress className="w-full" max={progress?.total || 1}
+                  <progress aria-label="Descarga del motor local" className="block h-2 w-full accent-accent"
+className="flex flex-wrap justify-between gap-2 text-xs text-soft" max={progress?.total || 1}
                     value={progress?.done || !progress?.total ? undefined : progress.received} />
                   <p className="text-sm text-soft break-all">
                     {progress && !progress.done ? progress.file + " · " + Math.floor(progress.received / 1e6) + " MB" : "Preparando la descarga…"}
@@ -85,7 +86,7 @@ export function ImagesSection({ images, reply, onChange, onSaved }: Props) {
                 </div>
               )}
             </>
-          ) : local && <p className="text-sm text-soft">Disponible en Windows x64 y Mac con Apple Silicon.</p>}
+          ) : local && <p className="text-sm text-soft">Disponible en Windows x64 y Mac con Apple Silicon y macOS 26 o posterior.</p>}
           {(error || progress?.error) && <p className="break-all text-sm text-bad">{error || progress?.error}</p>}
         </div>
         <p className="border-t border-line pt-4 text-sm leading-5 text-warn">

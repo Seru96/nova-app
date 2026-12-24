@@ -111,8 +111,9 @@ pulsa su nombre junto al cuadro de texto del chat.
   permiso para cambiar algo, salvo que lo actives en esa carpeta. Aun así pregunta por
   los archivos ocultos, las claves y, si ha leído internet o correo, por los que ya existen.
 
-Los documentos que escribe Nova en el chat también se pueden
-guardar como Word o PDF, y como Excel si llevan tablas, con el botón de guardar.
+También puedes pedir un Word, un Excel o un PDF: Nova crea el archivo con lo que
+escribe el modelo, aunque sea uno pequeño que no sepa usar herramientas.
+Cualquier otro documento del chat se guarda en esos formatos con el botón de guardar.
 
 ### Control de pantalla
 
@@ -136,7 +137,7 @@ La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.
 ## Crear imágenes
 
 Pídele a Nova «hazme una imagen de un búho en la nieve». Desde el iPhone necesitas el ordenador conectado.
-En **Ajustes › Imágenes** puedes instalar FLUX.2 klein 4B (5,3 GB, Windows x64 o Mac con Apple Silicon)
+En **Ajustes › Imágenes** puedes instalar FLUX.2 klein 4B (5,3 GB, Windows x64 o Mac con Apple Silicon y macOS 26 o posterior)
 o guardar una clave de OpenAI o Gemini. Automático prefiere el motor instalado. La nube puede cobrarte
 por imagen y Nova te pide permiso de serie. «Nada sale del equipo» bloquea la nube.
 El original queda en la subcarpeta `Imágenes/` de tu carpeta de trabajo.
@@ -201,8 +202,8 @@ cd src-tauri && cargo test
 Cambia `version` en `package.json` y sube la etiqueta correspondiente:
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 GitHub Actions compila Windows y macOS a la vez, comprueba el cliente de iOS y
@@ -218,7 +219,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
 | `autonomy.rs` | Límites del modo automático |
-| `office/`, `documents.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |
+| `office/`, `documents.rs`, `requested_files.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |
 | `computer/` | Captura, ratón, teclado y seguridad del control de pantalla |
 | `proactive_watcher.rs`, `email/`, `oauth.rs` | Vigilancia del correo |
 | `mobile_bridge.rs`, `telegram.rs` | Avisos |

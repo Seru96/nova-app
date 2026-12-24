@@ -84,6 +84,8 @@ export interface AgentNode {
   engine: string;
   steps: AgentStep[];
   result: string | null;
+  /** Lo que hace ahora, si no es una herramienta. */
+  activity?: { text: string; since: string } | null;
   started_at: string;
   finished_at: string | null;
 }
@@ -371,6 +373,8 @@ export interface ModelInfo {
   installed: boolean;
   active: boolean;
   downloading: boolean;
+  /** Ve imágenes en esta versión de Nova. */
+  vision: boolean;
   /** Lo que ocupan ahora sus archivos, también a medio descargar. */
   disk_bytes: number;
   removable: boolean;

@@ -4,6 +4,7 @@
 //! El diseño toma ideas de Freefall (MIT): captura solo cuando hace falta,
 //! veredictos de seguridad antes de actuar y pausa si el usuario toma el ratón.
 
+pub mod aim;
 pub mod capture;
 pub mod input;
 pub mod panic_key;
@@ -15,7 +16,7 @@ use crate::model_engine::ImageData;
 use crate::settings::{ComputerMode, ComputerSettings};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use capture::{difference, Area, Frame, ScreenSource};
+use capture::{difference, Area, Frame, ScreenSource, View};
 use image::GrayImage;
 use input::{InputBackend, MouseButton};
 use pointer::Cue;
@@ -122,6 +123,16 @@ impl Action {
         }
     }
 
+    /// Lo que hay que acertar con el ratón, si es algo concreto.
+    fn aimed_at(&mut self) -> Option<(&mut i32, &mut i32, &str)> {
+        match self {
+            Self::Click { x, y, target }
+            | Self::DoubleClick { x, y, target }
+            | Self::RightClick { x, y, target } => Some((x, y, target.as_str())),
+            _ => None,
+        }
+    }
+
     fn touches(&self) -> bool {
         !matches!(self, Self::Look { .. } | Self::Wait { .. })
     }
@@ -156,11 +167,26 @@ impl Action {
     }
 }
 
+/// Resultado de buscar algo en una zona ampliada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sighting {
+    /// Centro del elemento, de 0 a 1000 sobre la zona.
+    At(i32, i32),
+    /// No está; lo más parecido es esto otro.
+    Other(String),
+    /// No se ha comprobado: vale el punto que dio el modelo.
+    Unchecked,
+}
+
 /// Lo que la sesión necesita del exterior: preguntar y enseñar.
 #[async_trait]
 pub trait Supervisor: Send + Sync {
     /// Error si el usuario dice que no.
     async fn approve(&self, question: &str, detail: &str) -> Result<()>;
+    /// Segunda mirada antes de pulsar, sobre la zona ampliada.
+    async fn locate(&self, _target: &str, _zoomed: ImageData) -> Sighting {
+        Sighting::Unchecked
+    }
     fn frame(&self, frame: &Frame, action: &Action, dry_run: bool);
 }
 
@@ -328,6 +354,7 @@ impl ComputerControl {
             if session.actions > settings.max_actions {
                 bail!("Se ha llegado al límite de {} acciones de pantalla por objetivo.", settings.max_actions);
             }
+            let action = &self.aim(session, action, settings, supervisor).await?;
             // La flecha sale ya: si hay que pedir permiso, señala sobre qué.
             let arrival = tokio::time::Instant::now() + self.point_at(session, area, action, settings);
             match safety::judge(action) {
@@ -366,6 +393,32 @@ impl ComputerControl {
             session.seen = None;
         }
         self.observe(session, action, settings, supervisor, false).await
+    }
+
+    /// Corrige el punto mirando de cerca. Si ahí no está lo que se quería
+    /// pulsar, no se pulsa.
+    async fn aim(
+        &self,
+        session: &Session,
+        action: &Action,
+        settings: &ComputerSettings,
+        supervisor: &dyn Supervisor,
+    ) -> Result<Action> {
+        let mut action = action.clone();
+        let Some((x, y, target)) = action.aimed_at() else { return Ok(action) };
+        // La flecha taparía justo lo que hay que mirar.
+        self.overlay.play(Cue::Clear);
+        tokio::time::sleep(CLEAR_DELAY).await;
+        let view = View::around(*x, *y);
+        let zoomed = self.capture(session.monitor, settings).await?.zoomed(view)?;
+        match supervisor.locate(target, zoomed).await {
+            Sighting::At(near_x, near_y) => (*x, *y) = view.to_full(near_x, near_y),
+            Sighting::Unchecked => {}
+            Sighting::Other(seen) => {
+                bail!("No se ve «{target}» cerca de ({x}, {y}): lo más parecido es «{seen}». No he pulsado. Mira la pantalla y elige otro punto.")
+            }
+        }
+        Ok(action)
     }
 
     /// Lleva la flecha de Nova al sitio de la acción y devuelve lo que tarda.
@@ -653,6 +706,7 @@ mod tests {
 
     struct Judge {
         yes: bool,
+        sees: Sighting,
         asked: Mutex<Vec<String>>,
     }
 
@@ -666,11 +720,14 @@ mod tests {
                 bail!("rechazado")
             }
         }
+        async fn locate(&self, _: &str, _: ImageData) -> Sighting {
+            self.sees.clone()
+        }
         fn frame(&self, _: &Frame, _: &Action, _: bool) {}
     }
 
     fn judge(yes: bool) -> Judge {
-        Judge { yes, asked: Mutex::default() }
+        Judge { yes, sees: Sighting::Unchecked, asked: Mutex::default() }
     }
 
     fn settings(mode: ComputerMode) -> ComputerSettings {
@@ -708,6 +765,21 @@ mod tests {
         assert!(control.run(click("x"), &live, "otro", &run, &judge).await.is_err());
         control.release("r").await;
         assert!(control.run(Action::Look { monitor: None }, &live, "otro", &run, &judge).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closer_look_corrects_the_click_or_stops_it() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let (control, live, run) = (control(&desktop), settings(ComputerMode::Live), CancellationToken::new());
+        let sees = Judge { sees: Sighting::At(600, 400), ..judge(true) };
+        control.run(Action::Look { monitor: None }, &live, "r", &run, &sees).await.unwrap();
+        // La zona va de 375 a 625 en los dos ejes.
+        control.run(click("menú"), &live, "r", &run, &sees).await.unwrap();
+        assert_eq!(*desktop.log.lock().unwrap(), ["click Left x1 525,237"]);
+        let blind = Judge { sees: Sighting::Other("icono".into()), ..judge(true) };
+        let error = control.run(click("menú"), &live, "r", &run, &blind).await.unwrap_err();
+        assert!(error.to_string().contains("No se ve"));
+        assert_eq!(desktop.log.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -778,6 +850,8 @@ mod tests {
             *desktop.log.lock().unwrap(),
             [
                 "clear",
+                // Para mirar de cerca antes de pulsar.
+                "clear",
                 "travel Some((500, 500)) Some((100, 100)) false",
                 "ripple 1",
                 "click Left x1 100,50",
@@ -795,7 +869,7 @@ mod tests {
         control.run(Action::Look { monitor: None }, &dry, "r", &run, &judge).await.unwrap();
         let far = Action::Click { x: 100, y: 100, target: "Enviar".into() };
         control.run(far, &dry, "r", &run, &judge).await.unwrap();
-        let expected = ["clear", "travel Some((500, 500)) Some((100, 100)) true", "clear", "park Some((100, 100))"];
+        let expected = ["clear", "clear", "travel Some((500, 500)) Some((100, 100)) true", "clear", "park Some((100, 100))"];
         assert_eq!(*desktop.log.lock().unwrap(), expected);
         assert_eq!(*desktop.mouse.lock().unwrap(), (0, 0));
     }

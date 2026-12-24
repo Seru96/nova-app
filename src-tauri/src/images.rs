@@ -1,3 +1,5 @@
+//! Crear imágenes: motor local en un proceso aparte, u OpenAI y Gemini.
+
 use crate::brain::Brain;
 use crate::protocol::{DownloadProgress, ServerEvent};
 use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, ImageSettings, ImageSource, Settings};
@@ -8,14 +10,12 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 const TAG: &str = "master-1300-43c763e";
-const SUPPORTED: bool =
-    cfg!(any(all(windows, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")));
 const CLI: &str = if cfg!(windows) { "sd-cli.exe" } else { "sd-cli" };
 const SIZE_MB: u64 = 5300;
 const PROGRAM: (&str, &str, u64) = if cfg!(windows) {
@@ -39,6 +39,25 @@ const MODELS: [(&str, &str); 3] = [
     ("https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
      "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
 ];
+
+/// El programa para Mac está compilado para macOS 26: en uno anterior no arranca.
+fn supported() -> bool {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        static RECENT: LazyLock<bool> = LazyLock::new(|| {
+            std::process::Command::new("/usr/bin/sw_vers")
+                .arg("-productVersion")
+                .output()
+                .is_ok_and(|output| recent_enough(&String::from_utf8_lossy(&output.stdout)))
+        });
+        *RECENT
+    } else {
+        cfg!(all(windows, target_arch = "x86_64"))
+    }
+}
+
+fn recent_enough(version: &str) -> bool {
+    version.trim().split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major >= 26)
+}
 
 fn name(url: &str) -> &str {
     url.rsplit('/').next().unwrap()
@@ -97,7 +116,7 @@ pub fn delete(brain: &Brain) -> Result<()> {
 }
 
 pub fn start(brain: &Arc<Brain>) -> Result<()> {
-    ensure!(SUPPORTED, "Este equipo no admite el motor local.");
+    ensure!(supported(), "Este equipo no admite el motor local.");
     let guard = brain.images.exclusive()?;
     let dir = root(brain);
     ensure!(!installed(&dir), "Ya tienes el motor instalado.");
@@ -260,7 +279,7 @@ fn choose(brain: &Brain, settings: Settings, local: bool, supported: bool) -> Re
     let engine = settings.engine;
     let source = images.source;
     if source == Local || source == Auto && local {
-        ensure!(supported, "El motor local solo funciona en Windows x64 y Mac con Apple Silicon.");
+        ensure!(supported, "El motor local solo funciona en Windows x64 y Mac con Apple Silicon y macOS 26 o posterior.");
         ensure!(local, "Instala el motor local en Ajustes › Imágenes (gratis, 5,3 GB).");
         return Ok(Plan {
             source: Local,
@@ -311,14 +330,15 @@ fn choose(brain: &Brain, settings: Settings, local: bool, supported: bool) -> Re
 }
 
 pub fn plan(brain: &Brain) -> Result<Plan> {
-    choose(brain, brain.settings(), SUPPORTED && installed(&root(brain)), SUPPORTED)
+    choose(brain, brain.settings(), supported() && installed(&root(brain)), supported())
 }
 
 pub fn status(brain: &Brain) -> Value {
-    let local = SUPPORTED && installed(&root(brain));
-    let choice = choose(brain, brain.settings(), local, SUPPORTED);
+    let supported = supported();
+    let local = supported && installed(&root(brain));
+    let choice = choose(brain, brain.settings(), local, supported);
     json!({
-        "local": { "installed": local, "supported": SUPPORTED,
+        "local": { "installed": local, "supported": supported,
             "downloading": brain.images.download.lock().unwrap().is_some(), "size_mb": SIZE_MB },
         "ready": choice.as_ref().ok().map(|p| p.source),
         "problem": choice.err().map(|e| e.to_string())
@@ -692,6 +712,12 @@ mod tests {
     }
 
     #[test]
+    fn older_macs_are_told_before_downloading() {
+        assert!(recent_enough("26.0\n") && recent_enough("27.1.2"));
+        assert!(!recent_enough("15.7") && !recent_enough(""));
+    }
+
+    #[test]
     fn zip_cannot_escape() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path().join("images");
@@ -739,8 +765,13 @@ mod tests {
 
     #[tokio::test]
     async fn loan_blocks_chat_until_failure_or_cancellation() {
-        let engine = LocalEngine::start(Arc::default(), Arc::new(|| {})).unwrap();
         let folder = tempfile::tempdir().unwrap();
+        // Existe, pero no es un modelo: contestar falla sin tumbar el hilo.
+        let model = folder.path().join("modelo.gguf");
+        fs::write(&model, "no es un modelo").unwrap();
+        let mut settings = Settings::default();
+        settings.engine.model_path = model.display().to_string();
+        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap();
         for mode in ["error", "cancelar", "cerrar"] {
             let loan = engine.lend().await.unwrap();
             let answer = engine.generate(request(), None, CancellationToken::new());
