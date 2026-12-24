@@ -1,0 +1,138 @@
+//! Cuándo contestar y cuándo ponerse a trabajar como agente.
+//!
+//! Casi siempre lo decide el modelo mientras contesta (`<actuar/>`), sin una
+//! consulta previa que retrase las preguntas normales. Los modelos pequeños
+//! fallan a veces, así que aquí hay dos ayudas: las órdenes evidentes van
+//! directas al agente y una respuesta que se rinde se cambia por él.
+//!
+//! Esto solo elige quién atiende el mensaje. Lo que el agente puede hacer sin
+//! preguntar lo siguen decidiendo las reglas de `tools` y `autonomy`.
+
+use regex::{Regex, RegexSet};
+use std::sync::LazyLock;
+
+/// Lo que puede ir delante de una orden: «Oye Nova, ¿me puedes…».
+const OPENING: &str = r"(?iu)^[\s¡¿]*(?:(?:hola|oye|hey|nova|ok|vale|ahora|venga|por favor|please)[\s,.!:]+)*[¡¿]?(?:(?:me |nos )?(?:puedes|podr[ií]as)\s+|(?:quiero|necesito) que (?:me )?|can you |could you )?";
+
+/// Órdenes que solo tienen sentido si Nova actúa.
+static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
+    let after_opening = [
+        // Aplicaciones y páginas.
+        r"(?:[aá]bre(?:me|lo|la)?|abrir(?:me)?|abras|open|ci[eé]rra(?:me|lo|la)?|cerrar|cierres|launch|inicia|arranca)\s+(?:(?:el|la|los|las|un|una|mi|mis|the|my)\s+)?(?:\S+\s+){0,3}?(?:app|aplicaci[oó]n|programa|navegador|p[aá]gina|web|carpeta|archivo|documento|escritorio|calculadora|terminal|correo|ajustes|safari|chrome|firefox|edge|finder|explorador|word|excel|powerpoint|outlook|spotify|notas|xcode|youtube|google|gmail|https?://\S+|\S+\.(?:com|es|org|net|io))\b",
+        r"(?:ejecuta(?:me)?|ejecutar|ejecutes|run|instala(?:me)?|instalar|instales|desinstala|install|desc[aá]rga(?:me|te)?|descargar|descargues|download)\s+\S",
+        r"(?:haz(?:me)? (?:clic|click|una captura)|pulsa|pincha)\b",
+        // Archivos y carpetas, siempre que los nombre.
+        r"(?:crea(?:me)?|crear|crees|guarda(?:me|lo|la)?|guardar|guardes|borra(?:me)?|borrar|elimina|eliminar|mueve|mover|copia|copiar|renombra|renombrar|organiza(?:me)?|organizar|organices|ordena(?:me)?|ordenar|comprime|descomprime|lee(?:me)?|leer|busca(?:me)?|buscar|busques|encuentra|revisa|revisar|mira|resume(?:me)?|create|save|delete|move|find|read)\b.{0,80}?\b(?:(?:un|una|el|la|los|las|mi|mis|este|esta|a|my|the)\s+(?:nuev[oa]\s+)?(?:archivos?|ficheros?|carpetas?|subcarpetas?|escritorio|descargas|papelera|disco|desktop|folders?|files?|downloads))\b",
+        // Internet, correo y pantalla.
+        r"(?:busca(?:me)?|buscar|busques|mira|consulta|search|look up)\b.{0,80}?\b(?:en (?:internet|la web|google|la red|safari|chrome|amazon|youtube|wikipedia)|online|on the web)\b",
+        r"(?:lee(?:me)?|leer|mira|mirar|revisa|revisar|comprueba|busca|resume(?:me)?|check|read)\b.{0,40}?\b(?:mis? (?:correos?|e-?mails?|bandeja|buz[oó]n)|my (?:e-?mails?|inbox))\b",
+        r"(?:env[ií]a(?:me|le|les)?|enviar|manda(?:me|le|les)?|mandar|send)\s+(?:(?:un|el|este|an?|this)\s+)?(?:correo|e-?mail|mensaje)\b",
+        r"(?:ens[eé][nñ]a(?:me)?|ense[nñ]arme|ens[eé][nñ]es|mu[eé]stra(?:me)?|mostrarme|busca(?:me)?|ponme|show me)\s+(?:\S+\s+){0,2}?(?:fotos?|im[aá]gen(?:es)?|pictures?|photos?|images?)\s+(?:de|del|of)\b",
+        // Documentos en un formato concreto.
+        r"(?:crea(?:me)?|crear|crearme|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|quiero|necesito|conv[ií]erte(?:lo|la)?|exporta(?:lo|la)?|make|create|generate|write)\b.{0,120}?\b(?:(?:un|una|an?)\s+(?:nuevo\s+|peque[nñ]o\s+|simple\s+)?(?:archivo\s+|fichero\s+|documento\s+|file\s+)?(?:de\s+|en\s+|tipo\s+)?|(?:en|a|como|formato)\s+(?:formato\s+)?)\.?(?:word|docx?|pdf|xlsx?|excel)\b",
+    ];
+    let anywhere = [
+        r"(?iu)\b(?:usa|con|activa) el (?:modo )?agente\b|\bmodo agente\b",
+        r"(?iu)\bqu[eé] (?:hay|ves|tengo|sale|pone)\b.{0,20}\ben (?:la|mi) pantalla\b",
+    ];
+    let patterns = after_opening.iter().map(|order| format!("{OPENING}{order}"));
+    RegexSet::new(patterns.chain(anywhere.map(String::from))).expect("patrones fijos y probados")
+});
+
+/// «No puedo abrir aplicaciones», «no tengo acceso a internet»…
+static SURRENDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?iu)\b(?:no (?:me es posible|puedo|podr[ií]a|tengo (?:acceso|forma|manera|(?:la )?capacidad|(?:la )?posibilidad|permiso)|dispongo de|soy capaz)|(?:i )?(?:can't|cannot|can not)|unable to|don't have access)\b[^.\n]{0,60}?\b(?:abrir|acceder|acceso|ejecutar|crear|generar|guardar|descargar|enviar|navegar|buscar|consultar|controlar|manejar|mostrar|ense[nñ]ar|leer|ver|interactuar|internet|tiempo real|archivos?|pantalla|correo|open|access|run|create|save|download|send|browse|search|show|internet|files?)\b",
+    )
+    .expect("patrón fijo y probado")
+});
+
+/// Más allá de aquí, un «no puedo» es un detalle dentro de una respuesta útil.
+const SURRENDER_WITHIN: usize = 280;
+const LONG_ANSWER: usize = 900;
+
+/// `true` si el mensaje es una orden evidente. Con adjuntos no se adelanta
+/// nada: «resume el archivo» se contesta leyendo lo que acaba de enviar.
+pub fn is_order(text: &str, attachments: bool) -> bool {
+    !attachments && ORDERS.is_match(text.trim())
+}
+
+/// `true` si la respuesta se rinde ante algo que el agente sí puede intentar.
+pub fn surrenders(reply: &str) -> bool {
+    let reply = reply.trim();
+    reply.chars().count() <= LONG_ANSWER
+        && SURRENDER.find(reply).is_some_and(|found| reply[..found.start()].chars().count() <= SURRENDER_WITHIN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_orders_go_straight_to_the_agent() {
+        for text in [
+            "Abre Safari y busca un Mac mini",
+            "Oye Nova, ¿me puedes abrir la calculadora?",
+            "ábreme youtube.com",
+            "Crea una carpeta en el escritorio que se llame Fotos",
+            "Quiero que organices mi carpeta de facturas y los archivos sueltos",
+            "Busca en internet el precio del iPhone",
+            "Busca vuelos baratos a París en Google",
+            "Lee mis correos de hoy",
+            "Envía un correo a Ana",
+            "Enséñame una foto de un búho",
+            "Créame un Word de ejemplo",
+            "Hazme un documento Word con una carta de presentación",
+            "Genera un .docx de ejemplo",
+            "Necesito un excel con mis gastos",
+            "Escribe un informe sobre el café en PDF",
+            "Pásame un archivo .xlsx con tres columnas",
+            "¿Qué hay en mi pantalla?",
+            "Ejecuta npm test",
+            "Haz clic en Aceptar",
+            "Create a PDF about owls",
+            "Usa el modo agente para esto",
+        ] {
+            assert!(is_order(text, false), "{text}");
+        }
+    }
+
+    #[test]
+    fn questions_and_writing_are_answered_directly() {
+        for text in [
+            "Hola",
+            "¿Cómo abro un Word en el Mac?",
+            "¿Qué es un PDF?",
+            "Explícame cómo borrar un archivo en Linux",
+            "Escribe un poema sobre el mar",
+            "Escribe un correo para mi jefe pidiendo vacaciones",
+            "Crea una función en Rust que sume dos números",
+            "Busca errores en este código: let x = 1",
+            "Resume este texto: el otro día fui al mercado",
+            "Quiero aprender a usar Excel",
+            "Abre un paréntesis en la explicación",
+            "Traduce «open the file» al español",
+            "¿Puedes explicarme la fotosíntesis?",
+            "Ordena estos números: 3, 1, 2",
+        ] {
+            assert!(!is_order(text, false), "{text}");
+        }
+        assert!(!is_order("Resume el archivo", true));
+    }
+
+    #[test]
+    fn a_surrender_is_told_apart_from_an_answer() {
+        for reply in [
+            "Lo siento, no puedo abrir aplicaciones en tu equipo.",
+            "Como modelo de lenguaje, no tengo acceso a internet, así que no sé el precio.",
+            "No puedo crear archivos .docx directamente, pero te doy el texto.",
+            "I can't open apps on your computer.",
+        ] {
+            assert!(surrenders(reply), "{reply}");
+        }
+        let long = format!("{} No puedo ver el resto.", "Una respuesta útil. ".repeat(60));
+        for reply in ["París es la capital de Francia.", "No puedes dividir por cero.", "No es posible: 7 es primo.", &long] {
+            assert!(!surrenders(reply), "{reply}");
+        }
+    }
+}

@@ -103,13 +103,24 @@ pub async fn start(
     goal: &str,
     cancel: CancellationToken,
 ) -> AgentStatus {
-    let mut writer = match ReplyWriter::start(brain, conversation_id, run_id) {
-        Ok(writer) => writer,
+    match ReplyWriter::start(brain, conversation_id, run_id) {
+        Ok(writer) => resolve(brain, writer, conversation_id, run_id, goal, cancel).await,
         Err(error) => {
             brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
-            return AgentStatus::Failed;
+            AgentStatus::Failed
         }
-    };
+    }
+}
+
+/// Resuelve el objetivo en un mensaje ya empezado.
+pub async fn resolve(
+    brain: &Arc<Brain>,
+    mut writer: ReplyWriter,
+    conversation_id: &str,
+    run_id: &str,
+    goal: &str,
+    cancel: CancellationToken,
+) -> AgentStatus {
     let state = Arc::new(RunState::default());
     let outcome = async {
         let (toolbox, problems) = Toolbox::load(brain).await?;
@@ -166,8 +177,11 @@ fn earlier_messages(brain: &Brain, conversation_id: &str) -> Result<(String, Vec
     let sees = brain.engines.interactive()?.supports_vision();
     let mut messages = history(brain, conversation_id, 2_500, sees, false)?;
     let images = messages.iter_mut().flat_map(|message| std::mem::take(&mut message.images)).collect();
-    // El último es el propio objetivo.
-    messages.pop();
+    // El último del usuario es el propio objetivo. Detrás puede ir lo que Nova
+    // empezó a contestar antes de ponerse a actuar.
+    if let Some(goal) = messages.iter().rposition(|message| message.role == Role::User) {
+        messages.remove(goal);
+    }
     let text = messages
         .iter()
         .map(|message| {

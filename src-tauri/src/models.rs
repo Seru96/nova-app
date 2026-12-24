@@ -121,8 +121,14 @@ pub struct ModelInfo {
     downloading: bool,
 }
 
+pub struct InstalledModel {
+    pub name: String,
+    pub model: PathBuf,
+    pub mmproj: Option<PathBuf>,
+}
+
 pub struct Models {
-    brain: Arc<Brain>,
+    pub brain: Arc<Brain>,
     hub: String,
     active: Mutex<HashMap<String, CancellationToken>>,
 }
@@ -179,6 +185,22 @@ impl Models {
                 })
             })
             .collect()
+    }
+
+    /// Los que están enteros en el disco, con la ruta de su visión si la tienen.
+    pub fn installed(&self) -> Result<Vec<InstalledModel>> {
+        let mut found = Vec::new();
+        for package in self.packages() {
+            let files = package.files.iter().map(|url| self.path(&package, url)).collect::<Result<Vec<_>>>()?;
+            let Some(model) = files.first().filter(|_| files.iter().all(|file| file.is_file())) else { continue };
+            let vision = package.vision.as_ref().map(|url| self.path(&package, url)).transpose()?;
+            found.push(InstalledModel {
+                model: model.clone(),
+                mmproj: vision.filter(|file| file.is_file()),
+                name: package.name,
+            });
+        }
+        Ok(found)
     }
 
     async fn hardware(&self) -> Result<Hardware> {

@@ -11,6 +11,8 @@ pub enum Piece {
     ArtifactStart { kind: String, title: String, language: Option<String> },
     ArtifactDelta(String),
     ArtifactEnd,
+    /// El modelo pide pasar a trabajar con herramientas.
+    Act,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,6 +33,7 @@ pub struct StreamParser {
 
 const OPEN: &str = "<artifact";
 const CLOSE: &str = "</artifact>";
+const ACT: &str = "<actuar";
 const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
 /// Una etiqueta de apertura más larga que esto no es una etiqueta.
@@ -55,6 +58,8 @@ impl StreamParser {
         let mut pieces = Vec::new();
         let rest = std::mem::take(&mut self.buffer);
         match self.state {
+            // La respuesta puede acabar justo antes del `>`.
+            State::Text if is_act(&rest) => pieces.push(Piece::Act),
             State::Text => push_text(&mut pieces, rest),
             State::Thinking => {}
             State::Artifact => {
@@ -123,6 +128,15 @@ impl StreamParser {
             self.state = State::Thinking;
             return true;
         }
+        let act = self.buffer.match_indices(ACT).map(|(at, _)| at).find(|at| is_act(&self.buffer[*at..]));
+        if let Some(at) = act.filter(|at| artifact.is_none_or(|other| *at < other)) {
+            let before: String = self.buffer.drain(..at).collect();
+            push_text(pieces, before);
+            let Some(end) = self.buffer.find('>') else { return false };
+            self.buffer.drain(..=end);
+            pieces.push(Piece::Act);
+            return true;
+        }
         if let Some(at) = artifact {
             let before: String = self.buffer.drain(..at).collect();
             push_text(pieces, before);
@@ -148,11 +162,16 @@ impl StreamParser {
                 }
             }
         }
-        let keep = partial_suffix(&self.buffer, OPEN).max(partial_suffix(&self.buffer, THINK_OPEN));
+        let keep = [OPEN, THINK_OPEN, ACT].map(|tag| partial_suffix(&self.buffer, tag)).into_iter().max().unwrap_or(0);
         let ready: String = self.buffer.drain(..self.buffer.len() - keep).collect();
         push_text(pieces, ready);
         false
     }
+}
+
+/// `<actuar`, `<actuar/>` o `<actuar>`, pero no `<actuario>`.
+fn is_act(text: &str) -> bool {
+    text.strip_prefix(ACT).is_some_and(|rest| rest.trim_start().trim_start_matches('/').chars().next().is_none_or(|c| c == '>'))
 }
 
 fn push_text(pieces: &mut Vec<Piece>, text: String) {
@@ -204,6 +223,7 @@ mod tests {
                 }
                 Piece::ArtifactDelta(value) => artifacts.last_mut().unwrap().1.push_str(&value),
                 Piece::ArtifactEnd => open -= 1,
+                Piece::Act => text.push_str("[ACTUAR]"),
             }
         }
         assert_eq!(open, 0, "todo artefacto abierto se cierra");
@@ -229,6 +249,18 @@ mod tests {
     fn text_that_only_looks_like_a_tag_is_kept() {
         assert_eq!(run(&["usa <artifactory> y a <", " b"]).0, "usa <artifactory> y a < b");
         assert_eq!(run(&["queda <art"]).0, "queda <art");
+    }
+
+    #[test]
+    fn asking_to_act_is_not_text() {
+        for reply in ["<actuar/>", "<actuar>", "<actuar />", "<think>a</think>\n<actuar/>", "<actuar/", "<actuar"] {
+            let one_by_one: Vec<String> = reply.chars().map(String::from).collect();
+            assert_eq!(run(&one_by_one.iter().map(String::as_str).collect::<Vec<_>>()).0, "[ACTUAR]", "{reply}");
+            assert_eq!(run(&[reply]).0, "[ACTUAR]", "{reply}");
+        }
+        assert_eq!(run(&["un <actuario> y <act"]).0, "un <actuario> y <act");
+        let (text, artifacts) = run(&["<artifact kind=\"code\" title=\"t\">usa <actuar/></artifact>"]);
+        assert_eq!((text.as_str(), artifacts[0].1.as_str()), ("", "usa <actuar/>"));
     }
 
     #[test]

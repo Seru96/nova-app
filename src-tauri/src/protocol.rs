@@ -7,8 +7,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// 2: los mensajes del chat admiten imágenes. 3: también archivos.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// 2: los mensajes del chat admiten imágenes. 3: también archivos. 4: el modelo se
+/// elige desde el chat (`models/choices`).
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {
@@ -20,9 +21,9 @@ pub fn new_id() -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatMode {
-    /// Respuesta directa del modelo.
+    /// Contesta el modelo y, si hace falta actuar, sigue el agente. Es lo normal.
     Chat,
-    /// El texto es un objetivo y lo resuelve el motor recursivo.
+    /// El texto es un objetivo y va directo al motor recursivo.
     Agent,
 }
 

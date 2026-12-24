@@ -99,6 +99,8 @@ pub trait LocalModel: ModelEngine {
     fn is_available(&self) -> bool;
     /// Memoria del equipo, o `None` si todavía no se ha medido.
     fn memory(&self) -> Option<Memory>;
+    /// Empieza a cargar el modelo elegido, sin esperar a la primera pregunta.
+    fn preload(&self) {}
 }
 
 impl EngineRouter {
@@ -116,7 +118,17 @@ impl EngineRouter {
 
     fn cloud(&self) -> Result<Option<Arc<dyn ModelEngine>>> {
         let settings = self.engine_settings();
-        let (secret, custom) = match settings.cloud_provider {
+        let Some(key) = self.cloud_key(&settings, settings.cloud_provider)? else { return Ok(None) };
+        Ok(Some(crate::cloud_engines::build(&settings, key)?))
+    }
+
+    /// `true` si ese proveedor se puede usar: tiene clave o no la necesita.
+    pub fn cloud_ready(&self, provider: CloudProvider) -> Result<bool> {
+        Ok(self.cloud_key(&self.engine_settings(), provider)?.is_some())
+    }
+
+    fn cloud_key(&self, settings: &EngineSettings, provider: CloudProvider) -> Result<Option<String>> {
+        let (secret, custom) = match provider {
             CloudProvider::Claude => ("claude_api_key", false),
             CloudProvider::Openai => (
                 "openai_api_key",
@@ -126,10 +138,7 @@ impl EngineRouter {
         };
         let key = self.secrets.get(secret)?.unwrap_or_default();
         // Un servidor propio compatible con OpenAI puede no pedir clave.
-        if key.is_empty() && !custom {
-            return Ok(None);
-        }
-        Ok(Some(crate::cloud_engines::build(&settings, key)?))
+        Ok((!key.is_empty() || custom).then_some(key))
     }
 
     /// Motor para el chat y para los agentes de la raíz.
@@ -196,6 +205,12 @@ impl EngineRouter {
 
     pub fn memory(&self) -> Option<Memory> {
         self.local.memory()
+    }
+
+    pub fn preload_local(&self) {
+        if self.local.is_available() {
+            self.local.preload();
+        }
     }
 
     pub async fn unload_local(&self) {

@@ -8,6 +8,7 @@ use crate::brain::Brain;
 use crate::client::is_tailscale;
 use crate::launcher::{Launch, Target};
 use crate::mobile_bridge::Bridge;
+use crate::model_choice;
 use crate::model_search::Sort;
 use crate::models::Models;
 use crate::office::Format;
@@ -251,6 +252,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/accounts/{id}", delete(delete_account))
         .route("/accounts/{provider}/connect", post(connect_account))
         .route("/models", get(list_models).post(install_found_model))
+        .route("/models/choices", get(list_choices).post(choose_model))
         .route("/models/search", get(search_models))
         .route("/models/details", get(model_details))
         .route("/models/{id}", post(install_model).delete(cancel_model))
@@ -459,6 +461,20 @@ async fn delete_account(State(server): App, Path(id): Path<String>) -> Api<Json<
 
 async fn list_models(State(server): App) -> Api<impl IntoResponse> {
     Ok(Json(server.models.list()?))
+}
+
+async fn list_choices(State(server): App) -> Api<impl IntoResponse> {
+    Ok(Json(model_choice::list(&server.models)?))
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    id: String,
+}
+
+async fn choose_model(State(server): App, Json(chosen): Json<Chosen>) -> Api<impl IntoResponse> {
+    model_choice::choose(&server.models, &chosen.id)?;
+    list_choices(State(server)).await
 }
 
 #[derive(Deserialize)]
@@ -758,7 +774,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        for path in ["status", "snapshot", "settings", "ws", "events", "models"] {
+        for path in ["status", "snapshot", "settings", "ws", "events", "models", "models/choices"] {
             let response = http.get(format!("{url}/api/v1/{path}")).bearer_auth("otro").send().await.unwrap();
             assert_eq!(response.status(), 401, "{path}");
         }

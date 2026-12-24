@@ -105,6 +105,8 @@ impl Brain {
 
     pub fn save_settings(&self, new: Settings) -> Result<()> {
         new.validate()?;
+        let mut new = new;
+        crate::model_choice::remember(&self.settings().engine, &mut new.engine, &self.data_dir);
         new.save(&self.settings_path())?;
         *self.settings.write().unwrap() = new;
         self.config_changed();
@@ -208,9 +210,9 @@ impl Brain {
             self.engines.interactive()?;
             self.engines.vision()?;
         }
-        if mode == ChatMode::Chat {
-            chat::check_size(self, conversation_id.as_deref(), text, &attachments)?;
-        }
+        let act = mode == ChatMode::Agent
+            || crate::intent::is_order(text, !attachments.is_empty())
+            || !chat::fits(self, conversation_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
         let now = Utc::now();
         let mut conversation = match &conversation_id {
@@ -252,11 +254,10 @@ impl Brain {
                 let (brain, conversation_id, run_id, cancel) =
                     (Arc::clone(&brain), conversation_id.clone(), run_id.clone(), cancel.clone());
                 tokio::spawn(async move {
-                    match mode {
-                        ChatMode::Chat => chat::reply(&brain, &conversation_id, &run_id, cancel).await,
-                        ChatMode::Agent => {
-                            agent_loop::start(&brain, &conversation_id, &run_id, &goal, cancel).await
-                        }
+                    if act {
+                        agent_loop::start(&brain, &conversation_id, &run_id, &goal, cancel).await
+                    } else {
+                        chat::reply(&brain, &conversation_id, &run_id, &goal, cancel).await
                     }
                 })
             };
