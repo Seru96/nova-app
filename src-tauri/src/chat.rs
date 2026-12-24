@@ -253,14 +253,15 @@ async fn generate(
     let engine = brain.engines.interactive()?;
     let window = engine.context_window();
     let max_tokens = MAX_REPLY_TOKENS.min((window / 3) as u32);
+    let done = crate::agent_loop::earlier_steps(brain, conversation_id, None)?;
     let budget = window
-        .saturating_sub(max_tokens as usize + estimate_tokens(PROMPT) + 600)
+        .saturating_sub(max_tokens as usize + estimate_tokens(PROMPT) + estimate_tokens(&done) + 600)
         .clamp(500, MAX_HISTORY_TOKENS);
     let messages = history(brain, conversation_id, budget)?;
     let question = messages.last().map(|message| message.text.clone()).unwrap_or_default();
     let memories = brain.recall(&question, 5).await;
     let request = GenerateRequest {
-        system: format!("{PROMPT}\n\n{}", context_note(&memories)),
+        system: format!("{PROMPT}\n\n{}\n\n{done}", context_note(&memories)),
         messages,
         max_tokens,
         format: OutputFormat::Text,

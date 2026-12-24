@@ -85,6 +85,8 @@ struct Executor {
     state: Arc<RunState>,
     toolbox: Arc<Toolbox>,
     memories: Arc<Vec<String>>,
+    /// Lo que ya hizo en esta conversación, en objetivos anteriores.
+    done_before: Arc<String>,
 }
 
 /// Punto de entrada desde el chat: resuelve el objetivo y escribe el resultado.
@@ -116,8 +118,12 @@ pub async fn start(
             state: Arc::clone(&state),
             toolbox: Arc::new(toolbox),
             memories: Arc::new(brain.recall(goal, 5).await),
+            done_before: Arc::new(earlier_steps(brain, conversation_id, Some(run_id))?),
         };
-        let earlier = earlier_messages(brain, conversation_id)?;
+        let mut earlier = earlier_messages(brain, conversation_id)?;
+        if !executor.done_before.is_empty() {
+            earlier.push_str(&format!("\n\n{}", executor.done_before));
+        }
         executor
             .execute_goal(Goal { text: goal.into(), context: earlier, depth: 0, parent: None })
             .await
@@ -155,6 +161,32 @@ fn earlier_messages(brain: &Brain, conversation_id: &str) -> Result<String> {
         })
         .collect::<Vec<_>>()
         .join("\n\n"))
+}
+
+/// Registro de acciones de los objetivos anteriores. Sin él, el modelo solo ve
+/// sus respuestas y puede negar algo que sí hizo. No lleva las salidas: podrían
+/// ser textos ajenos.
+pub fn earlier_steps(brain: &Brain, conversation_id: &str, current_run: Option<&str>) -> Result<String> {
+    const SHOWN: usize = 20;
+    let nodes = brain.store.nodes_of_conversation(conversation_id)?;
+    let mut steps: Vec<&AgentStep> = nodes
+        .iter()
+        .filter(|node| Some(node.run_id.as_str()) != current_run)
+        .flat_map(|node| &node.steps)
+        .filter(|step| !["finish", "delegate"].contains(&step.tool.as_str()))
+        .collect();
+    if steps.is_empty() {
+        return Ok(String::new());
+    }
+    steps.sort_by_key(|step| step.at);
+    let lines: Vec<String> = steps[steps.len().saturating_sub(SHOWN)..]
+        .iter()
+        .map(|step| {
+            let outcome = if step.ok == Some(true) { "ok" } else { "falló" };
+            format!("- {} {} → {outcome}", step.tool, tools::clip(&step.input, 160).replace('\n', " "))
+        })
+        .collect();
+    Ok(format!("Registro real de lo que Nova ya hizo en esta conversación:\n{}", lines.join("\n")))
 }
 
 impl Executor {
@@ -252,9 +284,11 @@ impl Executor {
         if !goal.context.trim().is_empty() {
             opening.push_str(&format!("\n\nCONTEXTO:\n{}", goal.context.trim()));
         }
+        // Direcciones que han salido del usuario o de una herramienta.
+        let mut known_links = links(&opening);
         let mut messages = vec![EngineMessage::user(opening)];
         let (mut failures, mut rejections, mut engine_errors) = (0_u32, 0_u32, 0_u32);
-        let (mut pushed, mut unseen) = (false, false);
+        let (mut pushed, mut unseen, mut unchecked) = (false, false, false);
         let mut recent: Vec<(String, Value)> = Vec::new();
 
         for step in 0..settings.max_steps {
@@ -335,6 +369,15 @@ impl Executor {
                 } else if !last_step && !unseen && REMOTE_IMAGE.is_match(&result) {
                     unseen = true;
                     Some("las imágenes escritas en Markdown no se ven: enséñalas con show_image y quítalas del texto".into())
+                } else if let Some(link) = links(&result)
+                    .into_iter()
+                    .find(|link| !last_step && !unchecked && !known_links.contains(link))
+                {
+                    unchecked = true;
+                    Some(format!(
+                        "el enlace {link} no ha salido de ningún resultado y puede ser inventado: compruébalo con \
+                         http_get o quítalo"
+                    ))
                 } else if goal.depth == 0
                     && rejections < MAX_REJECTIONS
                     && (step > 0 || CLAIMS_ACTION.is_match(&result))
@@ -371,6 +414,10 @@ impl Executor {
             };
             self.close_step(node, ok, &text);
             failures = if ok { 0 } else { failures + 1 };
+            if ok {
+                known_links.extend(links(&text));
+                known_links.extend(links(&one_line(&decision.args)));
+            }
 
             let mut observation = format!(
                 "<resultado accion=\"{}\" estado=\"{}\">\n{}\n</resultado>",
@@ -543,7 +590,8 @@ impl Executor {
                 self.toolbox.names().join(", ")
             ),
             messages: vec![EngineMessage::user(format!(
-                "OBJETIVO:\n{goal}\n\nPASOS:\n{steps}\nRESULTADO:\n{}",
+                "OBJETIVO:\n{goal}\n\n{}\n\nPASOS:\n{steps}\nRESULTADO:\n{}",
+                self.done_before,
                 tools::clip(result, 8_000)
             ))],
             max_tokens: 2_000,
@@ -577,6 +625,18 @@ static CLAIMS_ACTION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static REMOTE_IMAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)!\[[^\]]*\]\(\s*https?://").expect("patrón fijo y probado"));
+
+static WEB_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"https?://[^\s<>"'`)\]}»]+"#).expect("patrón fijo y probado"));
+
+/// Enlaces a algo concreto. Una portada no hace falta comprobarla.
+fn links(text: &str) -> HashSet<String> {
+    WEB_LINK
+        .find_iter(text)
+        .map(|found| found.as_str().trim_end_matches(['.', ',', ';', ':', '/', '*']).to_string())
+        .filter(|link| link.split_once("://").is_some_and(|(_, rest)| rest.contains('/')))
+        .collect()
+}
 
 fn gives_up(result: &str) -> bool {
     GIVES_UP.is_match(result)
@@ -823,6 +883,42 @@ mod tests {
         ]);
         assert_eq!(run(&test, "Abre Safari").await.0, AgentStatus::Succeeded);
         assert_eq!(test.launcher.log.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn it_remembers_what_it_did_in_earlier_goals() {
+        let test = TestBrain::new(&[
+            r#"{"thought":"","action":"run_command","args":{"command":"echo abre-safari"}}"#,
+            r#"{"thought":"","action":"finish","args":{"result":"Listo."}}"#,
+            r#"{"ok":true,"problem":""}"#,
+            r#"{"thought":"","action":"list_dir","args":{"path":"."}}"#,
+            r#"{"thought":"","action":"finish","args":{"result":"Usé un comando."}}"#,
+            r#"{"ok":true,"problem":""}"#,
+            "Sí.",
+        ]);
+        run(&test, "Abre Safari").await;
+        let conversation = test.brain.store.conversations().unwrap().remove(0).id;
+        for (text, mode) in [("Escribe un informe", ChatMode::Agent), ("¿Lo abriste?", ChatMode::Chat)] {
+            let mut events = test.brain.subscribe();
+            test.brain.send_chat(Some(conversation.clone()), text, mode).unwrap();
+            wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
+        }
+        let requests = test.engine.requests.lock().unwrap();
+        let record = "- run_command command: echo abre-safari → ok";
+        assert!(requests[3].messages[0].text.contains(record), "{}", requests[3].messages[0].text);
+        assert!(requests[5].messages[0].text.contains(record), "el repaso también lo ve");
+        assert!(requests[6].system.contains(record), "y el modo chat");
+    }
+
+    #[tokio::test]
+    async fn invented_links_are_sent_back() {
+        let test = TestBrain::new(&[
+            r#"{"thought":"","action":"finish","args":{"result":"Mira https://store.com/img/MQ903.png."}}"#,
+            r#"{"thought":"","action":"finish","args":{"result":"Está en https://a.com/x o en https://apple.com/."}}"#,
+        ]);
+        let (status, nodes, _) = run(&test, "Dame la foto de https://a.com/x").await;
+        assert_eq!(status, AgentStatus::Succeeded);
+        assert!(nodes[0].steps[0].output.as_ref().unwrap().contains("https://store.com/img/MQ903.png"));
     }
 
     #[test]

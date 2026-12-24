@@ -712,7 +712,7 @@ impl ToolContext<'_> {
                 let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 (load_picture(&path).await?, name, path.display().to_string())
             }
-            (None, None, Some(words)) => self.search_picture(words, PICTURE_SEARCH).await?,
+            (None, None, Some(words)) => self.search_picture(words).await?,
             _ => bail!("Indica uno de estos argumentos: «url», «path» o «search»."),
         };
         let title = match given("title") {
@@ -753,10 +753,10 @@ impl ToolContext<'_> {
     }
 
     /// Primera foto de Wikimedia Commons que se pueda enseñar.
-    async fn search_picture(&self, words: &str, service: &str) -> Result<(Picture, String, String)> {
+    async fn search_picture(&self, words: &str) -> Result<(Picture, String, String)> {
         let search = format!("filetype:bitmap {words}");
         let query = Url::parse_with_params(
-            service,
+            PICTURE_SEARCH,
             [
                 ("action", "query"),
                 ("format", "json"),
@@ -769,12 +769,27 @@ impl ToolContext<'_> {
                 ("iiurlwidth", "1280"),
             ],
         )?;
-        let page = self.fetch(query, MAX_DOWNLOAD).await?;
-        if !page.status.is_success() {
-            bail!("El buscador de imágenes ha respondido {}.", page.status);
-        }
+        let mut attempt = 0;
+        let reply: Value = loop {
+            let page = self.fetch(query.clone(), MAX_DOWNLOAD).await?;
+            if !page.status.is_success() {
+                bail!("El buscador de imágenes ha respondido {}.", page.status);
+            }
+            let reply: Value =
+                serde_json::from_slice(&page.bytes).context("El buscador de imágenes ha respondido algo raro")?;
+            // Cuando está saturado responde 200 con un error dentro.
+            let Some(problem) = reply["error"]["info"].as_str() else { break reply };
+            attempt += 1;
+            if attempt == 3 {
+                bail!("El buscador de imágenes no está disponible ahora: {problem}");
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2 * attempt)) => {}
+                _ = self.cancel.cancelled() => bail!(crate::model_engine::CANCELLED),
+            }
+        };
         let mut last = None;
-        for (name, picture, source) in found_pictures(&serde_json::from_slice(&page.bytes)?) {
+        for (name, picture, source) in found_pictures(&reply) {
             match self.download_picture(parse_url(&picture)?).await {
                 Ok((picture, _)) => return Ok((picture, name, source)),
                 Err(_) if self.cancel.is_cancelled() => bail!(crate::model_engine::CANCELLED),
