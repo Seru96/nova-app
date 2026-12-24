@@ -1,3 +1,5 @@
+<img src="public/nova.svg" alt="" width="96" />
+
 # Nova
 
 Agentes autónomos que viven en tu ordenador y te acompañan en el iPhone y el iPad.

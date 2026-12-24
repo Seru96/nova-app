@@ -135,8 +135,15 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
     let line = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &watch, &halt, &line, &exit])?;
 
+    // En la barra de menús de macOS va una silueta que el sistema tiñe de claro u oscuro.
+    #[cfg(target_os = "macos")]
+    let icon = tauri::include_image!("icons/tray-macos.png");
+    #[cfg(not(target_os = "macos"))]
+    let icon = app.default_window_icon().context("falta el icono de la app")?.clone();
+
     TrayIconBuilder::with_id("nova")
-        .icon(app.default_window_icon().context("falta el icono de la app")?.clone())
+        .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("Nova")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
