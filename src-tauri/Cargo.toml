@@ -63,6 +63,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Documentos de Word, Excel y PDF. IronCalc calcula las fórmulas sin tener Excel.
 quick-xml = "0.42"
 pulldown-cmark = { version = "0.13", default-features = false }
+rust_xlsxwriter = "0.107"
+krilla = { version = "0.8", default-features = false }
+skrifa = "0.42"
 calamine = "0.40"
 ironcalc_base = "0.9"
 xcap = "0.11"

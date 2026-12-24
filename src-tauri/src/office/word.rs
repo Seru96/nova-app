@@ -9,7 +9,7 @@ use std::collections::HashMap;
 const DOCUMENT: &str = "word/document.xml";
 
 /// Pieza principal: casi siempre `word/document.xml`, pero no por norma.
-fn main_part(package: &Package) -> Result<String> {
+pub(super) fn main_part(package: &Package) -> Result<String> {
     let relations = package.relations("").unwrap_or_default();
     let main = relations.into_iter().find(|(_, kind, _)| kind.ends_with("/officeDocument")).map(|(_, _, target)| target);
     let name = main.unwrap_or_else(|| DOCUMENT.into());
@@ -17,7 +17,7 @@ fn main_part(package: &Package) -> Result<String> {
     Ok(name)
 }
 
-fn neighbour(part: &str, name: &str) -> String {
+pub(super) fn neighbour(part: &str, name: &str) -> String {
     match part.rsplit_once('/') {
         Some((folder, _)) => format!("{folder}/{name}"),
         None => name.into(),

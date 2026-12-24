@@ -199,7 +199,7 @@ impl Document {
                 Event::Empty(tag) => Node::Element(element(&tag)?),
                 Event::Text(text) => Node::Text(text.to_string()),
                 Event::GeneralRef(name) => Node::Text(format!("&{};", &*name)),
-                Event::CData(text) => Node::Text(escape(&*text)),
+                Event::CData(text) => Node::Text(escape(&text)),
                 Event::Decl(text) => Node::Raw(format!("<?{}?>", &*text)),
                 Event::PI(text) => Node::Raw(format!("<?{}?>", &*text)),
                 Event::Comment(text) => Node::Raw(format!("<!--{}-->", &*text)),

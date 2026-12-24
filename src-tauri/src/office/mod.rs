@@ -1,7 +1,10 @@
 //! Crear, cambiar y leer documentos de Word, Excel y PDF sin tener Office.
 
+pub mod book;
 pub mod calc;
+pub mod compose;
 pub mod markdown;
+pub mod pdf;
 pub mod sheet;
 pub mod word;
 pub mod xml;
@@ -15,13 +18,14 @@ const MAX_UNPACKED: u64 = 300_000_000;
 const MAX_PARTS: usize = 10_000;
 
 /// Un documento de Office es un ZIP con piezas XML dentro.
+#[derive(Default)]
 pub struct Package {
     parts: Vec<(String, Vec<u8>)>,
 }
 
 impl Package {
     pub fn new() -> Self {
-        Self { parts: Vec::new() }
+        Self::default()
     }
 
     pub fn open(bytes: &[u8]) -> Result<Self> {
@@ -117,7 +121,7 @@ impl Package {
         let id = (1..).map(|number| format!("rId{number}")).find(|id| !used.contains(id)).context("sin identificadores")?;
         let mut relation = Element::new("Relationship")
             .with("Id", &id)
-            .with("Type", format!("{OFFICE_RELATIONS}/{kind}"))
+            .with("Type", if kind.contains('/') { kind.to_string() } else { format!("{OFFICE_RELATIONS}/{kind}") })
             .with("Target", target);
         if external {
             relation.set("TargetMode", "External");
@@ -125,6 +129,28 @@ impl Package {
         document.root.children.push(xml::Node::Element(relation));
         self.put(&file, document.to_bytes());
         Ok(id)
+    }
+
+    pub fn unrelate(&mut self, part: &str, id: &str) -> Result<()> {
+        let file = Self::relations_of(part);
+        if let Some(mut document) = self.xml(&file)? {
+            document.root.children.retain(
+                |node| !matches!(node, xml::Node::Element(relation) if relation.attribute("Id").as_deref() == Some(id)),
+            );
+            self.put(&file, document.to_bytes());
+        }
+        Ok(())
+    }
+
+    pub fn undeclare(&mut self, part: &str) -> Result<()> {
+        if let Some(mut types) = self.xml(TYPES)? {
+            let name = format!("/{part}");
+            types.root.children.retain(
+                |node| !matches!(node, xml::Node::Element(item) if item.attribute("PartName").as_deref() == Some(&name)),
+            );
+            self.put(TYPES, types.to_bytes());
+        }
+        Ok(())
     }
 
     /// Declara el tipo de una pieza nueva.
@@ -143,6 +169,15 @@ impl Package {
 const TYPES: &str = "[Content_Types].xml";
 const RELATIONS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 pub const OFFICE_RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// Principio de un texto, para citarlo en un mensaje.
+fn shorten(text: &str) -> String {
+    let text = text.trim();
+    if text.chars().count() <= 80 {
+        return text.into();
+    }
+    format!("{}…", text.chars().take(80).collect::<String>())
+}
 
 fn join(folder: &str, target: &str) -> String {
     if let Some(absolute) = target.strip_prefix('/') {
