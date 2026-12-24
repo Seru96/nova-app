@@ -41,6 +41,8 @@ const SHOWN_OUTPUT: usize = 3_000;
 #[derive(Default)]
 pub struct RunState {
     pub image_declined: AtomicBool,
+    /// Ha pedido una imagen: un SVG no le sirve.
+    pub wants_picture: bool,
     /// Se han leído textos de terceros: correo, web o pantalla.
     pub tainted: AtomicBool,
     /// Se han leído datos personales.
@@ -164,7 +166,7 @@ pub async fn resolve(
     goal: &str,
     cancel: CancellationToken,
 ) -> AgentStatus {
-    let state = Arc::new(RunState::default());
+    let state = Arc::new(RunState { wants_picture: crate::intent::wants_picture(goal), ..Default::default() });
     let wanted = Request::read_in(brain, conversation_id, goal).unwrap_or_else(|_| Request::read(goal));
     writer.expect(&wanted);
     let handed_over = wanted.needs_no_model();
@@ -423,7 +425,8 @@ impl Executor {
              y lo que conservas. En interiores respeta encuadre, perspectiva, paredes, techo, ventanas, puertas y \
              proporciones. Cambia muebles, textiles, colores, luz y decoración. Si falta estilo, elige uno y dilo sin \
              preguntar.\n\
-             - Para inventar una imagen usa create_image. Para enseñar una foto existente usa show_image. Las imágenes \
+             - Para inventar una imagen, un logo, un icono o un dibujo usa create_image, nunca un SVG, salvo que pida un \
+             SVG o un vector. Si no se puede crear, di por qué y termina. Para enseñar una foto existente usa show_image. Las imágenes \
              escritas en Markdown no se ven.\n\
              - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
              la página o abre su portada.\n\
