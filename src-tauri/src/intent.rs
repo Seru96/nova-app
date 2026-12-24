@@ -28,7 +28,6 @@ static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?:lee(?:me)?|leer|mira|mirar|revisa|revisar|comprueba|busca|resume(?:me)?|check|read)\b.{0,40}?\b(?:mis? (?:correos?|e-?mails?|bandeja|buz[oó]n)|my (?:e-?mails?|inbox))\b",
         r"(?:env[ií]a(?:me|le|les)?|enviar|manda(?:me|le|les)?|mandar|send)\s+(?:(?:un|el|este|an?|this)\s+)?(?:correo|e-?mail|mensaje)\b",
         r"(?:ens[eé][nñ]a(?:me)?|ense[nñ]arme|ens[eé][nñ]es|mu[eé]stra(?:me)?|mostrarme|busca(?:me)?|ponme|show me)\s+(?:\S+\s+){0,2}?(?:fotos?|im[aá]gen(?:es)?|pictures?|photos?|images?)\s+(?:de|del|of)\b",
-        r"(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes|dib[uú]ja(?:me)?|dibujar(?:me)?|dibujes)\s+(?:(?:un|una|el|la)\s+)?(?:im[aá]gen(?:es)?|fotos?|fotograf[ií]as?|ilustraci[oó]n|dibujos?|retratos?|logos?|logotipos?|cartel(?:es)?)\b",
         // Un trabajo hecho con lo que hay en el equipo o en internet. Un documento
         // nuevo sin más lo escribe el chat, y `requested_files` crea el archivo.
         r"(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|make|create|generate|write)\b.{0,160}?\b(?:(?:la|una|mi|mis|las|my|the)\s+(?:carpetas?|folders?)|mis (?:archivos|documentos|correos|descargas|fotos)|(?:de|en) internet|my (?:files|e-?mails))\b",
@@ -56,10 +55,34 @@ const LONG_ANSWER: usize = 900;
 /// `true` si el mensaje es una orden evidente. Con adjuntos se reconocen los retoques.
 /// Por ejemplo, «resume el archivo» se contesta leyendo lo que acaba de enviar.
 pub fn is_order(text: &str, attachments: bool) -> bool {
-    static TECHNICAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?iu)\b(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes)\s+(?:(?:una|la)\s+)?imagen\s+(?:de\s+)?(?:docker|iso|disco|contenedor)\b").unwrap()
+    photo_order(text) || wants_picture(text) || !attachments && ORDERS.is_match(text.trim())
+}
+
+/// `true` si pide una imagen hecha con el modelo de imágenes: también un logo, un icono o un dibujo.
+/// Un SVG o un esquema solo se escriben si los nombra.
+pub fn wants_picture(text: &str) -> bool {
+    static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
+        let noun = r"(?:im[aá]gen(?:es)?|fotos?|fotograf[ií]as?|ilustraci(?:[oó]n|ones)|dibujos?|retratos?|logos?|logotipos?|iconos?|[ií]conos?|avatar(?:es)?|p[oó]ster(?:es|s)?|cartel(?:es)?|pegatinas?|fondos? de pantalla)";
+        let qualities = r"(?:(?:nuev[oa]s?|otr[oa]s?|buen[oa]?|bonit[oa]s?|peque[nñ][oa]s?|gran|simples?|sencill[oa]s?)\s+)*";
+        let make = r"(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes|dis[eé][nñ]a(?:me)?|dise[nñ]ar(?:me)?|dise[nñ]es)";
+        let english = r"(?:create|make|draw|generate|design)\s+(?:me\s+)?(?:an?|the)\s+(?:\S+\s+)?(?:pictures?|images?|photos?|logos?|icons?|drawings?|illustrations?|posters?)";
+        Regex::new(&format!(
+            r"{OPENING}(?:{make}\s+(?:(?:una?|unos|unas|el|la)\s+)?{qualities}{noun}|(?:dame|p[aá]same|necesito|me gustar[ií]a(?: tener)?)\s+una?\s+{qualities}{noun}|quiero\s+(?:una?|la)\s+{qualities}{noun}|dib[uú]ja(?:me|lo|la)?\s+\w+|dibujar(?:me)?\s+\w+|dibujes\s+\w+|{english})\b"
+        ))
+        .unwrap()
     });
-    photo_order(text) || !attachments && ORDERS.is_match(text.trim()) && !TECHNICAL.is_match(text)
+    // «No quiero un SVG, quiero la imagen», «hazlo en PNG, no en SVG».
+    static NOT_VECTOR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?iu)\b(?:no|sin|nada de|en vez de|en lugar de)\b[^.;,\n]{0,30}?\bsvg\b").unwrap()
+    });
+    static RASTER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?iu)\b(?:im[aá]gen(?:es)?|fotos?|dibujos?|logos?|iconos?|png|jpe?g)\b").unwrap());
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?iu)\b(?:svg|vectorial(?:es)?|vectores|c[oó]digo|html|css|mermaid|scripts?|diagramas?|esquemas?|organigramas?|gr[aá]fic[oa]s?|tablas?|mapas? (?:mental|conceptual)(?:es)?|im[aá]gen(?:es)?\s+(?:de\s+)?(?:docker|iso|disco|contenedor)|iconos? en (?:el|mi) (?:escritorio|dock))\b").unwrap()
+    });
+    let rest = NOT_VECTOR.replace_all(text, "");
+    let corrects = rest != text && RASTER.is_match(&rest);
+    (corrects || PICTURE.is_match(text.trim())) && !OTHER.is_match(&rest)
 }
 
 pub fn photo_order(text: &str) -> bool {
@@ -114,6 +137,16 @@ mod tests {
         }
         for text in ["dibuja un diagrama de flujo", "crea una imagen de Docker", "¿cómo hago una imagen ISO?"] {
             assert!(!is_order(text, false), "{text}");
+        }
+        for text in ["Hazme un icono para mi app", "Diséñame un logo elegante", "Quiero una imagen de un templo",
+                     "dibuja un gato", "crea una nueva imagen del Olimpo", "Nova, dame una ilustración de un búho",
+                     "No quiero un SVG, quiero la imagen", "Hazlo en PNG, no en SVG", "Draw me a picture of an owl"] {
+            assert!(wants_picture(text) && is_order(text, true), "{text}");
+        }
+        for text in ["Hazme un logo en SVG", "dibuja un esquema de la red", "crea un icono en el escritorio",
+                     "escribe el código de un icono", "¿Qué ves en la imagen?", "Describe esta foto",
+                     "Haz un script que convierta PNG a JPEG", "Hazme una página con un logo"] {
+            assert!(!wants_picture(text), "{text}");
         }
     }
 

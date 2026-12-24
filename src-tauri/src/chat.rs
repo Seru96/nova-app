@@ -31,14 +31,15 @@ aparte o reutilizar, escríbelo dentro de una etiqueta:
 contenido completo
 </artifact>
 Los de tipo «document» se escriben en Markdown. Si el usuario pide un Word, un Excel o un PDF, usa ese tipo: Nova \
-crea el archivo con lo que escribas. Los de tipo «diagram» se escriben en SVG o en Mermaid. Los de tipo «html» son una página \
+crea el archivo con lo que escribas. Los de tipo «diagram» se escriben en SVG o en Mermaid y son para esquemas: \
+una imagen, un logo, un icono o un dibujo no se escriben en SVG, salvo que pidan un SVG o un vector. Los de tipo «html» son una página \
 completa, con el CSS y el JavaScript dentro: se ven sin internet, así que no uses bibliotecas ni imágenes de otras \
 direcciones. Una tabla de datos va como «code» con language=\"csv\", salvo que pidan un Excel. No uses \
 la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. Para cambiar un artefacto anterior, \
 escríbelo entero otra vez con el mismo título.
 
 También puedes actuar en el equipo del usuario: crear, leer y organizar archivos y carpetas, abrir aplicaciones y \
-páginas, buscar en internet, enseñar imágenes o crear imágenes nuevas (los esquemas y diagramas siguen siendo \
+páginas, buscar en internet, enseñar imágenes o crear imágenes nuevas, también logos, iconos y dibujos (los esquemas y diagramas siguen siendo \
 artefactos), ejecutar comandos, leer y enviar correo, recordar cosas y manejar la \
 pantalla. Para eso hacen falta tus herramientas, que se activan así: si lo que pide el usuario necesita alguna de esas \
 cosas, o datos actuales que no conoces, responde únicamente
