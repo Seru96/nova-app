@@ -35,6 +35,8 @@ pub struct Request {
     /// Se queja de lo que ha recibido, y formatos que no quiere.
     complains: bool,
     refused: Vec<Format>,
+    /// No dice nada más que la queja: ni cambios ni otro tema.
+    only_format: bool,
     /// El documento del que se queja: su id y su título.
     subject: Option<(String, String)>,
 }
@@ -55,6 +57,12 @@ static REFUSES: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NOT_ASKED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"\bno (es|era) (eso )?lo que (te )?(habia |he )?pedi(do)?\b|\bno (es|era|me vale|me sirve)\b[^.]*\b(formato|archivo|fichero)\b")
+});
+/// Las palabras de una queja de formato. Con cualquier otra, puede pedir cambios.
+static ONLY_FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"^(\W*\b(no|si|eso|esto|ese|este|es|son|era|sigue|siendo|sin|ser|un|una|el|la|lo|los|en|de|del|a|al|y|e|ni|o|pero|sino|que|me|te|se|nos|has|he|habia|dado|hecho|enviado|mandado|creado|generado|pasado|pedi|pedido|dije|dicho|vale|valen|sirve|sirven|quiero|queria|quisiera|necesito|haz|hazlo|hazmelo|damelo|dame|pasalo|pasamelo|ponlo|ponmelo|conviertelo|puedes|por|favor|porfa|gracias|oye|vaya|nova|otra|vez|ya|todavia|aun|como|cual|tal|mismo|real|verdad|formato|archivo|documento|fichero|texto|plano|microsoft|docx|word|xlsx|excel|pdf|hoja|calculo|markdown|md|txt)\b)+\W*$",
+    )
 });
 /// Habla de un archivo suyo, no de lo que ha hecho Nova.
 static THEIRS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(adjunt\w+|he subido|te paso|mi (archivo|documento|fichero))\b"));
@@ -131,6 +139,7 @@ impl Request {
         let asks = ASKS.is_match(&plain) || bare;
         let theirs = THEIRS.is_match(&plain);
         request.complains = !theirs && NOT_ASKED.is_match(&plain);
+        request.only_format = ONLY_FORMAT.is_match(&plain);
         for found in MENTION.find_iter(&plain) {
             let format = match found.as_str() {
                 "docx" | "word" => Some(Format::Word),
@@ -191,6 +200,12 @@ impl Request {
     /// Se queja de un documento que Nova puede entregar bien sin el modelo.
     pub fn fixes_earlier(&self) -> bool {
         self.subject.is_some()
+    }
+
+    /// Basta con entregar el documento anterior. El modelo no interviene: al
+    /// escribirlo otra vez, los pequeños lo acortan.
+    pub fn needs_no_model(&self) -> bool {
+        self.only_format && self.fixes_earlier()
     }
 
     fn inherit(&mut self, brain: &Brain, conversation_id: &str) -> Result<()> {
@@ -782,6 +797,29 @@ mod tests {
         assert!(Request::read("Guárdamelo en markdown").other && Request::read("Hazme un CSV").other);
     }
 
+    #[tokio::test]
+    async fn a_bare_complaint_delivers_the_same_document_without_the_model() {
+        let text = "# Mareas\n\nSuben y bajan.";
+        for mode in [ChatMode::Chat, ChatMode::Agent] {
+            // Un guion de una sola respuesta: otra llamada al modelo fallaría.
+            let test = TestBrain::new(&[&format!("<artifact kind=\"document\" title=\"Mareas\">{text}</artifact>")]);
+            let (first, _) = say(&test, None, "Hazme un Word sobre las mareas", ChatMode::Chat).await;
+            let conversation = Some(first.conversation_id);
+            let (reply, artifacts) = say(&test, conversation.clone(), "eso no es un word, es un markdown...", mode).await;
+            assert_eq!((artifacts.len(), reply.error.as_deref()), (1, None), "{reply:?}");
+            assert!(reply.content.contains("[[artifact:") && reply.content.contains("Lo he comprobado"), "{reply:?}");
+
+            let (reply, artifacts) = say(&test, conversation, "No me vale en Word, hazlo en PDF", mode).await;
+            let pdf = artifacts.iter().find(|one| one.kind == ArtifactKind::Pdf).expect("falta el PDF");
+            assert_eq!((pdf.content.trim(), reply.error.as_deref()), (text, None));
+            assert_eq!(reply.content, format!("Aquí lo tienes.\n\n[[artifact:{}]]", pdf.id));
+            assert_eq!(test.engine.requests.lock().unwrap().len(), 1);
+        }
+        for more in ["Eso no es un word, y hazlo más largo", "No es un word. Cambia el título", "No me vale en PDF, traduce el Word"] {
+            assert!(!Request::read(more).only_format, "{more}");
+        }
+    }
+
     /// Un documento que no cabe en el historial no se lleva por delante su tema.
     #[tokio::test]
     async fn a_complaint_about_a_long_document_keeps_its_subject() {
@@ -793,7 +831,7 @@ mod tests {
         let test = TestBrain::new(&[&tag, done]);
         let (first, _) = say(&test, None, "Hazme un Word de 2 páginas sobre inteligencia artificial", ChatMode::Chat).await;
         let (reply, artifacts) =
-            say(&test, Some(first.conversation_id), "eso no es un word, es un markdown...", ChatMode::Agent).await;
+            say(&test, Some(first.conversation_id), "eso no es un word, es un markdown, revísalo", ChatMode::Agent).await;
         assert_eq!((artifacts.len(), reply.error.as_deref()), (1, None));
         assert!(reply.content.contains(&format!("[[artifact:{}]]\n\nLo he comprobado", artifacts[0].id)), "{reply:?}");
         let opening = test.engine.requests.lock().unwrap()[1].messages[0].text.clone();
@@ -805,7 +843,7 @@ mod tests {
         let test = TestBrain::new(&[&tag, done]);
         let (first, _) = say(&test, None, "Escribe un informe sobre inteligencia artificial", ChatMode::Chat).await;
         let (reply, artifacts) =
-            say(&test, Some(first.conversation_id), "eso no es un word, es un markdown...", ChatMode::Agent).await;
+            say(&test, Some(first.conversation_id), "eso no es un word, es un markdown, revísalo", ChatMode::Agent).await;
         let word = artifacts.iter().find(|one| one.kind == ArtifactKind::Word).expect("falta el Word");
         assert_eq!(word.content.trim(), long.trim());
         assert!(reply.content.contains(&word.id) && !reply.content.contains("Lo he comprobado"), "{reply:?}");
@@ -814,15 +852,18 @@ mod tests {
     /// La conversación del Mac: el repaso tomó la queja por una petición de Markdown.
     #[tokio::test]
     async fn a_complaint_about_the_format_ends_in_the_right_file() {
-        let create = r#"{"thought":"","action":"create_document","args":{"path":"mareas.docx","content":"Las mareas"}}"#;
+        let create = r#"{"thought":"","action":"create_document","args":{"path":"Mareas.docx","content":"Las mareas"}}"#;
         let finish = r#"{"thought":"","action":"finish","args":{"result":"Aquí tienes el Word."}}"#;
         let doubt = r#"{"ok":false,"problem":"El contenido generado es Markdown y el usuario solicitó explícitamente un archivo Markdown"}"#;
-        for complaint in ["eso no es un word, es un markdown...", "eso es un markdown", "No es lo que te pedí"] {
+        for complaint in ["eso no es un word, es un markdown, revísalo", "eso es un markdown, revísalo", "No es lo que te pedí, revísalo"] {
             let test = TestBrain::new(&["<artifact kind=\"document\" title=\"Mareas\"># Mareas</artifact>", create, finish, doubt]);
             let (reply, _) = say(&test, None, "Hazme un Word de 2 páginas sobre las mareas, no me vale en markdown", ChatMode::Chat).await;
             let (reply, artifacts) = say(&test, Some(reply.conversation_id), complaint, ChatMode::Agent).await;
             assert!(reply.content.ends_with("]]\n\nAquí tienes el Word."), "{complaint}: {reply:?}");
-            assert!(artifacts.iter().any(|one| one.title == "mareas.docx" && one.kind == ArtifactKind::Word));
+            // Mismo nombre, también en mayúsculas: Windows y macOS no las distinguen, y
+            // un «mareas.docx» sería allí este mismo archivo.
+            let words: Vec<_> = artifacts.iter().filter(|one| one.kind == ArtifactKind::Word).collect();
+            assert_eq!((words.len(), words[0].title.as_str(), words[0].content.as_str()), (1, "Mareas.docx", "Las mareas"));
             let requests = test.engine.requests.lock().unwrap();
             assert_eq!(requests.len(), 4, "{complaint}");
             assert!(requests[1].messages[0].text.contains("espera recibir un archivo: Word"), "{complaint}");
