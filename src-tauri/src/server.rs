@@ -6,7 +6,7 @@
 use crate::attachments::Attachments;
 use crate::brain::Brain;
 use crate::client::is_tailscale;
-use crate::launcher::{Launch, Target};
+use crate::launcher::{self, Launch, Target};
 use crate::mobile_bridge::Bridge;
 use crate::model_choice;
 use crate::model_search::Sort;
@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
@@ -351,7 +352,12 @@ async fn artifact_file(
     let gone = || ApiError(StatusCode::NOT_FOUND, "Ese documento ya no existe.".into());
     let artifact = store.artifact(&id)?.ok_or_else(gone)?;
     let bytes = match wanted.format {
-        None => store.file(&id)?.ok_or_else(gone)?.1,
+        None => match (store.file(&id)?, &artifact.path) {
+            (Some((_, bytes)), _) => bytes,
+            // De los archivos del usuario no se guarda copia.
+            (None, Some(path)) => tokio::fs::read(path).await.map_err(|_| gone())?,
+            (None, None) => return Err(gone()),
+        },
         Some(format) => {
             use ArtifactKind::{Document, Email, Pdf, Word};
             let format = Format::parse(&format)
@@ -370,7 +376,16 @@ async fn artifact_file(
 
 /// Abre el archivo en la pantalla del Nodo Cerebro, con su programa habitual.
 async fn open_artifact(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
-    let path = server.brain.store.file(&id)?.context("Ese documento ya no existe.")?.0;
+    let store = &server.brain.store;
+    let artifact = store.artifact(&id)?.context("Ese documento ya no existe.")?;
+    let path = match store.file_path(&id)?.or(artifact.path) {
+        Some(path) => PathBuf::from(path),
+        None => return Err(ApiError(StatusCode::NOT_FOUND, "Ese documento ya no existe.".into())),
+    };
+    // Abrir un programa lo ejecutaría.
+    if !artifact.kind.is_file() && !launcher::only_shows(&path) && !matches!(artifact.kind, ArtifactKind::Html | ArtifactKind::Diagram) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Este archivo podría ejecutarse al abrirlo. Míralo aquí o guárdalo.".into()));
+    }
     if !path.is_file() {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("El archivo ya no está en {}.", path.display())));
     }
@@ -737,6 +752,9 @@ mod tests {
             title: "informe.docx".into(),
             kind: ArtifactKind::Word,
             language: None,
+            preview: None,
+            path: None,
+            external: false,
             content: "# Informe\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |".into(),
             updated_at: chrono::Utc::now(),
         };
@@ -763,8 +781,19 @@ mod tests {
         assert_eq!(open().await.unwrap().status(), 404, "ya no está en su sitio");
         std::fs::write(&path, b"original").unwrap();
         assert_eq!(open().await.unwrap().status(), 200);
-        let opened = test.launcher.log.lock().unwrap();
-        assert_eq!(opened[0].target, Some(Target::File(path)));
+        assert_eq!(test.launcher.log.lock().unwrap()[0].target, Some(Target::File(path)));
+
+        // Un archivo del usuario: se descarga como está en el disco, y un programa no se abre.
+        let script = test.folder.path().join("tarea.py");
+        std::fs::write(&script, b"print()").unwrap();
+        let mut shown = store.artifact("b").unwrap().unwrap();
+        (shown.kind, shown.path) = (ArtifactKind::Code, Some(script.display().to_string()));
+        store.save_artifact(&shown).unwrap();
+        assert_eq!(fetch("b/file").await.unwrap().bytes().await.unwrap().as_ref(), b"print()");
+        let open = http.post(format!("{url}/api/v1/artifacts/b/open")).bearer_auth(server.token()).send();
+        assert_eq!(open.await.unwrap().status(), 400);
+        assert_eq!(test.launcher.log.lock().unwrap().len(), 1);
+
         store.delete_conversation("c").unwrap();
         assert!(store.file("a").unwrap().is_none());
     }

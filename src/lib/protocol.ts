@@ -57,6 +57,10 @@ export interface Artifact {
   kind: ArtifactKind;
   language: string | null;
   content: string;
+  /** La página con sus estilos, programas e imágenes dentro, si estaban en archivos aparte. */
+  preview?: string;
+  /** Dónde está en el Nodo Cerebro, si es un archivo del disco. */
+  path?: string;
   updated_at: string;
 }
 

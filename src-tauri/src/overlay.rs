@@ -1,22 +1,14 @@
 //! Indicador en pantalla: una ventana transparente que deja pasar los clics y
-//! señala dónde va a actuar el agente.
+//! pinta la flecha de Nova.
 
 use crate::computer::capture::Area;
-use crate::computer::Overlay;
+use crate::computer::pointer::{Cue, Overlay};
 use anyhow::Result;
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl};
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
 const LABEL: &str = "overlay";
 const EVENT: &str = "nova-overlay";
-
-#[derive(Debug, Clone, Serialize)]
-struct Mark {
-    point: Option<(i32, i32)>,
-    label: String,
-    dry_run: bool,
-}
 
 pub struct TauriOverlay {
     app: AppHandle,
@@ -27,12 +19,12 @@ impl TauriOverlay {
         Self { app }
     }
 
-    fn window(&self, mark: &Mark) -> Result<WebviewWindow> {
+    fn window(&self, first: Option<&Cue>) -> Result<WebviewWindow> {
         if let Some(window) = self.app.get_webview_window(LABEL) {
             return Ok(window);
         }
         // La página puede tardar más en cargar que en llegar el primer evento.
-        let script = format!("window.__NOVA_MARK__ = {};", serde_json::to_string(mark)?);
+        let script = format!("window.__NOVA_CUE__ = {};", serde_json::to_string(&first)?);
         let window = WebviewWindowBuilder::new(&self.app, LABEL, WebviewUrl::App("overlay.html".into()))
             .title("Nova")
             .transparent(true)
@@ -52,8 +44,8 @@ impl TauriOverlay {
         Ok(window)
     }
 
-    fn try_show(&self, area: Area, mark: &Mark) -> Result<()> {
-        let window = self.window(mark)?;
+    fn try_show(&self, area: Area, cue: &Cue) -> Result<()> {
+        let window = self.window(Some(cue))?;
         // macOS mide las pantallas en puntos y los demás sistemas en píxeles.
         if cfg!(target_os = "macos") {
             window.set_position(LogicalPosition::new(area.x, area.y))?;
@@ -63,22 +55,28 @@ impl TauriOverlay {
             window.set_size(PhysicalSize::new(area.width, area.height))?;
         }
         window.show()?;
-        self.app.emit_to(LABEL, EVENT, mark)?;
+        self.app.emit_to(LABEL, EVENT, cue)?;
         Ok(())
     }
 }
 
+// La flecha es una ayuda: si falla, el agente sigue.
 impl Overlay for TauriOverlay {
-    fn show(&self, area: Area, point: Option<(i32, i32)>, label: &str, dry_run: bool) {
-        // El indicador es una ayuda: si falla, el agente sigue.
-        if let Err(error) = self.try_show(area, &Mark { point, label: label.into(), dry_run }) {
+    fn prepare(&self) {
+        if let Err(error) = self.window(None) {
+            tracing::warn!(%error, "no se pudo preparar el indicador");
+        }
+    }
+
+    fn show(&self, area: Area, cue: Cue) {
+        if let Err(error) = self.try_show(area, &cue) {
             tracing::warn!(%error, "no se pudo mostrar el indicador");
         }
     }
 
-    fn clear(&self) {
-        if let Err(error) = self.app.emit_to(LABEL, EVENT, None::<Mark>) {
-            tracing::warn!(%error, "no se pudo ocultar el indicador");
+    fn play(&self, cue: Cue) {
+        if let Err(error) = self.app.emit_to(LABEL, EVENT, cue) {
+            tracing::warn!(%error, "no se pudo actualizar el indicador");
         }
     }
 
