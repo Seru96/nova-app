@@ -169,7 +169,7 @@ function Result({ model, open, onToggle, onInstalled }: {
     model.author,
     model.parameters !== null && parameterText(model.parameters),
     model.mixture && "mezcla de expertos",
-    model.vision && "ve imágenes",
+    model.vision && "pensado para ver imágenes",
     `${compactNumber(model.downloads)} descargas`,
     model.created_at && timeAgo(model.created_at),
   ].filter(Boolean);
@@ -264,8 +264,10 @@ function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Prom
           ))}
         </ul>
       )}
-      {details.vision_problem && !details.problem && (
+      {details.problem ? null : details.vision_problem ? (
         <p className="text-sm text-warn">{details.vision_problem} Con texto funciona igual.</p>
+      ) : (
+        <p className="text-sm text-soft">{details.vision ? "Ve imágenes." : "Solo texto: no ve imágenes."}</p>
       )}
       <div className="flex flex-wrap gap-2">
         {!details.problem && shown.length < usable.length && (

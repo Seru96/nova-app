@@ -18,6 +18,7 @@ desktop_modules!(
     autonomy,
     brain,
     chat,
+    chat_template,
     cloud_engines,
     computer,
     desktop,

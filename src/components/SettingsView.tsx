@@ -847,7 +847,8 @@ function ModelRow({
           ? `Ocupa ${formatBytes(model.disk_bytes)} en el disco`
           : `${formatSize(model.size_mb)} de descarga`}{" "}
         ·{" "}
-        {numberFormat.format(model.memory_gb)} GB de memoria
+        {numberFormat.format(model.memory_gb)} GB de memoria ·{" "}
+        {model.vision ? "Ve imágenes" : "Solo texto"}
       </p>
 
       {downloading && (

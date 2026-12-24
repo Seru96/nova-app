@@ -57,6 +57,9 @@ encoding_rs = "0.8"
 sha2 = "0.11"
 rand = "0.10"
 regex = "1"
+# Formatos de chat de los modelos que llama.cpp no reconoce por su nombre.
+minijinja = { version = "3.1", features = ["json", "loop_controls"] }
+minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 async-stream = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pdf-extract = "0.12"

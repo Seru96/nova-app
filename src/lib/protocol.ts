@@ -343,6 +343,8 @@ export interface ModelInfo {
   installed: boolean;
   active: boolean;
   downloading: boolean;
+  /** Ve imágenes en esta versión de Nova. */
+  vision: boolean;
   /** Lo que ocupan ahora sus archivos, también a medio descargar. */
   disk_bytes: number;
   removable: boolean;

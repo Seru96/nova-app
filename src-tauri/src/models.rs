@@ -119,6 +119,8 @@ pub struct ModelInfo {
     installed: bool,
     active: bool,
     downloading: bool,
+    /// Ve imágenes en esta versión de Nova.
+    vision: bool,
     /// Lo que ocupan ahora mismo sus archivos, también a medio descargar.
     disk_bytes: u64,
     /// Nova tiene algo suyo que borrar.
@@ -181,7 +183,13 @@ impl Models {
                     installed &= self.path(&package, url)?.is_file();
                 }
                 let own = self.own_files(&package)?;
+                let vision = match &package.vision {
+                    // Sin descargar no se puede saber más: los del buscador ya vienen comprobados.
+                    Some(url) => model_search::projector_problem(&self.path(&package, url)?).is_none(),
+                    None => false,
+                };
                 Ok(ModelInfo {
+                    vision,
                     disk_bytes: own.iter().filter_map(|file| file.metadata().ok()).map(|file| file.len()).sum(),
                     removable: own.iter().any(|file| file.exists())
                         || self.root().join(&package.id).join(MANIFEST).is_file(),
@@ -445,7 +453,10 @@ mod tests {
 
         models.fetch(&package, &CancellationToken::new()).await.unwrap();
         let info = &models.list().unwrap()[0];
-        assert!(info.active && info.removable);
+        assert!(info.active && info.removable && info.vision);
+        std::fs::write(folder.join("mmproj-F16.gguf"), crate::model_search::testing::mmproj("proyector-nuevo")).unwrap();
+        assert!(!models.list().unwrap()[0].vision);
+        std::fs::write(folder.join("mmproj-F16.gguf"), "GGUF").unwrap();
         assert_eq!(info.disk_bytes, 10);
 
         assert!(models.delete("externo").await.is_err());
