@@ -12,7 +12,8 @@ import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { imageSource, kindName } from "./Artifact";
-import { Dome } from "./Dome";
+import { Runestone } from "./Runestone";
+import { Colonnade } from "./Colonnade";
 import { FileCard, MessageImages } from "./Attachments";
 import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
@@ -21,6 +22,8 @@ import { ModelPicker } from "./ModelPicker";
 import { Button, IconButton, ReopenButton } from "./ui";
 
 const NO_MESSAGES: ChatMessage[] = [];
+
+const Hero = new URLSearchParams(location.search).get("v") === "runas" ? Runestone : Colonnade;
 
 export function Chat() {
   const conversationId = useStore((state) => state.conversationId);
@@ -91,7 +94,7 @@ export function Chat() {
       >
         {messages.length === 0 ? (
           <div className="mx-auto flex h-full flex-col items-center overflow-hidden px-5 pb-6">
-            <Dome className="min-h-0 w-full flex-1" />
+            <Hero className="min-h-0 w-full flex-1" />
             <h1 className="relative mt-6 text-center font-serif text-3xl text-balance md:text-4xl">{!conversationId ? "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
           </div>
         ) : (

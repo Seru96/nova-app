@@ -28,6 +28,11 @@
   --dome-sun: #fbf8f4;
   --oculus: #faf8f7;
   --oculus-ink: #6b1f3a;
+  --stone: #f8f5f4;
+  --stone-shade: #c6bdc2;
+  --niche: #978990;
+  --rock: #cbc3c8;
+  --band: #e2ddde;
 }
 
 :root[data-theme="dark"] {
@@ -53,6 +58,11 @@
   --dome-sun: #a8834a;
   --oculus: #e9d9b8;
   --oculus-ink: #2a101b;
+  --stone: #a07d4b;
+  --stone-shade: #56412b;
+  --niche: #2a1f1a;
+  --rock: #33272d;
+  --band: #1d1519;
 }
 
 /* La barra lateral es de pórfido en los dos temas. */
