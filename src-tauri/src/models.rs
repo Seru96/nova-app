@@ -119,6 +119,10 @@ pub struct ModelInfo {
     installed: bool,
     active: bool,
     downloading: bool,
+    /// Lo que ocupan ahora mismo sus archivos, también a medio descargar.
+    disk_bytes: u64,
+    /// Nova tiene algo suyo que borrar.
+    removable: bool,
 }
 
 pub struct Models {
@@ -155,6 +159,15 @@ impl Models {
         packages
     }
 
+    /// Lo que Nova ha descargado de un modelo, exista o no todavía.
+    fn own_files(&self, package: &Package) -> Result<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        for url in package.urls() {
+            files.extend(downloads::files_of(&self.path(package, url)?));
+        }
+        Ok(files)
+    }
+
     pub fn list(&self) -> Result<Vec<ModelInfo>> {
         let current = self.brain.settings().engine.model_path;
         let packages = self.packages();
@@ -167,7 +180,11 @@ impl Models {
                 for url in &package.files {
                     installed &= self.path(&package, url)?.is_file();
                 }
+                let own = self.own_files(&package)?;
                 Ok(ModelInfo {
+                    disk_bytes: own.iter().filter_map(|file| file.metadata().ok()).map(|file| file.len()).sum(),
+                    removable: own.iter().any(|file| file.exists())
+                        || self.root().join(&package.id).join(MANIFEST).is_file(),
                     installed,
                     active: !current.is_empty() && main == Path::new(&current),
                     downloading: downloading.contains_key(&package.id),
@@ -273,6 +290,56 @@ impl Models {
         }
     }
 
+    /// Borra del disco un modelo descargado por Nova. Solo toca sus propios
+    /// archivos: la carpeta se queda si alguien ha guardado algo más en ella.
+    pub async fn delete(&self, id: &str) -> Result<()> {
+        let package = self
+            .packages()
+            .into_iter()
+            .find(|package| package.id == id)
+            .context("Ese modelo no lo ha descargado Nova: sus archivos no se tocan.")?;
+        {
+            // Apuntado aquí, nadie puede empezar a descargarlo mientras se borra.
+            let mut active = self.active.lock().unwrap();
+            if active.contains_key(id) {
+                bail!("Ese modelo se está descargando. Cancela la descarga antes de borrarlo.");
+            }
+            active.insert(id.into(), CancellationToken::new());
+        }
+        let outcome = self.delete_files(&package).await;
+        self.active.lock().unwrap().remove(id);
+        outcome
+    }
+
+    async fn delete_files(&self, package: &Package) -> Result<()> {
+        let folder = self.root().join(&package.id);
+        let files = self.own_files(package)?;
+        let mut settings = self.brain.settings();
+        let mut in_use = false;
+        let engine = &mut settings.engine;
+        for path in [&mut engine.model_path, &mut engine.mmproj_path, &mut engine.embedding_model_path] {
+            if files.iter().any(|file| file == Path::new(path.trim())) {
+                path.clear();
+                in_use = true;
+            }
+        }
+        if in_use {
+            self.brain.save_settings(settings)?;
+        }
+        // Puede seguir en memoria aunque ya no sea el elegido, y Windows no
+        // deja borrar un archivo abierto.
+        self.brain.engines.unload_local().await;
+        for file in &files {
+            downloads::remove_if_exists(file).await?;
+        }
+        // La ficha, al final: si algo falla antes, el modelo sigue en la lista.
+        downloads::remove_if_exists(&folder.join(MANIFEST)).await?;
+        if let Err(error) = tokio::fs::remove_dir(&folder).await {
+            tracing::info!(%error, carpeta = %folder.display(), "la carpeta del modelo no se ha quitado");
+        }
+        Ok(())
+    }
+
     async fn fetch(&self, package: &Package, cancel: &CancellationToken) -> Result<()> {
         tokio::fs::create_dir_all(self.root().join(&package.id)).await?;
         for url in package.urls() {
@@ -359,6 +426,65 @@ mod tests {
         assert!(engine.model_path.ends_with("Chat-4B-Q8_0-00001-of-00002.gguf"));
         assert!(engine.mmproj_path.ends_with("mmproj-F16.gguf"));
         assert!(Path::new(&engine.model_path).with_file_name("Chat-4B-Q8_0-00002-of-00002.gguf").is_file());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_model_touches_only_what_nova_downloaded() {
+        let test = TestBrain::new(&[]);
+        let models = Models::new(Arc::clone(&test.brain));
+        let package = Package::from(&PRESETS[0]);
+        let folder = models.root().join(&package.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        for url in package.urls() {
+            std::fs::write(models.path(&package, url).unwrap(), "GGUF").unwrap();
+        }
+        std::fs::write(folder.join("mmproj-F16.gguf.part"), "GG").unwrap();
+        std::fs::write(folder.join("notas.txt"), "mías").unwrap();
+        let outside = test.folder.path().join("externo.gguf");
+        std::fs::write(&outside, "GGUF").unwrap();
+
+        models.fetch(&package, &CancellationToken::new()).await.unwrap();
+        let info = &models.list().unwrap()[0];
+        assert!(info.active && info.removable);
+        assert_eq!(info.disk_bytes, 10);
+
+        assert!(models.delete("externo").await.is_err());
+        assert!(models.delete("../models").await.is_err());
+        models.active.lock().unwrap().insert(package.id.clone(), CancellationToken::new());
+        assert!(models.delete(&package.id).await.is_err());
+        models.active.lock().unwrap().clear();
+
+        models.delete(&package.id).await.unwrap();
+        let info = &models.list().unwrap()[0];
+        assert!(!info.installed && !info.active && !info.downloading && info.disk_bytes == 0);
+        let engine = test.brain.settings().engine;
+        assert!(engine.model_path.is_empty() && engine.mmproj_path.is_empty());
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(left, ["notas.txt"]);
+        assert!(outside.is_file());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_found_model_leaves_the_one_in_use_alone() {
+        let hub = FakeHub::start().await;
+        let test = TestBrain::new(&[]);
+        let models = Models::with_hub(Arc::clone(&test.brain), &hub.url);
+        let mut events = test.brain.subscribe();
+        let id = models.install_found("ana/Chat-4B-GGUF", "Q8_0/Chat-4B-Q8_0-00001-of-00002.gguf").await.unwrap();
+        wait_for(&mut events, |event| match event {
+            ServerEvent::DownloadProgress { download } if download.done => Some(()),
+            _ => None,
+        })
+        .await;
+        let mut settings = test.brain.settings();
+        settings.engine.model_path = "/otro/Qwen4.gguf".into();
+        settings.engine.mmproj_path.clear();
+        test.brain.save_settings(settings).unwrap();
+
+        models.delete(&id).await.unwrap();
+        assert!(!models.root().join(&id).exists());
+        assert!(models.list().unwrap().iter().all(|model| model.id != id));
+        assert_eq!(test.brain.settings().engine.model_path, "/otro/Qwen4.gguf");
     }
 
     #[test]

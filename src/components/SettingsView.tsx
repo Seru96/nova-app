@@ -773,11 +773,13 @@ function ModelRow({
   progress,
   onInstall,
   onCancel,
+  onDelete,
 }: {
   model: ModelInfo;
   progress: DownloadProgress | undefined;
   onInstall: () => Promise<void>;
   onCancel: () => Promise<void>;
+  onDelete: () => Promise<boolean>;
 }) {
   const downloading = progress
     ? !progress.done && !progress.error
@@ -841,7 +843,10 @@ function ModelRow({
       )}
 
       <p className="text-xs leading-5 text-soft">
-        {formatSize(model.size_mb)} de descarga ·{" "}
+        {model.disk_bytes > 0
+          ? `Ocupa ${formatBytes(model.disk_bytes)} en el disco`
+          : `${formatSize(model.size_mb)} de descarga`}{" "}
+        ·{" "}
         {numberFormat.format(model.memory_gb)} GB de memoria
       </p>
 
@@ -875,6 +880,23 @@ function ModelRow({
         <p role="alert" className="break-words text-sm text-bad">
           {progress.error}
         </p>
+      )}
+
+      {model.removable && !downloading && (
+        <InlineConfirmation
+          label="Borrar"
+          question={`Se borrarán del disco los archivos de ${model.name}${
+            model.disk_bytes > 0
+              ? ` y se liberarán ${formatBytes(model.disk_bytes)}`
+              : ""
+          }.${
+            model.active
+              ? " Es el modelo que estás usando: tendrás que elegir otro para seguir usando Nova sin conexión."
+              : ""
+          } Para recuperarlo habrá que volver a descargarlo.`}
+          confirmLabel="Borrar archivos"
+          onConfirm={onDelete}
+        />
       )}
     </div>
   );
@@ -1547,6 +1569,22 @@ export function SettingsView() {
     await refreshModels();
   }
 
+  async function deleteModel(id: string) {
+    const success = await attempt(async () => {
+      await api.deleteModel(id);
+      return true;
+    });
+
+    // También tras un fallo: puede haberse borrado una parte.
+    await refreshModels();
+
+    if (success) {
+      notify("info", "Modelo borrado.");
+    }
+
+    return success === true;
+  }
+
   async function cancelModel(id: string) {
     const success = await attempt(async () => {
       await api.cancelModel(id);
@@ -1954,6 +1992,7 @@ export function SettingsView() {
                           }
                           onInstall={() => installModel(model.id)}
                           onCancel={() => cancelModel(model.id)}
+                          onDelete={() => deleteModel(model.id)}
                         />
                       ))}
                     </div>

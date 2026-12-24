@@ -254,6 +254,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/models/search", get(search_models))
         .route("/models/details", get(model_details))
         .route("/models/{id}", post(install_model).delete(cancel_model))
+        .route("/models/{id}/files", delete(delete_model))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", delete(delete_memory))
         .route("/telegram/pair", post(pair_telegram))
@@ -501,6 +502,11 @@ async fn install_model(State(server): App, Path(id): Path<String>) -> Api<Json<V
 async fn cancel_model(State(server): App, Path(id): Path<String>) -> Json<Value> {
     server.models.cancel(&id);
     Json(json!({}))
+}
+
+async fn delete_model(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    server.models.delete(&id).await?;
+    Ok(Json(json!({})))
 }
 
 async fn list_memories(State(server): App) -> Api<impl IntoResponse> {

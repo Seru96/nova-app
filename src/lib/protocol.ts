@@ -343,6 +343,9 @@ export interface ModelInfo {
   installed: boolean;
   active: boolean;
   downloading: boolean;
+  /** Lo que ocupan ahora sus archivos, también a medio descargar. */
+  disk_bytes: number;
+  removable: boolean;
 }
 
 /** Entero en la gráfica, repartido con la RAM o solo con el procesador. */

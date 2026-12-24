@@ -981,13 +981,19 @@ fn hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
+/// Archivos que una descarga puede dejar: el definitivo y los de una a medias.
+pub fn files_of(destination: &Path) -> [PathBuf; 3] {
+    let DownloadPaths { part, etag } = DownloadPaths::new(destination);
+    [destination.into(), part, etag]
+}
+
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut value = OsString::from(path.as_os_str());
     value.push(suffix);
     PathBuf::from(value)
 }
 
-async fn remove_if_exists(path: &Path) -> Result<()> {
+pub async fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
