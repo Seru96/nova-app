@@ -142,6 +142,32 @@ pub fn choose(models: &Models, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Quita de la lista un modelo que Nova no descargó. Su archivo no se toca.
+pub async fn forget(models: &Models, path: &str) -> Result<()> {
+    let brain = &models.brain;
+    let mut settings = brain.settings();
+    let in_use = settings.engine.model_path.trim() == path;
+    if !settings.engine.custom_models.iter().any(|model| model.path == path) {
+        bail!("Ese modelo ya no está en la lista.");
+    }
+    if in_use {
+        if brain.busy() {
+            bail!("Nova está trabajando con ese modelo. Espera a que termine, o párala, para quitarlo.");
+        }
+        settings.engine.model_path.clear();
+        settings.engine.mmproj_path.clear();
+        // Al guardar se vuelve a apuntar el que se deja de usar: se quita después.
+        brain.save_settings(settings)?;
+        settings = brain.settings();
+    }
+    settings.engine.custom_models.retain(|model| model.path != path);
+    brain.save_settings(settings)?;
+    if in_use {
+        brain.engines.unload_local().await;
+    }
+    Ok(())
+}
+
 /// Al guardar ajustes: anota la política a la que volver desde la nube y los
 /// modelos propios, para poder elegirlos otra vez.
 pub fn remember(old: &EngineSettings, new: &mut EngineSettings, data_dir: &Path) {
@@ -218,6 +244,35 @@ mod tests {
         std::fs::remove_file(&small).unwrap();
         assert!(choose(&models, &format!("local:{small}")).is_err());
         assert!(choose(&models, "local:/etc/passwd").is_err());
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_model_keeps_its_file() {
+        let test = TestBrain::new(&[]);
+        let models = Models::new(Arc::clone(&test.brain));
+        let paths = ["Uno.gguf", "Dos.gguf"].map(|name| {
+            let path = test.folder.path().join(name);
+            std::fs::write(&path, "GGUF").unwrap();
+            path.display().to_string()
+        });
+        for path in &paths {
+            let mut settings = test.brain.settings();
+            settings.engine.model_path = path.clone();
+            test.brain.save_settings(settings).unwrap();
+        }
+        let known = || test.brain.settings().engine.custom_models.into_iter().map(|model| model.path).collect::<Vec<_>>();
+        assert_eq!(known(), paths);
+
+        // El que no se usa, sin tocar el que sí.
+        forget(&models, &paths[0]).await.unwrap();
+        assert_eq!(known(), [paths[1].clone()]);
+        assert_eq!(test.brain.settings().engine.model_path, paths[1]);
+        assert!(forget(&models, &paths[0]).await.is_err());
+
+        // El que está en uso.
+        forget(&models, &paths[1]).await.unwrap();
+        assert!(known().is_empty() && test.brain.settings().engine.model_path.is_empty());
+        assert!(paths.iter().all(|path| Path::new(path).is_file()));
     }
 
     #[tokio::test]
