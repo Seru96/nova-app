@@ -293,8 +293,17 @@ pub struct AgentNode {
     pub engine: String,
     pub steps: Vec<AgentStep>,
     pub result: Option<String>,
+    /// Lo que hace ahora, si no es una herramienta.
+    #[serde(default)]
+    pub activity: Option<AgentActivity>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentActivity {
+    pub text: String,
+    pub since: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

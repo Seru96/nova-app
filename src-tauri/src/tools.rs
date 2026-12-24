@@ -1049,6 +1049,8 @@ impl ToolContext<'_> {
         if !shown.contains(&id) {
             shown.push(id);
         }
+        drop(shown);
+        self.state.made.notify_one();
         Ok(())
     }
 

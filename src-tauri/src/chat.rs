@@ -243,6 +243,27 @@ files: Vec::new(),
         Ok(())
     }
 
+    /// Añade al mensaje las tarjetas que aún no lleva.
+    pub fn show_artifacts(&mut self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            let mark = format!("[[artifact:{id}]]");
+            if !self.message.content.contains(&mark) {
+                self.push_paragraph(&mark)?;
+                self.brain.store.save_message(&self.message)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Escribe `text` separado de lo anterior.
+    pub fn push_paragraph(&mut self, text: &str) -> Result<()> {
+        self.flush()?;
+        if !text.is_empty() && !self.message.content.is_empty() {
+            self.write("\n\n".into());
+        }
+        self.push(text)
+    }
+
     fn has_artifact(&self) -> bool {
         self.message.content.contains("[[artifact:")
     }

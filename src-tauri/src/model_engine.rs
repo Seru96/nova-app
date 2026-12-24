@@ -37,6 +37,24 @@ impl EngineMessage {
     }
 }
 
+/// La respuesta no terminaba: ha llegado al tope o se repetía.
+pub fn too_long(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains("límite de longitud") || text.contains(LOOPING)
+}
+
+pub const LOOPING: &str = "El modelo local se repetía sin terminar la respuesta.";
+
+/// El final de `text` es el mismo fragmento una y otra vez. Exige bastante
+/// texto para no confundirlo con una tabla o una lista con filas iguales.
+pub fn is_looping(text: &str) -> bool {
+    const TAIL: usize = 2_000;
+    const MAX_PERIOD: usize = 400;
+    let Some(start) = text.len().checked_sub(TAIL) else { return false };
+    let tail = &text.as_bytes()[start..];
+    (1..=MAX_PERIOD).any(|period| tail[period..] == tail[..TAIL - period])
+}
+
 /// Formato que se exige a la respuesta.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -252,6 +270,9 @@ pub mod testing {
         pub vision: bool,
     }
 
+    /// En el guion, una respuesta que llega al tope sin terminar.
+    pub const TOO_LONG: &str = "<sin fin>";
+
     impl ScriptedEngine {
         pub fn new(replies: &[&str]) -> Self {
             Self {
@@ -288,6 +309,9 @@ pub mod testing {
             let Some(reply) = self.replies.lock().unwrap().pop_front() else {
                 bail!("el guion se ha acabado");
             };
+            if reply == TOO_LONG {
+                bail!("La respuesta del modelo local ha llegado al límite de longitud.");
+            }
             if let Some(sink) = sink {
                 for piece in reply.split_inclusive(' ') {
                     let _ = sink.send(piece.to_string());
@@ -307,5 +331,18 @@ pub mod testing {
         fn memory(&self) -> Option<Memory> {
             Some(Memory { gpu_total: 8 << 30, gpu_free: 7 << 30, ram_total: 32 << 30, unified: false })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_is_told_apart_from_long_content() {
+        let long: String = (0..400).map(|n| format!("| fila {n} | dato |\\n")).collect();
+        assert!(!is_looping(&long));
+        assert!(!is_looping(&"| | | |\\n".repeat(60)));
+        assert!(is_looping(&format!("{long}{}", "y así sucesivamente, ".repeat(120))));
     }
 }

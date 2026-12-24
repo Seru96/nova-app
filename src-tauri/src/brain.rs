@@ -523,8 +523,17 @@ pub mod testing {
         }
 
         pub fn with_vision(replies: &[&str], vision: bool) -> Self {
-            let folder = tempfile::tempdir().unwrap();
             let engine = Arc::new(ScriptedEngine { vision, ..ScriptedEngine::new(replies) });
+            Self::build(engine.clone(), engine)
+        }
+
+        /// Con otro motor, por ejemplo un modelo de verdad.
+        pub fn with_engine(local: Arc<dyn LocalModel>) -> Self {
+            Self::build(local, Arc::default())
+        }
+
+        fn build(local: Arc<dyn LocalModel>, engine: Arc<ScriptedEngine>) -> Self {
+            let folder = tempfile::tempdir().unwrap();
             let desktop = Arc::new(FakeDesktop::default());
             let launcher = Arc::new(FakeLauncher::default());
             let brain = Brain::new(BrainParts {
@@ -532,7 +541,7 @@ pub mod testing {
                 settings: Arc::default(),
                 secrets: Arc::new(Secrets::in_memory()),
                 store: Store::in_memory(),
-                local: engine.clone(),
+                local,
                 computer: control(&desktop),
                 launcher: launcher.clone(),
             })

@@ -84,6 +84,8 @@ export interface AgentNode {
   engine: string;
   steps: AgentStep[];
   result: string | null;
+  /** Lo que hace ahora, si no es una herramienta. */
+  activity?: { text: string; since: string } | null;
   started_at: string;
   finished_at: string | null;
 }
