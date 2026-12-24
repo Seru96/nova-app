@@ -2007,6 +2007,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn editing_a_shown_user_document_asks_and_reuses_the_card() {
+        let show = call("show_file", serde_json::json!({ "path": "suyo.docx" }));
+        let edit = call("edit_document", serde_json::json!({ "path": "suyo.docx", "old": "uno", "new": "dos" }));
+        let test = TestBrain::new(&[&show, &edit, END, OK]);
+        let path = test.folder.path().join("workspace/suyo.docx");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, crate::office::compose::create("Tengo uno", "t", false).unwrap()).unwrap();
+        let asked = answer_all(&test, InterventionAnswer::Approve);
+        run(&test, "Enséñalo y cámbialo").await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let shown = artifacts(&test);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].content.contains("Tengo dos"));
+    }
+
+    #[tokio::test]
     async fn documents_of_the_user_need_a_yes() {
         let edit = call("edit_document", serde_json::json!({ "path": "suyo.docx", "old": "uno", "new": "dos" }));
         let again = call("create_document", serde_json::json!({ "path": "suyo.docx", "content": "otro" }));

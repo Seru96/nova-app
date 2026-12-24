@@ -26,7 +26,13 @@ export interface Toast {
   message: string;
 }
 
+export function mayEdit(protocol: number, deviceOnly: boolean) {
+  return protocol >= 5 && !deviceOnly;
+}
+
 interface Store {
+  leaveEditor: null | ((next: () => void) => void);
+  navigate: (next: () => void) => void;
   info: AppInfo | null;
   connection: ConnectionState | null;
   /** Recuperando la conexión guardada, al abrir la app. */
@@ -97,7 +103,7 @@ export const useStore = create<Store>((set, get) => {
       // En el móvil taparía el chat: allí se abre desde el mensaje.
       // Un archivo de código no quita de la vista la página que se está mirando.
       const aside = event.artifact.path && viewerOf(event.artifact) === "code" && get().artifactId;
-      if (!aside && window.matchMedia("(min-width: 1024px)").matches) set({ artifactId: event.artifact.id });
+      if (!get().leaveEditor && !aside && window.matchMedia("(min-width: 1024px)").matches) set({ artifactId: event.artifact.id });
     }
     if (event.type === "run_finished" && isDeviceRun(event.run_id) && get().connection?.state === "connected") {
       // La conexión volvió mientras contestaba este dispositivo.
@@ -166,11 +172,17 @@ export const useStore = create<Store>((set, get) => {
     const link = await api.takeLink();
     const match = link?.match(/^nova:\/\/(alert|conversation)\/([\w-]+)/);
     if (!match) return;
-    if (match[1] === "alert") set({ view: "proactive", highlightedAlert: match[2]! });
+    if (match[1] === "alert") get().navigate(() => set({ view: "proactive", highlightedAlert: match[2]! }));
     else get().openConversation(match[2]!);
   };
 
   return {
+    leaveEditor: null,
+    navigate: (next) => {
+      const guard = get().leaveEditor;
+      if (guard) guard(next);
+      else next();
+    },
     info: null,
     connection: null,
     resuming: false,
@@ -211,6 +223,9 @@ export const useStore = create<Store>((set, get) => {
       const stops = await Promise.all([
         listen<ServerEvent>("nova-event", ({ payload }) => receive(payload)),
         listen<ConnectionState>("nova-connection", ({ payload }) => connect(payload)),
+        listen("nova-close", () => get().navigate(() => {
+          void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().hide());
+        })),
         listen("nova-link", () => void followLink()),
       ]);
       const wake = () => {
@@ -231,12 +246,12 @@ export const useStore = create<Store>((set, get) => {
       };
     },
 
-    setView: (view) => set({ view }),
-    openArtifact: (artifactId) => set({ artifactId }),
-    openConversation: (id) => {
+    setView: (view) => get().navigate(() => set({ view })),
+    openArtifact: (artifactId) => get().navigate(() => set({ artifactId })),
+    openConversation: (id) => get().navigate(() => {
       set({ conversationId: id, artifactId: null, view: "chat" });
       if (id) void get().loadConversation(id);
-    },
+    }),
 
     setAnswerMode: async (mode) => {
       const { device } = get();

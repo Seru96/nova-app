@@ -1,5 +1,5 @@
 import { Check, Copy, Download, ExternalLink, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { isFile, previewText, saveOptions, type SaveOption, sheetPages, sheetText } from "../lib/documents";
 import { fileName, originalImage } from "../lib/names";
@@ -10,6 +10,17 @@ import { useStore } from "../store";
 import { SaveMenu, SheetView } from "./Documents";
 import { Markdown } from "./Markdown";
 import { IconButton } from "./ui";
+import { useWordEdit } from "./useWordEdit";
+
+const WordView = lazy(() => import("./WordView"));
+const PdfView = lazy(() => import("./PdfView"));
+
+class DocumentBoundary extends Component<{ children: ReactNode; failed: () => void }> {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  componentDidCatch() { this.props.failed(); }
+  render() { return this.state.broken ? null : this.props.children; }
+}
 
 const viewerNames: Partial<Record<Viewer, string>> = { page: "Página", svg: "Imagen SVG", mermaid: "Diagrama", table: "Tabla" };
 
@@ -108,7 +119,8 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
   const [copied, setCopied] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const viewer = viewerOf(artifact);
+  const edit = useWordEdit(artifact);
+  const viewer = edit.props.editing ? "docx" : viewerOf(artifact, writing);
   const image = imageSource(artifact);
   const file = isFile(artifact.kind);
   const pages = useMemo(() => (artifact.kind === "sheet" ? sheetPages(artifact.content) : []), [artifact.kind, artifact.content]);
@@ -136,28 +148,32 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
 
   const download = (option?: SaveOption) =>
     attempt(async () => {
-      const wanted = fileName(artifact, option?.extension);
-      const copy = () => api.saveArtifact(wanted, artifact.content);
-      const original = originalImage(artifact);
+      const current = await edit.beforeDownload();
+      if (!current) return;
+      const wanted = fileName(current, option?.extension);
+      const format = current.kind === "word" && option?.format === "docx" ? undefined : option?.format;
+      const copy = () => api.saveArtifact(wanted, current.content);
+      const original = originalImage(current);
       const name =
-        file || option?.format
-          ? await api.saveDocument(artifact.id, wanted, option?.format)
+        (isFile(current.kind) && option?.extension !== "md") || format
+          ? await api.saveDocument(current.id, wanted, format)
           : original
             ? // Si han borrado o movido el original, queda la copia del chat.
-              await api.saveDocument(artifact.id, fileName(artifact, original)).catch(copy)
+              await api.saveDocument(current.id, fileName(current, original)).catch(copy)
             : await copy();
       notify("info", ios ? `Guardado en Archivos, en la carpeta Nova: ${name}` : `Guardado en Descargas: ${name}`);
     });
 
   return (
     <section aria-label={artifact.title} className="flex h-full min-w-0 flex-col bg-card">
-      <header className="flex items-center gap-1 border-b border-line py-2 pr-2 pl-4">
-        <div className="mr-auto min-w-0">
+      <header className="flex items-center justify-between gap-1 border-b border-line py-2 pr-2 pl-4">
+        <div className={edit.props.editing ? "mr-auto hidden min-w-0 sm:block" : "mr-auto min-w-0"}>
           <h2 title={artifact.path} className="truncate text-sm font-semibold">{artifact.title}</h2>
           <p className="text-xs text-soft">
             {writing ? "Escribiendo…" : kindName(artifact)}
           </p>
         </div>
+        {viewer === "docx" && !edit.broken && edit.controls}
         {visual && !writing && (
           <button type="button" onClick={() => setSource(!source)} className="min-h-10 rounded-lg px-3 text-sm text-soft hover:bg-hover hover:text-ink">
             {source ? "Ver resultado" : "Ver código"}
@@ -168,7 +184,7 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
             {copied ? <Check size={18} /> : <Copy size={18} />}
           </IconButton>
         )}
-        {opens && local && !writing && (
+        {opens && local && !writing && !edit.props.editing && (
           <IconButton label="Abrir en su aplicación" onClick={() => void attempt(() => api.openDocument(artifact.id))}>
             <ExternalLink size={18} />
           </IconButton>
@@ -184,14 +200,33 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
           <X size={18} />
         </IconButton>
       </header>
+      {edit.notice}
+      {edit.dialog}
       <div
+        inert={edit.busy}
         ref={scroller}
         onScroll={({ currentTarget: box }) => {
           following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         }}
         className="min-h-0 flex-1 overflow-auto"
       >
-        {shown === "page" ? (
+        {shown === "docx" || shown === "pdf" ? (
+          edit.broken ? (
+            <div className="mx-auto max-w-2xl px-5 py-6">
+              <p className="mb-4 text-sm text-soft">
+                {shown === "pdf" ? "No se puede abrir el PDF. Puede estar dañado o tener contraseña." :
+                  "No se han podido abrir las páginas de Word. Comprueba la conexión o el archivo."}
+              </p>
+              <Markdown text={previewText(artifact.content)} />
+            </div>
+          ) : (
+            <DocumentBoundary key={edit.version} failed={edit.failed}>
+              <Suspense fallback={<p className="p-4 text-soft">Abriendo el documento…</p>}>
+                {shown === "docx" ? <WordView {...edit.props} /> : <PdfView id={artifact.id} failed={edit.failed} />}
+              </Suspense>
+            </DocumentBoundary>
+          )
+        ) : shown === "page" ? (
           <PagePreview artifact={artifact} />
         ) : shown === "svg" ? (
           <Preview title={artifact.title} html={svgDocument(artifact.content)} />

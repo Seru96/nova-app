@@ -97,3 +97,14 @@
 /* Mejor desplazar la tabla que partir palabras y cifras. */
 .prose th, .prose td { overflow-wrap: break-word; }
 .prose th[style*="right"], .prose td[style*="right"] { white-space: nowrap; }
+
+.pdf-text :is(span, br) {
+  @apply absolute cursor-text select-text whitespace-pre text-transparent;
+  transform-origin: 0 0;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size, 1) * var(--font-height, 0));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
+}
+
+.pdf-text .markedContent {
+  display: contents;
+}

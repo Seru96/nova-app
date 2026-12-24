@@ -2,15 +2,17 @@ import type { SheetPage } from "./documents";
 import type { Artifact } from "./protocol";
 
 /** Cómo se enseña un artefacto, sea cual sea la etiqueta que le haya puesto el modelo. */
-export type Viewer = "page" | "svg" | "mermaid" | "table" | "text" | "image" | "sheet" | "code";
+export type Viewer = "docx" | "pdf" | "page" | "svg" | "mermaid" | "table" | "text" | "image" | "sheet" | "code";
 
 const isSvg = (content: string) => /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!doctype svg[^>]*>\s*)?<svg[\s>]/i.test(content);
 const isMermaid = (content: string) =>
   /^\s*(---[\s\S]*?---\s*)?(%%.*\s+)*(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|mindmap|timeline|journey|gitGraph|quadrantChart|xychart|sankey|block|architecture|kanban|C4\w+)\b/.test(content);
 
-export function viewerOf({ kind, language, title, content }: Pick<Artifact, "kind" | "language" | "title" | "content">): Viewer {
+export function viewerOf({ kind, language, title, content, path }: Pick<Artifact, "kind" | "language" | "title" | "content" | "path">, writing = false): Viewer {
   if (kind === "image" || kind === "sheet") return kind;
-  if (kind === "word" || kind === "pdf" || kind === "email") return "text";
+  if (kind === "word" || (kind === "document" && !path)) return writing ? "text" : "docx";
+  if (kind === "pdf") return "pdf";
+  if (kind === "email") return "text";
   if (kind === "html") return "page";
   const extension = /\.([a-z0-9]{1,8})$/i.exec(title)?.[1];
   // Manda el lenguaje: un título como «Notas de datos.csv» puede ser de un documento.

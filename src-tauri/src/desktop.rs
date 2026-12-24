@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
 pub struct Desktop {
@@ -214,7 +214,9 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         // Nova sigue trabajando desde la bandeja.
         api.prevent_close();
-        if let Err(error) = window.hide() {
+        let editing = crate::EDITING.load(std::sync::atomic::Ordering::Relaxed);
+        let done = if editing { window.emit("nova-close", ()) } else { window.hide() };
+        if let Err(error) = done {
             tracing::warn!(%error, "no se pudo esconder la ventana");
         }
     }

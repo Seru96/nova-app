@@ -13,9 +13,14 @@
     "ios:icons": "cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/"
   },
   "dependencies": {
+    "@docx-editor.dev/core": "2.46.0",
+    "@docx-editor.dev/fonts": "2.46.0",
+    "@docx-editor.dev/i18n": "2.46.0",
+    "@docx-editor.dev/react": "2.46.0",
     "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^1.96.0",
     "mermaid": "^13.0.0",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

@@ -89,30 +89,6 @@ fn shown_sheets(bytes: &[u8]) -> String {
     sheet::load(bytes).map(|sheets| sheet::grid(&sheets).to_string()).unwrap_or_default()
 }
 
-/// Se escribe aparte y se cambia al final, para no dejar nunca uno a medias.
-async fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let folder = path.parent().context("la ruta no tiene carpeta")?;
-    tokio::fs::create_dir_all(folder).await.with_context(|| format!("no se pudo crear {}", folder.display()))?;
-    let part = folder.join(format!(".nova-{}.tmp", new_id()));
-    let written = async {
-        tokio::fs::write(&part, bytes).await?;
-        if let Ok(data) = tokio::fs::metadata(path).await {
-            tokio::fs::set_permissions(&part, data.permissions()).await?;
-        }
-        tokio::fs::rename(&part, path).await
-    }
-    .await;
-    if let Err(error) = written {
-        let _ = tokio::fs::remove_file(&part).await;
-        // Word y Excel bloquean en Windows lo que tienen abierto.
-        if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
-            bail!("{} está abierto en otro programa o protegido. Pide al usuario que lo cierre.", path.display());
-        }
-        return Err(error).with_context(|| format!("no se pudo escribir {}", path.display()));
-    }
-    Ok(())
-}
-
 impl ToolContext<'_> {
     pub(super) async fn create_document(&self, args: &Value) -> Result<String> {
         let (path, format) = with_format(&text_arg(args, "path")?, "docx", &[Format::Word, Format::Pdf])?;
@@ -224,7 +200,7 @@ impl ToolContext<'_> {
         if tokio::fs::read(&target).await.ok() != before {
             bail!("{} ha cambiado mientras tanto y no se ha tocado. Vuelve a leerlo y repite el cambio.", target.display());
         }
-        replace_file(&target, &written.bytes).await?;
+        documents::replace_file(&target, &written.bytes).await?;
 
         let title = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let kind = match format {
@@ -238,7 +214,7 @@ impl ToolContext<'_> {
         };
         let artifact = Artifact {
             // El mismo archivo en la misma conversación es una versión nueva.
-            id: self.brain.store.file_artifact(self.conversation_id, &target)?.unwrap_or_else(new_id),
+            id: self.known(&target)?.map_or_else(new_id, |artifact| artifact.id),
             conversation_id: self.conversation_id.into(),
             title,
             kind,
