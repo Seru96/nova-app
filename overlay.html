@@ -5,13 +5,26 @@
     <title>Nova</title>
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
-      #ring {
-        position: absolute; width: 44px; height: 44px; margin: -24px 0 0 -24px;
-        border: 3px solid #d97757; border-radius: 50%;
-        box-shadow: 0 0 0 3px rgb(255 255 255 / 0.85), 0 2px 14px rgb(0 0 0 / 0.35);
-        animation: pulse 0.9s ease-in-out infinite alternate;
+      /* La punta de la flecha está en el origen: es el punto exacto. */
+      #cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; will-change: transform; }
+      /* Resplandor azul: es lo que distingue la flecha de Nova de la tuya. */
+      #cursor::before {
+        content: ""; position: absolute; left: -32px; top: -28px; width: 80px; height: 80px; border-radius: 50%;
+        background: radial-gradient(closest-side, rgb(26 124 255 / 0.6), rgb(26 124 255 / 0.28) 55%, transparent);
       }
-      #ring.dry { border-style: dashed; }
+      #arrow {
+        position: absolute; left: -1.4px; top: -1.4px; width: 21px; height: 30.8px; overflow: visible;
+        transform-origin: 1.4px 1.4px; filter: drop-shadow(0 0 5px #1a7cff) drop-shadow(0 0 2px #1a7cff);
+      }
+      #arrow path { fill: #fff; stroke: #000; stroke-width: 1.8; stroke-linejoin: round; }
+      #cursor.mac path { fill: #000; stroke: #fff; stroke-width: 2.4; }
+      #cursor.dry #arrow { opacity: 0.75; }
+      #cursor.dry path { stroke-dasharray: 4 3; }
+      #cursor i {
+        position: absolute; left: -30px; top: -30px; width: 60px; height: 60px; box-sizing: border-box;
+        border: 4px solid #1a7cff; border-radius: 50%; background: rgb(26 124 255 / 0.25);
+        box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.85);
+      }
       #label {
         position: absolute; left: 50%; top: 18px; transform: translateX(-50%); max-width: 70%;
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -20,12 +33,14 @@
       }
       #label small { margin-left: 10px; opacity: 0.7; font-size: 12px; }
       [hidden] { display: none; }
-      @keyframes pulse { to { transform: scale(1.18); } }
-      @media (prefers-reduced-motion: reduce) { #ring { animation: none; } }
     </style>
   </head>
   <body>
-    <div id="ring" hidden></div>
+    <div id="cursor" hidden>
+      <svg id="arrow" viewBox="0 0 30 44">
+        <path d="M2 2V34.5L9.6 27.3L14.6 39.2L20.4 36.7L15.5 25.2H26Z" />
+      </svg>
+    </div>
     <div id="label" hidden></div>
     <script type="module" src="/src/overlay.ts"></script>
   </body>
