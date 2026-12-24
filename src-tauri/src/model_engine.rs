@@ -1,5 +1,6 @@
 //! `ModelEngine`: una sola interfaz para el modelo embebido y las APIs.
 
+use crate::placement::Memory;
 use crate::protocol::{EngineState, EngineStatus, Role};
 use crate::secrets::Secrets;
 use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, Settings};
@@ -96,6 +97,8 @@ pub struct EngineRouter {
 pub trait LocalModel: ModelEngine {
     fn status(&self) -> EngineStatus;
     fn is_available(&self) -> bool;
+    /// Memoria del equipo, o `None` si todavía no se ha medido.
+    fn memory(&self) -> Option<Memory>;
 }
 
 impl EngineRouter {
@@ -190,6 +193,10 @@ impl EngineRouter {
         }
     }
 
+    pub fn memory(&self) -> Option<Memory> {
+        self.local.memory()
+    }
+
     pub async fn unload_local(&self) {
         self.local.unload().await;
     }
@@ -279,6 +286,9 @@ pub mod testing {
         }
         fn is_available(&self) -> bool {
             true
+        }
+        fn memory(&self) -> Option<Memory> {
+            Some(Memory { gpu_total: 8 << 30, gpu_free: 7 << 30, ram_total: 32 << 30, unified: false })
         }
     }
 }

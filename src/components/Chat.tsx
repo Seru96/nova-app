@@ -145,6 +145,9 @@ function Composer({ runId }: { runId: string | null }) {
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
+  // Hasta que llega el estado del Nodo Cerebro no se sabe si hay modelo.
+  const noModel = useStore((state) => state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
+  const downloading = useStore((state) => Object.values(state.brain.downloads).some((item) => !item.done));
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -157,7 +160,7 @@ function Composer({ runId }: { runId: string | null }) {
 
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || runId) return;
+    if (!message || sending || runId || noModel) return;
     setSending(true);
     if (await sendChat(message)) setText("");
     setSending(false);
@@ -171,6 +174,18 @@ function Composer({ runId }: { runId: string | null }) {
         void send();
       }}
     >
+      {noModel && (
+        <div role="status" className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-2 text-sm">
+          <p className="min-w-0 flex-1 basis-60 text-warn">
+            {downloading
+              ? "Nova podrá responderte cuando termine de descargar el modelo."
+              : "Nova necesita un modelo para responderte. Descarga uno o añade una clave de API."}
+          </p>
+          <Button onClick={() => useStore.setState({ view: "settings", findingModels: !downloading })}>
+            {downloading ? "Ver la descarga" : "Elegir modelo"}
+          </Button>
+        </div>
+      )}
       <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         <textarea
           ref={box}
@@ -211,7 +226,7 @@ function Composer({ runId }: { runId: string | null }) {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={!text.trim() || sending}
+              disabled={!text.trim() || sending || noModel}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
