@@ -111,8 +111,9 @@ pulsa su nombre junto al cuadro de texto del chat.
   permiso para cambiar algo, salvo que lo actives en esa carpeta. Aun así pregunta por
   los archivos ocultos, las claves y, si ha leído internet o correo, por los que ya existen.
 
-Los documentos que escribe Nova en el chat también se pueden
-guardar como Word o PDF, y como Excel si llevan tablas, con el botón de guardar.
+También puedes pedir un Word, un Excel o un PDF: Nova crea el archivo con lo que
+escribe el modelo, aunque sea uno pequeño que no sepa usar herramientas.
+Cualquier otro documento del chat se guarda en esos formatos con el botón de guardar.
 
 ### Control de pantalla
 
@@ -210,7 +211,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
 | `autonomy.rs` | Límites del modo automático |
-| `office/`, `documents.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |
+| `office/`, `documents.rs`, `requested_files.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |
 | `computer/` | Captura, ratón, teclado y seguridad del control de pantalla |
 | `proactive_watcher.rs`, `email/`, `oauth.rs` | Vigilancia del correo |
 | `mobile_bridge.rs`, `telegram.rs` | Avisos |

@@ -28,8 +28,9 @@ static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?:lee(?:me)?|leer|mira|mirar|revisa|revisar|comprueba|busca|resume(?:me)?|check|read)\b.{0,40}?\b(?:mis? (?:correos?|e-?mails?|bandeja|buz[oó]n)|my (?:e-?mails?|inbox))\b",
         r"(?:env[ií]a(?:me|le|les)?|enviar|manda(?:me|le|les)?|mandar|send)\s+(?:(?:un|el|este|an?|this)\s+)?(?:correo|e-?mail|mensaje)\b",
         r"(?:ens[eé][nñ]a(?:me)?|ense[nñ]arme|ens[eé][nñ]es|mu[eé]stra(?:me)?|mostrarme|busca(?:me)?|ponme|show me)\s+(?:\S+\s+){0,2}?(?:fotos?|im[aá]gen(?:es)?|pictures?|photos?|images?)\s+(?:de|del|of)\b",
-        // Documentos en un formato concreto.
-        r"(?:cr[eé]a(?:me)?|crear|crearme|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|quiero|necesito|conv[ií]erte(?:lo|la)?|exporta(?:lo|la)?|make|create|generate|write)\b.{0,120}?\b(?:(?:un|una|an?)\s+(?:nuevo\s+|peque[nñ]o\s+|simple\s+)?(?:archivo\s+|fichero\s+|documento\s+|file\s+)?(?:de\s+|en\s+|tipo\s+)?|(?:en|a|como|formato)\s+(?:formato\s+)?)\.?(?:word|docx?|pdf|xlsx?|excel)\b",
+        // Un trabajo hecho con lo que hay en el equipo o en internet. Un documento
+        // nuevo sin más lo escribe el chat, y `requested_files` crea el archivo.
+        r"(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|make|create|generate|write)\b.{0,160}?\b(?:(?:la|una|mi|mis|las|my|the)\s+(?:carpetas?|folders?)|mis (?:archivos|documentos|correos|descargas|fotos)|(?:de|en) internet|my (?:files|e-?mails))\b",
     ];
     let anywhere = [
         r"(?iu)\b(?:usa|con|activa) el (?:modo )?agente\b|\bmodo agente\b",
@@ -82,16 +83,11 @@ mod tests {
             "Lee mis correos de hoy",
             "Envía un correo a Ana",
             "Enséñame una foto de un búho",
-            "Créame un Word de ejemplo",
-            "Hazme un documento Word con una carta de presentación",
-            "Genera un .docx de ejemplo",
-            "Necesito un excel con mis gastos",
-            "Escribe un informe sobre el café en PDF",
-            "Pásame un archivo .xlsx con tres columnas",
+            "Hazme un Excel con las facturas de la carpeta Gastos",
+            "Prepárame un informe en PDF con lo que digan mis correos",
             "¿Qué hay en mi pantalla?",
             "Ejecuta npm test",
             "Haz clic en Aceptar",
-            "Create a PDF about owls",
             "Usa el modo agente para esto",
         ] {
             assert!(is_order(text, false), "{text}");
@@ -111,6 +107,13 @@ mod tests {
             "Busca errores en este código: let x = 1",
             "Resume este texto: el otro día fui al mercado",
             "Quiero aprender a usar Excel",
+            "Créame un Word de ejemplo",
+            "Hazme un documento Word con una carta de presentación",
+            "Genera un .docx de ejemplo",
+            "Necesito un excel con mis gastos",
+            "Escribe un informe sobre el café en PDF",
+            "Pásame un archivo .xlsx con tres columnas",
+            "Create a PDF about owls",
             "Abre un paréntesis en la explicación",
             "Traduce «open the file» al español",
             "¿Puedes explicarme la fotosíntesis?",
