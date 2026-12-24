@@ -24,7 +24,7 @@ export function fitText(fit: ModelFit, mixture: boolean): string {
       return "Cabe en la gráfica: rápido";
     case "shared":
       // Los expertos que esperan en la RAM apenas frenan; las capas de un modelo denso, sí.
-      return mixture ? "Se reparte entre la gráfica y la RAM" : "Se reparte entre la gráfica y la RAM: lento";
+      return mixture ? "Se reparte entre la gráfica y la RAM" : "Se reparte entre la gráfica y la RAM: más lento";
     case "cpu":
       return "Solo con el procesador: lento";
     case "too_big":

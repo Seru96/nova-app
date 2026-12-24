@@ -158,11 +158,12 @@ fn describe(model: HubModel, hardware: &Hardware) -> Option<Found> {
     }
     let (author, name) = model.id.split_once('/')?;
     let mixture = is_mixture(name, &architecture);
-    let fit = gguf.total.and_then(|total| estimate(total, &architecture, hardware.memory));
+    let parameters = gguf.total.filter(|total| is_plausible(*total, name));
+    let fit = parameters.and_then(|total| estimate(total, &architecture, hardware.memory));
     Some(Found {
         name: display_name(name),
         author: author.to_string(),
-        parameters: gguf.total,
+        parameters,
         context_length: gguf.context_length,
         mixture,
         vision: matches!(task, Some("image-text-to-text" | "any-to-any")),
@@ -172,6 +173,19 @@ fn describe(model: HubModel, hardware: &Hardware) -> Option<Found> {
         fit,
         repo: model.id,
     })
+}
+
+/// Hugging Face cuenta los parámetros de un solo archivo, que a veces es una
+/// parte pequeña o un accesorio. El tamaño del nombre lo delata: «35B».
+fn is_plausible(total: u64, name: &str) -> bool {
+    let named = name.split(['-', '_', ' ']).filter_map(|word| {
+        let billions: f64 = word.strip_suffix(['B', 'b'])?.parse().ok()?;
+        (billions.is_finite() && billions > 0.0).then_some(billions)
+    });
+    match named.reduce(f64::max) {
+        Some(billions) => total as f64 > billions * 0.5e9,
+        None => total > 300_000_000,
+    }
 }
 
 /// Con lo único que da la búsqueda: el número de parámetros. `None` si hay que
@@ -312,10 +326,21 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
     let sample = groups
         .iter()
         .min_by_key(|(name, files)| (quant_bits(name) != Some(4), total(files)))
-        .map(|(_, files)| &files[0])
+        .map(|(_, files)| files)
         .context("Este modelo no tiene archivos que Nova pueda usar.")?;
-    let sample_size = sample.size;
-    let header = read_header(http, file_url(hub, repo, &sample.path)?, sample.size).await?;
+    let first = &sample[0];
+    let header = read_header(http, file_url(hub, repo, &first.path)?, first.size, false).await?;
+    ensure!(!header.architecture.is_empty(), "El modelo no indica su arquitectura.");
+    let mut table = header.table_bytes;
+    if has_disk_table(&header.architecture) {
+        // En los modelos en partes, la tabla suele ir sola en la última.
+        for part in sample[1..].iter().rev() {
+            if table > 0 {
+                break;
+            }
+            table = read_header(http, file_url(hub, repo, &part.path)?, part.size, true).await?.table_bytes;
+        }
+    }
     let name = repo.split_once('/').map_or(repo, |(_, name)| name);
     let mixture = header.experts.map_or_else(|| is_mixture(name, &header.architecture), |experts| experts > 0);
     let extra = projector.as_ref().map_or(0, |file| file.size);
@@ -324,9 +349,8 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
         .map(|(name, files)| {
             let weights = total(&files);
             let size_bytes = weights + extra;
-            // Misma proporción que en la versión leída.
-            let table = u128::from(weights) * u128::from(header.table_bytes) / u128::from(sample_size.max(1));
-            let on_disk = u64::try_from(table).ok().filter(|table| *table > LAZY_TABLE).unwrap_or(0);
+            // Con más bits la tabla puede pesar más: así la estimación es prudente.
+            let on_disk = if table > LAZY_TABLE { table.min(weights) } else { 0 };
             Variant {
                 id: files[0].path.clone(),
                 name,
@@ -377,7 +401,7 @@ fn group_files(tree: Vec<TreeEntry>) -> (BTreeMap<String, Vec<RemoteFile>>, Opti
             continue;
         }
         // Matrices de cuantización y borradores: no son el modelo.
-        if ["imatrix", "draft", "mtp-", "-mtp.", "dflash", "eagle"].iter().any(|word| file_name.contains(word)) {
+        if ["imatrix", "draft", "mtp-", "-mtp.", "dflash", "eagle", "lora"].iter().any(|word| file_name.contains(word)) {
             continue;
         }
         let stem = &file.path[..file.path.len() - ".gguf".len()];
@@ -386,6 +410,10 @@ fn group_files(tree: Vec<TreeEntry>) -> (BTreeMap<String, Vec<RemoteFile>>, Opti
     }
     // Una versión a la que le faltan partes no se puede cargar.
     found.retain(|_, (parts, files)| files.len() == *parts);
+    // Si las versiones indican su cuantización, lo demás son accesorios.
+    if found.keys().any(|key| names_format(base_name(key))) {
+        found.retain(|key, _| names_format(base_name(key)));
+    }
     let prefix = common_prefix(found.keys().map(|key| base_name(key)));
     let mut groups = BTreeMap::new();
     for (key, (_, mut files)) in found {
@@ -435,6 +463,14 @@ fn common_prefix<'a>(names: impl Iterator<Item = &'a str>) -> usize {
     }
     let shared = names.iter().map(|name| position(name)).min().unwrap_or(0);
     first.as_bytes()[..shared].iter().rposition(|byte| matches!(byte, b'-' | b'_' | b'.')).map_or(0, |last| last + 1)
+}
+
+/// El nombre dice cómo están guardados los números: «Q4_K_M», «BF16», «NVFP4»…
+fn names_format(name: &str) -> bool {
+    name.to_ascii_uppercase().split(['-', '_', '.']).any(|word| {
+        let kind = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        kind.len() < word.len() && matches!(kind, "Q" | "IQ" | "TQ" | "F" | "BF" | "FP" | "NVFP" | "MXFP")
+    })
 }
 
 /// Bits por parámetro según el nombre: 4 en «Q4_K_M» y en «UD-IQ4_XS».
@@ -493,7 +529,13 @@ impl Header {
     }
 }
 
-async fn read_header(http: &Client, url: Url, size: u64) -> Result<Header> {
+fn has_disk_table(architecture: &str) -> bool {
+    llama_support::DISK_TABLES.contains(&architecture)
+}
+
+/// `tensors` obliga a llegar a la lista de tensores; si no, solo se busca en las
+/// arquitecturas con tabla en el disco.
+async fn read_header(http: &Client, url: Url, size: u64, tensors: bool) -> Result<Header> {
     let response = http
         .get(url)
         .header(RANGE, format!("bytes=0-{}", MAX_HEADER_BYTES - 1))
@@ -518,8 +560,8 @@ async fn read_header(http: &Client, url: Url, size: u64) -> Result<Header> {
             continue;
         }
         let header = parse_header(&bytes, size)?;
-        let has_table = llama_support::DISK_TABLES.contains(&header.architecture.as_str());
-        if ended || header.complete || !has_table || wanted >= MAX_HEADER_BYTES {
+        let enough = header.complete || !(tensors || has_disk_table(&header.architecture));
+        if ended || enough || wanted >= MAX_HEADER_BYTES {
             return Ok(header);
         }
         wanted *= 2;
@@ -617,7 +659,6 @@ fn parse_header(bytes: &[u8], size: u64) -> Result<Header> {
             _ => {}
         }
     }
-    ensure!(!header.architecture.is_empty(), "El modelo no indica su arquitectura.");
     if seen == count {
         if let Some(table_bytes) = read_table(&mut reader, tensors, size) {
             header.table_bytes = table_bytes;
@@ -773,16 +814,22 @@ pub mod testing {
             "Raro-GGUF" => Ok(Json(json!([file("Raro-Q4_K_M.gguf", 1000)]))),
             "Mezcla-60B-A3B-GGUF" => Ok(Json(json!([
                 file("Mezcla-60B-A3B-UD-Q8_K_XL.gguf", 60 * gb),
-                file("Mezcla-60B-A3B-UD-IQ4_XS.gguf", 30 * gb),
+                file("IQ4/Mezcla-60B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20 * gb),
+                file("IQ4/Mezcla-60B-A3B-UD-IQ4_XS-00002-of-00002.gguf", 10 * gb),
+                file("Mezcla-60B-A3B-LoRA.gguf", 1000),
+                file("Mezcla-60B-A3B-Extra.gguf", 1000),
             ]))),
             _ => Err(StatusCode::NOT_FOUND),
         }
     }
 
-    async fn file(Path((_, name, _)): Path<(String, String, String)>) -> Vec<u8> {
+    async fn file(Path((_, name, path)): Path<(String, String, String)>) -> Vec<u8> {
         match name.as_str() {
             "Raro-GGUF" => gguf("qwen35", "del-futuro", None, None),
-            "Mezcla-60B-A3B-GGUF" => gguf("qwen4exp", "qwen2", Some(64), Some(10 << 30)),
+            "Mezcla-60B-A3B-GGUF" => {
+                let table = path.contains("00002-of").then_some(10 << 30);
+                gguf("qwen4exp", "qwen2", Some(64), table)
+            }
             _ => gguf("qwen35", "qwen35", None, None),
         }
     }
@@ -843,7 +890,7 @@ mod tests {
         let [large, small] = &details.variants[..] else { panic!("{:?}", details.variants) };
         assert_eq!((small.name.as_str(), small.on_disk_bytes), ("IQ4_XS", 10 * GB));
         assert!(small.fit == Fit::Shared && small.recommended);
-        assert_eq!((large.on_disk_bytes, large.fit), (20 * GB, Fit::TooBig));
+        assert_eq!((large.on_disk_bytes, large.fit), (10 * GB, Fit::TooBig));
     }
 
     /// `cargo test the_real_hub -- --ignored --nocapture`
@@ -859,7 +906,7 @@ mod tests {
             }
             assert!(!reply.results.is_empty());
         }
-        for repo in ["unsloth/Qwen4-35B-A3B-GGUF", "unsloth/Qwen3.5-9B-GGUF"] {
+        for repo in ["unsloth/Qwen4-35B-A3B-GGUF", "unsloth/Qwen3.5-9B-GGUF", "unsloth/Muse-Glimmer-1.5-30B-GGUF"] {
             let details = details(&http, HUB, repo, PC).await.unwrap();
             println!("{repo}: {:?} {:?}", details.problem, details.projector);
             for variant in &details.variants {
@@ -885,6 +932,9 @@ mod tests {
         assert_eq!(fit(70, "llama"), Some(Fit::Shared));
         assert_eq!(fit(200, "llama"), Some(Fit::TooBig));
         assert_eq!(fit(200, "qwen4exp"), None);
+        assert!(is_plausible(35_000_000_000, "Qwen4-35B-A3B") && !is_plausible(26_817_024, "Qwen4-35B-A3B"));
+        assert!(is_plausible(7_000_000_000, "Libre") && !is_plausible(114_925_568, "DeepSeek-V4.1-Flash"));
+        assert!(names_format("X-NVFP4") && names_format("X-UD-IQ4_XS") && !names_format("X-LoRA"));
         assert_eq!([quant_bits("UD-IQ4_XS"), quant_bits("Q8_0"), quant_bits("F16")], [Some(4), Some(8), None]);
     }
 

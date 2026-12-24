@@ -179,7 +179,9 @@ function Result({ model, open, onToggle, onInstalled }: {
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-semibold break-words">{model.name}</span>
           <span className="block text-xs leading-5 break-words text-soft">{facts.join(" · ")}</span>
-          {model.fit && <span className={`block text-xs leading-5 ${fitColor[model.fit]}`}>{fitText(model.fit, model.mixture)}</span>}
+          <span className={`block text-xs leading-5 ${model.fit ? fitColor[model.fit] : "text-soft"}`}>
+            {model.fit ? fitText(model.fit, model.mixture) : "Ábrelo para ver qué versiones caben"}
+          </span>
         </span>
         <ChevronDown size={18} className={`shrink-0 text-soft ${open ? "rotate-180" : ""}`} aria-hidden />
       </button>
