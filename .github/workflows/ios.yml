@@ -1,0 +1,52 @@
+name: iOS
+
+# Compila la app de iPhone y iPad sin tocar ninguna versión publicada. También
+# la usa «Instaladores».
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  ios:
+    name: Verificar iOS / iPadOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          # swift-rs usa llvm-objcopy para exportar las funciones de los plugins en Swift.
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ios-llvm-tools
+      - run: npm ci
+      - run: npm run build
+      - name: cargo check para dispositivo
+        working-directory: src-tauri
+        run: cargo check --target aarch64-apple-ios --lib
+      - name: El cliente móvil no arrastra el Nodo Cerebro
+        working-directory: src-tauri
+        run: |
+          TREE="$(cargo tree --target aarch64-apple-ios --edges normal --prefix none)"
+          if echo "$TREE" | grep -E '^(llama-cpp|axum|rusqlite|enigo|xcap|device_query|anthropic) '; then
+            echo "::error::Una dependencia de escritorio ha llegado a iOS"
+            exit 1
+          fi
+      - run: npm run tauri -- ios init --ci
+      - run: npm run ios:icons
+      - name: Proyecto de Xcode compilado para el simulador (sin firma)
+        run: npm run tauri -- ios build --debug --target aarch64-sim --ci

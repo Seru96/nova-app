@@ -19,6 +19,7 @@ xcodebuild -runFirstLaunch
 brew install cocoapods node rustup
 rustup default stable
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+rustup component add llvm-tools
 cargo install tauri-cli --version "^2" --locked
 ```
 
@@ -140,6 +141,7 @@ El puente en Swift está en `src-tauri/device-model`. Se compila con Xcode 26 o 
 | `Connection refused` o `failed to read CLI options` en **Build Rust Code** | Vuelve a lanzar `cargo tauri ios open` y deja abierta la terminal. |
 | `cargo: command not found` en **Build Rust Code** | Abre Xcode con `cargo tauri ios open`, no desde el Dock. |
 | `can't find crate for core` | `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
+| `Undefined symbol: _init_plugin_device_model` | `rustup component add llvm-tools`, después `cargo clean` dentro de `src-tauri`, y compila otra vez. |
 | La app no llega al ordenador | Abre `http://IP-DE-TAILSCALE:8787/api/v1/status` en Safari. Si responde «Token no válido», la red funciona. Si no carga, comprueba que Tailscale está activo en los dos equipos y que **Exponer en Tailscale** está marcado. |
 | `maximum number of installed apps using a free developer profile` | Con un Apple ID gratuito solo caben tres apps propias por dispositivo. Borra una y repite. |
 | La app deja de abrirse a los 7 días | Es el límite del Apple ID gratuito. Pulsa **Run** otra vez. |
