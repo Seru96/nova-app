@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -162,10 +162,16 @@ fn prepare(encoded: &str) -> Result<Attachment> {
     limits.max_image_height = Some(MAX_SOURCE_SIDE);
     limits.max_alloc = Some(MAX_MEMORY);
     reader.limits(limits);
-    let image = reader.decode().context("No se ha podido abrir la imagen.")?;
+    let mut decoder = reader.into_decoder().context("No se ha podido abrir la imagen.")?;
+    let orientation = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
 
     let (width, height) = target_size(image.width(), image.height());
-    if format == ImageFormat::Jpeg && (width, height) == (image.width(), image.height()) {
+    if format == ImageFormat::Jpeg
+        && orientation == image::metadata::Orientation::NoTransforms
+        && (width, height) == (image.width(), image.height())
+    {
         return Ok(Attachment { info: MessageImage { id: new_id(), width, height }, jpeg: bytes });
     }
     let image = if (width, height) == (image.width(), image.height()) {

@@ -53,13 +53,20 @@ static SURRENDER: LazyLock<Regex> = LazyLock::new(|| {
 const SURRENDER_WITHIN: usize = 280;
 const LONG_ANSWER: usize = 900;
 
-/// `true` si el mensaje es una orden evidente. Con adjuntos no se adelanta
-/// nada: «resume el archivo» se contesta leyendo lo que acaba de enviar.
+/// `true` si el mensaje es una orden evidente. Con adjuntos se reconocen los retoques.
+/// Por ejemplo, «resume el archivo» se contesta leyendo lo que acaba de enviar.
 pub fn is_order(text: &str, attachments: bool) -> bool {
     static TECHNICAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?iu)\b(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes)\s+(?:(?:una|la)\s+)?imagen\s+(?:de\s+)?(?:docker|iso|disco|contenedor)\b").unwrap()
     });
-    !attachments && ORDERS.is_match(text.trim()) && !TECHNICAL.is_match(text)
+    photo_order(text) || !attachments && ORDERS.is_match(text.trim()) && !TECHNICAL.is_match(text)
+}
+
+pub fn photo_order(text: &str) -> bool {
+    static EDIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?iu)^\s*¿?(?:por favor,?\s+)?(?:(?:redis[eé]ña|redec[oó]ra|ret[oó]ca)(?:la|lo|me)?|ed[ií]ta(?:la| (?:esta |la )?(?:foto|imagen))|c[oó]mo quedar[ií]a esta habitaci[oó]n en|dame ideas para decorar esta habitaci[oó]n)\b").unwrap()
+    });
+    EDIT.is_match(text)
 }
 
 /// `true` si la respuesta se rinde ante algo que el agente sí puede intentar.
@@ -69,9 +76,35 @@ pub fn surrenders(reply: &str) -> bool {
         && SURRENDER.find(reply).is_some_and(|found| reply[..found.start()].chars().count() <= SURRENDER_WITHIN)
 }
 
+pub fn image_follow_up(text: &str) -> bool {
+    static FOLLOW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?iu)^\s*(?:otra versi[oó]n|en esa,?\s+cambia|m[aá]s luminosa)\b").unwrap());
+    FOLLOW.is_match(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_orders() {
+        for text in [
+            "Rediseña",
+            "Redecórala en estilo nórdico",
+            "Retoca",
+            "Edita esta foto",
+            "¿Cómo quedaría esta habitación en azul?",
+            "Dame ideas para decorar esta habitación",
+        ] {
+            assert!(is_order(text, true), "{text}");
+        }
+        for text in ["¿Qué ves en esta foto?", "¿De qué estilo es este salón?", "Resume esta captura", "Otra versión"]
+        {
+            assert!(!is_order(text, true), "{text}");
+        }
+        assert!(image_follow_up("Otra versión, más cálida"));
+        assert!(!is_order("Otra versión", false));
+    }
 
     #[test]
     fn new_pictures() {

@@ -56,7 +56,7 @@ pub fn start(app: &AppHandle, secrets: Arc<Secrets>) -> Result<Desktop> {
         Arc::clone(&settings),
         Arc::new(move || {
             if let Some(brain) = listener.get().and_then(Weak::upgrade) {
-                brain.emit(ServerEvent::EngineStatus { status: brain.engines.status() });
+                brain.emit(ServerEvent::EngineStatus { status: brain.engine_status() });
             }
         }),
     )?;

@@ -192,7 +192,7 @@ function ArtifactLink({ id }: { id: string }) {
         <button type="button" aria-label={`Ampliar ${artifact.title}`} onClick={() => openArtifact(id)} className="block max-w-full">
           <img src={image} alt={artifact.title} className="max-h-96 max-w-full rounded-xl border border-line" />
         </button>
-        <figcaption className="text-sm text-soft">{artifact.title}</figcaption>
+        <figcaption className="text-sm text-soft">{artifact.title}{artifact.from_photo && " · A partir de tu foto"}</figcaption>
       </figure>
     );
   }
@@ -296,6 +296,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   onSent: (sent: Attachment[]) => void;
 }) {
   const setView = useStore((state) => state.setView);
+  const canRedesign = useStore((state) => state.brain.engine.can_redesign);
   const sees = useStore((state) => state.brain.engine.vision);
   const protocol = useStore((state) => state.brain.protocol);
   const images = attachments.filter((item) => item.kind === "image");
@@ -407,7 +408,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
         )}
         {(problem || (images.length > 0 && !sees)) && (
           <p role="alert" className="px-2 pb-2 text-sm text-warn">
-            {problem ?? (
+            {problem ?? (canRedesign ? "El modelo no puede ver la foto, pero Nova sí puede rediseñarla" :
               <>
                 El modelo que usa Nova no entiende imágenes.{" "}
                 <button type="button" className="underline" onClick={() => setView("settings")}>

@@ -706,6 +706,8 @@ async fn deliver(
         content: preview,
         preview: None,
         path: None,
+        image_sources: Vec::new(),
+        from_photo: false,
         external: false,
         created_in: None,
         updated_at: Utc::now(),
