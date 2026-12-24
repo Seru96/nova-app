@@ -22,20 +22,23 @@ pub struct Missing(String);
 impl Permissions {
     /// Error con lo que hay que activar, si falta algo de lo que se necesita.
     pub fn require(self, input: bool) -> Result<(), Missing> {
-        let panes: Vec<&str> = [(!self.screen, SCREEN_PANE), (input && !self.input, INPUT_PANE)]
-            .into_iter()
-            .filter_map(|(missing, pane)| missing.then_some(pane))
-            .collect();
-        if panes.is_empty() {
+        let needed = [(self.screen, SCREEN_PANE), (!input || self.input, INPUT_PANE)];
+        let missing: Vec<&str> = needed.iter().filter(|(granted, _)| !granted).map(|(_, pane)| *pane).collect();
+        if missing.is_empty() {
             return Ok(());
         }
+        let granted = [(self.screen, SCREEN_PANE), (self.input, INPUT_PANE)]
+            .iter()
+            .filter(|(granted, _)| *granted)
+            .map(|(_, pane)| format!(" El de {pane} ya está concedido."))
+            .collect::<String>();
         let app = running_app();
         Err(Missing(format!(
-            "macOS no deja a Nova controlar la pantalla. En Ajustes del Sistema › Privacidad y seguridad, activa esta \
-             copia de Nova ({app}) en: {}. Si ya sale activada, el permiso es de otra copia o de una versión anterior: \
-             quítala con el botón «−» y añádela otra vez. Después elige «Salir de Nova» en la barra de menús y vuelve \
-             a abrirla.",
-            panes.join(" y ")
+            "A Nova le falta permiso en macOS para: {}.{granted} En Ajustes del Sistema › Privacidad y seguridad, \
+             activa ahí esta copia de Nova ({app}) y después pulsa «Reabrir Nova»: hasta que no se reabre, macOS no \
+             le aplica el cambio. Si ya salía activada y la has reabierto, el permiso es de otra copia o de una \
+             versión anterior: quítala con el botón «−» y añádela otra vez.",
+            missing.join(" y ")
         )))
     }
 }
@@ -117,7 +120,8 @@ mod macos {
 
 /// Comprueba los permisos; `input` indica si también hacen falta ratón y
 /// teclado. macOS muestra su propia petición la primera vez que falta cada uno;
-/// si ya se pidió, se abre el apartado de Ajustes. Las pruebas usan una pantalla
+/// si ya se pidió, se abre el apartado de Ajustes, una sola vez hasta que Nova
+/// se reabra: hacerlo en cada tarea parecía una petición sin fin. Las pruebas usan una pantalla
 /// simulada y no dependen de los permisos del equipo.
 pub fn request(input: bool) -> Result<(), Missing> {
     #[cfg(all(target_os = "macos", not(test)))]
@@ -125,6 +129,7 @@ pub fn request(input: bool) -> Result<(), Missing> {
         use std::sync::atomic::{AtomicBool, Ordering};
         static ASKED_SCREEN: AtomicBool = AtomicBool::new(false);
         static ASKED_INPUT: AtomicBool = AtomicBool::new(false);
+        static SETTINGS_SHOWN: AtomicBool = AtomicBool::new(false);
         let now = || Permissions { screen: macos::screen(false), input: macos::input(false) };
         let state = now();
         let mut asked = false;
@@ -138,7 +143,7 @@ pub fn request(input: bool) -> Result<(), Missing> {
         }
         let state = now();
         let outcome = state.require(input);
-        if outcome.is_err() && !asked {
+        if outcome.is_err() && !asked && !SETTINGS_SHOWN.swap(true, Ordering::Relaxed) {
             macos::open_settings(if state.screen { "Privacy_Accessibility" } else { "Privacy_ScreenCapture" });
         }
         outcome
@@ -155,8 +160,17 @@ mod tests {
     fn only_what_is_needed_is_reported_as_missing() {
         assert!(Permissions { screen: true, input: false }.require(false).is_ok());
         let missing = Permissions { screen: true, input: false }.require(true).unwrap_err().to_string();
-        assert!(missing.contains(INPUT_PANE) && !missing.contains(SCREEN_PANE), "{missing}");
+        assert!(missing.contains(&format!("para: {INPUT_PANE}. El de {SCREEN_PANE} ya está concedido.")), "{missing}");
         let both = Permissions { screen: false, input: false }.require(true).unwrap_err().to_string();
         assert!(both.contains(&format!("{SCREEN_PANE} y {INPUT_PANE}")), "{both}");
+        assert!(!both.contains("ya está concedido"), "{both}");
+    }
+
+    #[test]
+    fn what_is_already_granted_is_told_apart() {
+        let screen = Permissions { screen: false, input: true }.require(true).unwrap_err().to_string();
+        assert!(screen.contains(&format!("para: {SCREEN_PANE}. El de {INPUT_PANE} ya está concedido.")), "{screen}");
+        // La interfaz busca este texto para ofrecer el botón.
+        assert!(screen.contains("«Reabrir Nova»"), "{screen}");
     }
 }

@@ -42,6 +42,7 @@ import {
   Field,
   IconButton,
   inputClass,
+  ReopenButton,
   Section,
   Spinner,
   Toggle,
@@ -2395,6 +2396,8 @@ export function SettingsView() {
                         Ocultar captura
                       </Button>
                     )}
+
+                    <ReopenButton />
                   </div>
 
                   {preview && (

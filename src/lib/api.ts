@@ -44,6 +44,8 @@ export const api = {
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   /** Dirección aislada en la que ver una página generada. */
   previewPage: async (html: string) => convertFileSrc(await invoke<string>("preview_page", { html }), "artifact"),
+  /** Cierra Nova y la vuelve a abrir. Solo en el ordenador. */
+  reopenApp: () => invoke<void>("reopen_app"),
   /** Selector del sistema. Solo existe en el propio Nodo Cerebro. */
   pickPaths: (folders: boolean) => invoke<string[]>("pick_paths", { folders }),
   /** Devuelve el nombre con el que se ha guardado. */

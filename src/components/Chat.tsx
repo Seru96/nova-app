@@ -17,7 +17,7 @@ import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
-import { Button, IconButton } from "./ui";
+import { Button, IconButton, ReopenButton } from "./ui";
 
 const NO_MESSAGES: ChatMessage[] = [];
 
@@ -94,9 +94,10 @@ export function Chat() {
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
-            {messages.map((message) => (
+            {messages.map((message, index) => (
               <Message
                 key={message.id}
+                last={index === messages.length - 1}
                 message={message}
                 live={message.run_id !== null && activeRuns.includes(message.run_id)}
                 tree={message.role === "assistant" && message.run_id ? trees.get(message.run_id) : undefined}
@@ -114,7 +115,7 @@ export function Chat() {
   );
 }
 
-function Message({ message, live, tree }: { message: ChatMessage; live: boolean; tree?: TreeNode }) {
+function Message({ message, last, live, tree }: { message: ChatMessage; last: boolean; live: boolean; tree?: TreeNode }) {
   const parts = useMemo(() => grouped(segments(message.content)), [message.content]);
   if (message.role === "user") {
     return (
@@ -141,6 +142,7 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
         </p>
       )}
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
+      {last && message.error?.includes("«Reabrir Nova»") && <ReopenButton />}
       {isDeviceRun(message.run_id) && !live && (
         <p className="text-xs text-soft">Contestado por el modelo de Apple en el {deviceOfRun(message.run_id)}</p>
       )}
