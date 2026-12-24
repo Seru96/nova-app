@@ -6,88 +6,60 @@
 
 :root {
   color-scheme: light;
-  /* Mármol, pórfido y bronce. */
-  --page: #ebe9ea;
-  --side: #e1dddf;
-  --card: #f7f5f6;
-  --ink: #241a1f;
-  --soft: #62555c;
-  --line: #d0c9cd;
-  --hover: #ded8db;
+  /* Piedra y mármol. El pórfido, un rojo oscuro, queda para los detalles. */
+  --page: #edecea;
+  --side: #e1dfdc;
+  --card: #f8f8f6;
+  --ink: #201f20;
+  --soft: #5b5a5b;
+  --line: #cccbc8;
+  --hover: #d4d3d0;
   --accent: #6b1f3a;
-  --accent-ink: #f8eff1;
+  --fill: #6b1f3a;
+  --fill-ink: #f8eff1;
   --good: #2c6847;
   --bad: #b3261e;
   --warn: #7d4f00;
 
-  --dome: #dedadc;
-  --dome-line: #c3babf;
-  --dome-1: #cfc8cc;
-  --dome-2: #c0b7bc;
-  --dome-3: #aea3a9;
-  --dome-sun: #fbf8f4;
-  --oculus: #faf8f7;
-  --oculus-ink: #6b1f3a;
-  --stone: #f8f5f4;
-  --stone-shade: #c6bdc2;
-  --niche: #978990;
-  --rock: #cbc3c8;
-  --band: #e2ddde;
+  /* La portada. */
+  --floor: #cfcecb;
+  --path: #fbf9f4;
+  --stone: #f9f8f6;
+  --stone-shade: #c1bfbc;
+  --niche: #929090;
+  --rock: #c8c7c4;
+  --rock-edge: #a9a7a6;
+  --band: #e0dfdc;
+  --light: #fbfaf8;
+  --light-ink: #6b1f3a;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #181216;
-  --side: #120d10;
-  --card: #241b20;
-  --ink: #f1eae8;
-  --soft: #b6a7ad;
-  --line: #40333a;
-  --hover: #32272d;
-  --accent: #d8b06a;
-  --accent-ink: #231708;
+  --page: #161617;
+  --side: #1e1e20;
+  --card: #232325;
+  --ink: #eeedeb;
+  --soft: #adabaa;
+  --line: #3b3b3e;
+  --hover: #303033;
+  --accent: #d4627f;
+  --fill: #8a2b4a;
+  --fill-ink: #fcf0f3;
   --good: #86c49c;
   --bad: #f2958b;
   --warn: #e8b960;
 
-  --dome: #211a1e;
-  --dome-line: #3a2f35;
-  --dome-1: #1b1418;
-  --dome-2: #150f12;
-  --dome-3: #0e0a0c;
-  --dome-sun: #a8834a;
-  --oculus: #e9d9b8;
-  --oculus-ink: #2a101b;
-  --stone: #a07d4b;
-  --stone-shade: #56412b;
-  --niche: #2a1f1a;
-  --rock: #33272d;
-  --band: #1d1519;
-}
-
-/* La barra lateral es de pórfido en los dos temas. */
-.porphyry {
-  color-scheme: dark;
-  --page: #3b1526;
-  --side: #3b1526;
-  --card: #4a1f32;
-  --ink: #f6ebec;
-  --soft: #cdb0b9;
-  --line: #5e3144;
-  --hover: #532639;
-  --accent: #dcb673;
-  --accent-ink: #2a101b;
-  --good: #8fcca5;
-  --bad: #ffaca3;
-  --warn: #ecc274;
-  color: var(--ink);
-}
-:root[data-theme="dark"] .porphyry {
-  --page: #2a0f1b;
-  --side: #2a0f1b;
-  --card: #371726;
-  --line: #4a2435;
-  --hover: #431d2e;
+  --floor: #1c1c1e;
+  --path: #54524f;
+  --stone: #8b8882;
+  --stone-shade: #4b4947;
+  --niche: #232224;
+  --rock: #303032;
+  --rock-edge: #0c0c0d;
+  --band: #1b1b1d;
+  --light: #ece6da;
+  --light-ink: #6b1f3a;
 }
 
 @theme inline {
@@ -99,7 +71,8 @@
   --color-line: var(--line);
   --color-hover: var(--hover);
   --color-accent: var(--accent);
-  --color-accent-ink: var(--accent-ink);
+  --color-fill: var(--fill);
+  --color-fill-ink: var(--fill-ink);
   --color-good: var(--good);
   --color-bad: var(--bad);
   --color-warn: var(--warn);

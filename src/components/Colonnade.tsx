@@ -50,10 +50,10 @@ export function Colonnade({ className }: { className?: string }) {
       </defs>
       <g clipPath="url(#colonnade-floor)">
         <g transform={`translate(0 ${EYE})`}>
-          <path d={strip([-330, BASE], [330, BASE])} fill="var(--dome-1)" />
-          <path d={strip([-105, BASE], [105, BASE])} fill="var(--dome-sun)" opacity={0.75} />
+          <path d={strip([-330, BASE], [330, BASE])} fill="var(--floor)" />
+          <path d={strip([-105, BASE], [105, BASE])} fill="var(--path)" />
           <circle r={66} fill="var(--stone)" />
-          <circle r={60} fill="var(--oculus)" />
+          <circle r={60} fill="var(--light)" />
           <Bird x={0} y={0} size={88} stroke={11} />
           {[1, -1].map((side) => (
             <g key={side} transform={`scale(${side} 1)`}>

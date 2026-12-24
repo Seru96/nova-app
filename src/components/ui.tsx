@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { useStore } from "../store";
 
 const variants = {
-  primary: "bg-accent text-accent-ink hover:opacity-90",
+  primary: "bg-fill text-fill-ink hover:opacity-90",
   secondary: "border border-line bg-card hover:bg-hover",
   ghost: "text-soft hover:bg-hover hover:text-ink",
   danger: "border border-line bg-card text-bad hover:bg-hover",

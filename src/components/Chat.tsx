@@ -225,7 +225,7 @@ function Screen({ frame }: { frame: ComputerFrame }) {
         <img src={`data:image/jpeg;base64,${frame.jpeg_base64}`} alt="Pantalla del ordenador" className="block w-full" />
         {frame.mark && (
           <span
-            className="absolute size-6 -translate-1/2 rounded-full border-2 border-white bg-accent/50"
+            className="absolute size-6 -translate-1/2 rounded-full border-2 border-white bg-fill/50"
             style={{ left: `${frame.mark[0] / 10}%`, top: `${frame.mark[1] / 10}%` }}
           />
         )}
@@ -488,7 +488,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               type="submit"
               aria-label="Enviar"
               disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || problem !== null}
-              className="grid size-10 place-items-center rounded-full bg-accent text-accent-ink disabled:opacity-40"
+              className="grid size-10 place-items-center rounded-full bg-fill text-fill-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
             </button>

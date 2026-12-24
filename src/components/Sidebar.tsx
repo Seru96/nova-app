@@ -41,7 +41,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   };
 
   return (
-    <nav aria-label="Principal" className="safe-top safe-bottom flex h-full flex-col porphyry bg-side">
+    <nav aria-label="Principal" className="safe-top safe-bottom flex h-full flex-col border-r border-line bg-side">
       <div className="space-y-0.5 p-3">
         <p className="flex items-center gap-3 px-3 pt-2 pb-5 font-serif text-2xl tracking-[0.16em] uppercase">
           <Logo stroke={18} className="size-8 text-accent" />
@@ -53,7 +53,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         <Item icon={<Torch size={20} aria-hidden />} active={view === "proactive"} onClick={go(() => setView("proactive"))}>
           Centro Proactivo
           {pending > 0 && (
-            <span className="ml-auto rounded-full bg-accent px-2 text-xs leading-5 font-semibold text-accent-ink" aria-label={`${pending} avisos pendientes`}>
+            <span className="ml-auto rounded-full bg-fill px-2 text-xs leading-5 font-semibold text-fill-ink" aria-label={`${pending} avisos pendientes`}>
               {pending}
             </span>
           )}

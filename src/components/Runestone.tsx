@@ -31,10 +31,10 @@ export function Runestone({ className }: { className?: string }) {
   return (
     <svg viewBox="-330 -262 660 620" className={className} aria-hidden>
       {/* La piedra, su canto en sombra y la cara iluminada. */}
-      <path d="M-222 352L-232 120L-222-40L-168-160L-74-222L42-230L150-184L216-84L236 60L230 220L240 352Z" fill="var(--dome-3)" />
+      <path d="M-222 352L-232 120L-222-40L-168-160L-74-222L42-230L150-184L216-84L236 60L230 220L240 352Z" fill="var(--rock-edge)" />
       <path d="M-222 352L-232 120L-222-40L-168-160L-74-222L36-226L138-180L204-82L222 60L216 220L224 352Z" fill="var(--rock)" />
-      <path d="M-222 352L-232 120L-222-40L-168-160L-74-222L36-226L-60-206L-154-146L-206-34L-216 120L-208 352Z" fill="var(--dome-sun)" opacity={0.55} />
-      <path d="M-320 352H320" stroke="var(--dome-line)" strokeWidth={3} />
+      <path d="M-222 352L-232 120L-222-40L-168-160L-74-222L36-226L-60-206L-154-146L-206-34L-216 120L-208 352Z" fill="var(--stone)" opacity={0.55} />
+      <path d="M-320 352H320" stroke="var(--line)" strokeWidth={3} />
       <path d={arch(RADIUS)} fill="none" stroke="var(--band)" strokeWidth={BAND * 2} />
       <path d={`${arch(RADIUS + BAND)}H${RADIUS - BAND}V0A${RADIUS - BAND} ${RADIUS - BAND} 0 0 0 ${BAND - RADIUS} 0V${SIDE}Z`} fill="none" stroke="var(--accent)" strokeWidth={3} />
       {RUNES.map((d, index) => {
@@ -50,8 +50,8 @@ export function Runestone({ className }: { className?: string }) {
           />
         );
       })}
-      <circle cy={78} r={98} fill="var(--dome-3)" />
-      <circle cy={78} r={90} fill="var(--oculus)" />
+      <circle cy={78} r={98} fill="var(--rock-edge)" />
+      <circle cy={78} r={90} fill="var(--light)" />
       <Bird x={0} y={78} size={122} />
     </svg>
   );
