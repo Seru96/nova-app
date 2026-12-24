@@ -1,0 +1,690 @@
+//! Servidor del Nodo Cerebro: REST, WebSocket y SSE con token.
+//!
+//! Escucha siempre en `localhost` y, si se permite, en la IP de Tailscale o en
+//! la red local.
+
+use crate::brain::Brain;
+use crate::client::is_tailscale;
+use crate::mobile_bridge::Bridge;
+use crate::models::Models;
+use crate::protocol::*;
+use crate::secrets::Secrets;
+use crate::settings::{ServerSettings, Settings};
+use anyhow::{Context, Result};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+const SERVER_TOKEN: &str = "server_token";
+/// Tailscale puede conectarse después que Nova, o cambiar de red.
+const RECHECK: Duration = Duration::from_secs(20);
+
+/// Claves que se pueden escribir desde Ajustes. Ninguna se puede leer.
+pub const WRITABLE_SECRETS: &[&str] = &[
+    "claude_api_key", "openai_api_key", "gemini_api_key", "google_client_secret", "telegram_bot_token", "ntfy_token",
+];
+
+/// Compara sin revelar por el tiempo cuánto coincide.
+pub fn same_secret(expected: &str, given: &str) -> bool {
+    let (expected, given) = (Sha256::digest(expected.as_bytes()), Sha256::digest(given.as_bytes()));
+    expected.iter().zip(given.iter()).fold(0_u8, |difference, (a, b)| difference | (a ^ b)) == 0
+}
+
+fn new_token() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+}
+
+pub struct Server {
+    pub brain: Arc<Brain>,
+    pub bridge: Arc<Bridge>,
+    pub models: Arc<Models>,
+    token: watch::Sender<String>,
+    /// Direcciones en las que se está escuchando.
+    listening: watch::Sender<Vec<SocketAddr>>,
+}
+
+impl Server {
+    pub fn new(brain: Arc<Brain>, bridge: Arc<Bridge>, models: Arc<Models>) -> Result<Arc<Self>> {
+        let token = load_token(&brain.secrets)?;
+        Ok(Arc::new(Self {
+            brain,
+            bridge,
+            models,
+            token: watch::Sender::new(token),
+            listening: watch::Sender::new(Vec::new()),
+        }))
+    }
+
+    pub fn token(&self) -> String {
+        self.token.borrow().clone()
+    }
+
+    /// Cambia el token y expulsa a los clientes que usaban el anterior.
+    pub fn rotate_token(&self) -> Result<String> {
+        let token = new_token();
+        self.brain.secrets.set(SERVER_TOKEN, &token)?;
+        self.token.send_replace(token.clone());
+        Ok(token)
+    }
+
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.listening.borrow().clone()
+    }
+
+    /// Mantiene abiertas las direcciones que piden los ajustes.
+    pub async fn run(self: Arc<Self>, stop: CancellationToken) {
+        let app = router(Arc::clone(&self));
+        let mut config = self.brain.config_version.subscribe();
+        let mut open: HashMap<SocketAddr, CancellationToken> = HashMap::new();
+        let mut complained = false;
+        loop {
+            config.mark_unchanged();
+            let wanted = wanted_addresses(&self.brain.settings().server);
+            open.retain(|address, listener| {
+                let keep = wanted.contains(address) && !listener.is_cancelled();
+                if !keep {
+                    listener.cancel();
+                }
+                keep
+            });
+            for address in wanted {
+                if open.contains_key(&address) {
+                    continue;
+                }
+                match tokio::net::TcpListener::bind(address).await {
+                    Ok(listener) => {
+                        let closed = stop.child_token();
+                        open.insert(address, closed.clone());
+                        let app = app.clone();
+                        tokio::spawn(async move {
+                            let until = closed.clone();
+                            let served =
+                                axum::serve(listener, app).with_graceful_shutdown(until.cancelled_owned()).await;
+                            if let Err(error) = served {
+                                tracing::error!(%error, %address, "el servidor se ha detenido");
+                            }
+                            closed.cancel();
+                        });
+                        tracing::info!(%address, "escuchando");
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, %address, "no se puede escuchar");
+                        if address.ip().is_loopback() && !complained {
+                            complained = true;
+                            self.brain.notice(
+                                NoticeLevel::Error,
+                                format!("El puerto {} está ocupado. Elige otro en Ajustes › Conexión.", address.port()),
+                            );
+                        }
+                    }
+                }
+            }
+            let mut current: Vec<SocketAddr> = open.keys().copied().collect();
+            current.sort();
+            self.listening.send_if_modified(|known| {
+                let changed = *known != current;
+                *known = current;
+                changed
+            });
+            tokio::select! {
+                _ = tokio::time::sleep(RECHECK) => {}
+                _ = config.changed() => {}
+                _ = stop.cancelled() => return,
+            }
+        }
+    }
+
+    /// Espera a que el servidor local acepte conexiones.
+    pub async fn wait_ready(&self) -> Result<SocketAddr> {
+        let mut listening = self.listening.subscribe();
+        let ready = async {
+            loop {
+                if let Some(address) = listening.borrow_and_update().iter().find(|a| a.ip().is_loopback()) {
+                    return anyhow::Ok(*address);
+                }
+                listening.changed().await?;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), ready).await.context("El Nodo Cerebro no ha arrancado.")?
+    }
+}
+
+fn load_token(secrets: &Secrets) -> Result<String> {
+    if let Some(token) = secrets.get(SERVER_TOKEN)?.filter(|token| token.len() >= 32) {
+        return Ok(token);
+    }
+    let token = new_token();
+    secrets.set(SERVER_TOKEN, &token)?;
+    Ok(token)
+}
+
+fn local_addresses() -> Vec<IpAddr> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|interface| !interface.is_loopback())
+        .map(|interface| interface.ip())
+        .collect()
+}
+
+pub fn tailscale_address() -> Option<IpAddr> {
+    let mut addresses: Vec<IpAddr> = local_addresses().into_iter().filter(|ip| is_tailscale(*ip)).collect();
+    addresses.sort();
+    addresses.into_iter().next()
+}
+
+fn wanted_addresses(settings: &ServerSettings) -> Vec<SocketAddr> {
+    let mut addresses = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    for ip in local_addresses() {
+        let private_v4 = matches!(ip, IpAddr::V4(v4) if v4.is_private());
+        if (settings.expose_tailscale && is_tailscale(ip)) || (settings.expose_lan && private_v4) {
+            addresses.push(ip);
+        }
+    }
+    addresses.into_iter().map(|ip| SocketAddr::new(ip, settings.port)).collect()
+}
+
+/// Dirección que puede abrir el móvil, si la hay.
+pub fn public_url(settings: &ServerSettings) -> Option<String> {
+    let tailscale = tailscale_address().filter(|_| settings.expose_tailscale);
+    let lan = || local_addresses().into_iter().find(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private()));
+    let ip = tailscale.or_else(|| if settings.expose_lan { lan() } else { None })?;
+    Some(format!("http://{}", SocketAddr::new(ip, settings.port)))
+}
+
+// ------------------------------------------------------------------- Rutas ---
+
+struct ApiError(StatusCode, String);
+
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        Self(StatusCode::BAD_REQUEST, format!("{error:#}"))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type Api<T> = std::result::Result<T, ApiError>;
+type App = State<Arc<Server>>;
+
+pub fn router(server: Arc<Server>) -> Router {
+    let api = Router::new()
+        .route("/status", get(status))
+        .route("/snapshot", get(snapshot))
+        .route("/ws", get(websocket))
+        .route("/events", get(events))
+        .route("/messages", post(message))
+        .route("/conversations/{id}", get(conversation).delete(delete_conversation))
+        .route("/settings", get(read_settings).put(write_settings))
+        .route("/secrets/{name}", put(write_secret))
+        .route("/accounts/{id}", delete(delete_account))
+        .route("/accounts/{provider}/connect", post(connect_account))
+        .route("/models", get(list_models))
+        .route("/models/{id}", post(install_model).delete(cancel_model))
+        .route("/memories", get(list_memories).post(add_memory))
+        .route("/memories/{id}", delete(delete_memory))
+        .route("/telegram/pair", post(pair_telegram))
+        .route("/notifications/test", post(test_notifications))
+        .route("/watcher/run", post(run_watcher))
+        .route("/computer/preview", post(preview_screen))
+        .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&server), authorize))
+        .layer(DefaultBodyLimit::max(2_000_000));
+    Router::new()
+        .nest("/api/v1", api)
+        .route("/open/{id}", get(open_in_app))
+        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "No existe esa ruta.".into()) })
+        .with_state(server)
+}
+
+async fn authorize(State(server): App, headers: HeaderMap, request: Request, next: Next) -> Response {
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let expected = server.token();
+    if given.is_some_and(|given| same_secret(&expected, given)) {
+        return next.run(request).await;
+    }
+    // Frena los intentos de adivinar el token.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    ApiError(StatusCode::UNAUTHORIZED, "Token no válido.".into()).into_response()
+}
+
+async fn status(State(server): App) -> Json<Value> {
+    let settings = server.brain.settings();
+    Json(json!({
+        "name": crate::brain::node_name(&settings),
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol_version": PROTOCOL_VERSION,
+        "platform": std::env::consts::OS,
+        "engine": server.brain.engines.status(),
+    }))
+}
+
+async fn snapshot(State(server): App) -> Api<Json<Snapshot>> {
+    Ok(Json(server.brain.snapshot()?))
+}
+
+/// La misma mensajería del WebSocket, para quien solo pueda hacer peticiones.
+async fn message(State(server): App, Json(message): Json<ClientMessage>) -> Api<Json<Value>> {
+    if let ClientMessage::SendChat { conversation_id, text, mode } = message {
+        let id = server.brain.send_chat(conversation_id, &text, mode)?;
+        return Ok(Json(json!({ "conversation_id": id })));
+    }
+    server.brain.handle(message).await?;
+    Ok(Json(json!({})))
+}
+
+async fn conversation(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    let store = &server.brain.store;
+    let Some(conversation) = store.conversation(&id)? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Esa conversación ya no existe.".into()));
+    };
+    Ok(Json(json!({
+        "conversation": conversation,
+        "messages": store.messages(&id)?,
+        "artifacts": store.artifacts(&id)?,
+        "nodes": store.nodes_of_conversation(&id)?,
+    })))
+}
+
+async fn delete_conversation(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    server.brain.handle(ClientMessage::DeleteConversation { conversation_id: id }).await?;
+    Ok(Json(json!({})))
+}
+
+async fn read_settings(State(server): App) -> Api<Json<Value>> {
+    let secrets: HashMap<&str, bool> = WRITABLE_SECRETS
+        .iter()
+        .map(|name| Ok((*name, server.brain.secrets.get(name)?.is_some_and(|value| !value.is_empty()))))
+        .collect::<Result<_>>()?;
+    let settings = server.brain.settings();
+    Ok(Json(json!({
+        "settings": settings,
+        "secrets": secrets,
+        "workspace": settings.workspace(&server.brain.data_dir),
+        "platform": std::env::consts::OS,
+        "public_url": public_url(&settings.server),
+        "local_engine": cfg!(feature = "local-llm"),
+    })))
+}
+
+async fn write_settings(State(server): App, Json(settings): Json<Settings>) -> Api<Json<Value>> {
+    server.brain.save_settings(settings)?;
+    read_settings(State(server)).await
+}
+
+#[derive(Deserialize)]
+struct SecretValue {
+    value: String,
+}
+
+async fn write_secret(
+    State(server): App,
+    Path(name): Path<String>,
+    Json(secret): Json<SecretValue>,
+) -> Api<Json<Value>> {
+    if !WRITABLE_SECRETS.contains(&name.as_str()) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Esa clave no existe.".into()));
+    }
+    let value = secret.value.trim();
+    if value.is_empty() {
+        server.brain.secrets.delete(&name)?;
+    } else {
+        server.brain.secrets.set(&name, value)?;
+    }
+    server.brain.config_changed();
+    Ok(Json(json!({ "saved": !value.is_empty() })))
+}
+
+async fn connect_account(State(server): App, Path(provider): Path<String>) -> Api<Json<Value>> {
+    let kind = match provider.as_str() {
+        "gmail" => EmailProviderKind::Gmail,
+        "outlook" => EmailProviderKind::Outlook,
+        _ => return Err(ApiError(StatusCode::NOT_FOUND, "Proveedor desconocido.".into())),
+    };
+    let url = server.brain.connect_account(kind).await?;
+    // La vuelta del inicio de sesión llega a `localhost`, así que tiene que
+    // abrirse en este equipo aunque lo pida el móvil.
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
+        .map_err(|error| anyhow::anyhow!("no se pudo abrir el navegador: {error}"))?;
+    Ok(Json(json!({})))
+}
+
+async fn delete_account(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    server.brain.remove_account(&id)?;
+    Ok(Json(json!({})))
+}
+
+async fn list_models(State(server): App) -> Api<impl IntoResponse> {
+    Ok(Json(server.models.list()?))
+}
+
+async fn install_model(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    server.models.install(&id)?;
+    Ok(Json(json!({})))
+}
+
+async fn cancel_model(State(server): App, Path(id): Path<String>) -> Json<Value> {
+    server.models.cancel(&id);
+    Json(json!({}))
+}
+
+async fn list_memories(State(server): App) -> Api<impl IntoResponse> {
+    Ok(Json(server.brain.store.memories()?))
+}
+
+#[derive(Deserialize)]
+struct NewMemory {
+    text: String,
+}
+
+async fn add_memory(State(server): App, Json(memory): Json<NewMemory>) -> Api<Json<Value>> {
+    server.brain.remember(&memory.text).await?;
+    Ok(Json(json!({})))
+}
+
+async fn delete_memory(State(server): App, Path(id): Path<i64>) -> Api<Json<Value>> {
+    server.brain.store.delete_memory(id)?;
+    Ok(Json(json!({})))
+}
+
+async fn pair_telegram(State(server): App) -> Api<impl IntoResponse> {
+    Ok(Json(server.bridge.start_pairing().await?))
+}
+
+async fn test_notifications(State(server): App) -> Api<Json<Value>> {
+    server.bridge.test().await?;
+    Ok(Json(json!({})))
+}
+
+async fn run_watcher(State(server): App) -> Api<Json<Value>> {
+    if !server.brain.settings().watcher.enabled {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "La vigilancia está desactivada en Ajustes › Correo.".into()));
+    }
+    server.brain.check_mail.notify_one();
+    Ok(Json(json!({})))
+}
+
+async fn preview_screen(State(server): App) -> Api<Json<Value>> {
+    let settings = server.brain.settings().computer;
+    let image = server.brain.computer.preview(&settings).await?;
+    Ok(Json(json!({ "jpeg_base64": image })))
+}
+
+/// Telegram solo admite enlaces http: esta página salta a la app.
+async fn open_in_app(Path(id): Path<String>) -> Response {
+    // Solo identificadores propios: el valor acaba dentro del HTML.
+    let Ok(id) = id.parse::<uuid::Uuid>() else {
+        return ApiError(StatusCode::NOT_FOUND, "Enlace no válido.".into()).into_response();
+    };
+    let page = format!(
+        "<!doctype html><html lang=es><meta charset=utf-8><meta name=viewport content='width=device-width'>\
+         <title>Nova</title><meta http-equiv=refresh content='0;url=nova://alert/{id}'>\
+         <body style='font:18px system-ui;display:grid;place-items:center;height:90vh'>\
+         <a href='nova://alert/{id}'>Abrir en Nova</a>"
+    );
+    ([(header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'")], Html(page)).into_response()
+}
+
+// ----------------------------------------------------------------- Eventos ---
+
+fn full_state(brain: &Brain) -> ServerEvent {
+    match brain.snapshot() {
+        Ok(snapshot) => ServerEvent::Snapshot { snapshot: Box::new(snapshot) },
+        Err(error) => ServerEvent::Notice {
+            level: NoticeLevel::Error,
+            message: format!("No se pudo leer el estado: {error:#}"),
+        },
+    }
+}
+
+async fn events(State(server): App) -> Sse<impl futures_util::Stream<Item = Result<Event, axum::Error>>> {
+    let mut token = server.token.subscribe();
+    let stream = async_stream::stream! {
+        // Primero la suscripción y luego el estado: así no se pierde nada.
+        let mut events = server.brain.subscribe();
+        yield Event::default().json_data(full_state(&server.brain));
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Ok(event) => yield Event::default().json_data(event),
+                    Err(RecvError::Lagged(_)) => yield Event::default().json_data(full_state(&server.brain)),
+                    Err(RecvError::Closed) => break,
+                },
+                _ = token.changed() => break,
+            }
+        }
+    };
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn websocket(State(server): App, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.max_message_size(2_000_000).on_upgrade(move |socket| serve_socket(server, socket))
+}
+
+async fn send(socket: &mut WebSocket, event: &ServerEvent) -> Result<()> {
+    // Un móvil sin cobertura no debe retener la conexión para siempre.
+    tokio::time::timeout(Duration::from_secs(20), socket.send(Message::text(serde_json::to_string(event)?)))
+        .await
+        .context("el cliente no recibe")??;
+    Ok(())
+}
+
+async fn serve_socket(server: Arc<Server>, mut socket: WebSocket) {
+    if let Err(error) = socket_loop(&server, &mut socket).await {
+        tracing::debug!(%error, "cliente desconectado");
+    }
+}
+
+async fn socket_loop(server: &Arc<Server>, socket: &mut WebSocket) -> Result<()> {
+    let mut token = server.token.subscribe();
+    let mut events = server.brain.subscribe();
+    send(socket, &full_state(&server.brain)).await?;
+    // Las respuestas que solo interesan a este cliente.
+    let (own, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => send(socket, &event).await?,
+                Err(RecvError::Lagged(_)) => send(socket, &full_state(&server.brain)).await?,
+                Err(RecvError::Closed) => return Ok(()),
+            },
+            Some(reply) = replies.recv() => send(socket, &reply).await?,
+            _ = token.changed() => {
+                socket.send(Message::Close(None)).await?;
+                return Ok(());
+            }
+            incoming = tokio::time::timeout(Duration::from_secs(90), socket.recv()) => {
+                let text = match incoming.context("cliente sin actividad")? {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => return Err(error.into()),
+                };
+                match serde_json::from_str(&text) {
+                    Ok(ClientMessage::Ping) => send(socket, &ServerEvent::Pong).await?,
+                    Ok(ClientMessage::Sync) => send(socket, &full_state(&server.brain)).await?,
+                    Ok(message) => {
+                        let (brain, own) = (Arc::clone(&server.brain), own.clone());
+                        tokio::spawn(async move {
+                            if let Err(error) = brain.handle(message).await {
+                                // Si ya se ha ido, no hay a quién contárselo.
+                                let _ = own.send(ServerEvent::Notice {
+                                    level: NoticeLevel::Error,
+                                    message: format!("{error:#}"),
+                                });
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        send(socket, &ServerEvent::Notice {
+                            level: NoticeLevel::Error,
+                            message: format!("Mensaje no reconocido: {error}"),
+                        })
+                        .await?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::testing::TestBrain;
+    use crate::client::{ClientSink, ConnectionMode, ConnectionState, RemoteClient};
+    use tokio::sync::mpsc;
+
+    struct Channel {
+        events: mpsc::UnboundedSender<Value>,
+        states: mpsc::UnboundedSender<ConnectionState>,
+    }
+
+    impl ClientSink for Channel {
+        fn event(&self, event: Value) {
+            self.events.send(event).unwrap();
+        }
+        fn connection(&self, state: ConnectionState) {
+            self.states.send(state).unwrap();
+        }
+    }
+
+    async fn start(test: &TestBrain) -> (Arc<Server>, String) {
+        let brain = &test.brain;
+        let server =
+            Server::new(Arc::clone(brain), Bridge::new(Arc::clone(brain)), Models::new(Arc::clone(brain))).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = router(Arc::clone(&server));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (server, url)
+    }
+
+    async fn next(events: &mut mpsc::UnboundedReceiver<Value>, kind: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event["type"] == kind {
+                    return event;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no ha llegado {kind}"))
+    }
+
+    #[tokio::test]
+    async fn everything_but_the_link_page_needs_the_token() {
+        let test = TestBrain::new(&[]);
+        let (server, url) = start(&test).await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in ["status", "snapshot", "settings", "ws", "events", "models"] {
+            let response = http.get(format!("{url}/api/v1/{path}")).bearer_auth("otro").send().await.unwrap();
+            assert_eq!(response.status(), 401, "{path}");
+        }
+        let good = http.get(format!("{url}/api/v1/status")).bearer_auth(server.token()).send().await.unwrap();
+        assert_eq!(good.status(), 200);
+        let page = http.get(format!("{url}/open/<script>")).send().await.unwrap();
+        assert_eq!(page.status(), 404);
+        let page = http.get(format!("{url}/open/{}", new_id())).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains("nova://alert/"));
+    }
+
+    #[tokio::test]
+    async fn secrets_are_written_but_never_read() {
+        let test = TestBrain::new(&[]);
+        let (server, url) = start(&test).await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let write = |name: &str| {
+            http.put(format!("{url}/api/v1/secrets/{name}"))
+                .bearer_auth(server.token())
+                .json(&json!({ "value": "clave-secreta" }))
+                .send()
+        };
+        assert_eq!(write("claude_api_key").await.unwrap().status(), 200);
+        assert_eq!(write("server_token").await.unwrap().status(), 404);
+        let settings =
+            http.get(format!("{url}/api/v1/settings")).bearer_auth(server.token()).send().await.unwrap();
+        let text = settings.text().await.unwrap();
+        assert!(text.contains("\"claude_api_key\":true") && !text.contains("clave-secreta"));
+    }
+
+    #[tokio::test]
+    async fn the_real_client_chats_end_to_end() {
+        let test = TestBrain::new(&["Hola, Sergio.", r#"{"thought":"","action":"finish","args":{"result":"Listo"}}"#]);
+        let (server, url) = start(&test).await;
+        let (events, mut received) = mpsc::unbounded_channel();
+        let (states, mut changes) = mpsc::unbounded_channel();
+        let client = Arc::new(
+            RemoteClient::new(
+                Arc::new(Secrets::in_memory()),
+                test.folder.path().join("conexion.json"),
+                Arc::new(Channel { events, states }),
+            )
+            .unwrap(),
+        );
+        assert!(client.connect(ConnectionMode::Remote, &url, "mal").await.is_err());
+        client.connect(ConnectionMode::Remote, &url, &server.token()).await.unwrap();
+        next(&mut received, "snapshot").await;
+
+        client.send(json!({ "type": "send_chat", "text": "hola", "mode": "chat" })).unwrap();
+        let mut streamed = String::new();
+        let run = loop {
+            let event = received.recv().await.unwrap();
+            match event["type"].as_str().unwrap() {
+                "token_delta" => streamed.push_str(event["delta"].as_str().unwrap()),
+                "run_finished" => break event,
+                _ => {}
+            }
+        };
+        assert_eq!(streamed, "Hola, Sergio.");
+        assert_eq!(run["status"], "succeeded");
+
+        client.send(json!({ "type": "resolve_alert", "alert_id": "x", "action": "ignore" })).unwrap();
+        assert!(next(&mut received, "notice").await["message"].as_str().unwrap().contains("resuelto"));
+
+        let conversations = client.request("GET", "snapshot", None).await.unwrap()["conversations"].clone();
+        let id = conversations[0]["id"].as_str().unwrap();
+        let detail = client.request("GET", &format!("conversations/{id}"), None).await.unwrap();
+        assert_eq!(detail["messages"][1]["content"], "Hola, Sergio.");
+        assert!(client.request("GET", "../../open/x", None).await.is_err());
+
+        // Al cambiar el token, el cliente queda fuera y lo sabe.
+        server.rotate_token().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(changes.recv().await.unwrap(), ConnectionState::Rejected) {}
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn only_local_addresses_are_open_by_default() {
+        let closed = ServerSettings { expose_tailscale: false, ..ServerSettings::default() };
+        assert_eq!(wanted_addresses(&closed), ["127.0.0.1:8787".parse().unwrap()]);
+        assert!(public_url(&closed).is_none());
+        assert!(same_secret("abc", "abc") && !same_secret("abc", "abd") && !same_secret("abc", ""));
+    }
+}

@@ -1,0 +1,411 @@
+//! Protocolo compartido entre el Nodo Cerebro y sus clientes.
+//!
+//! Todo lo que viaja por WebSocket, SSE o REST está definido aquí. El módulo
+//! se compila igual en escritorio y en iOS; `src/lib/protocol.ts` es su espejo
+//! en TypeScript.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_PORT: u16 = 8787;
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+// --------------------------------------------------------------- Mensajes ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMode {
+    /// Respuesta directa del modelo.
+    Chat,
+    /// El texto es un objetivo y lo resuelve el motor recursivo.
+    Agent,
+}
+
+/// Lo que un cliente pide al Nodo Cerebro.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Ping,
+    /// Pide de nuevo el estado completo.
+    Sync,
+    SendChat {
+        #[serde(default)]
+        conversation_id: Option<String>,
+        text: String,
+        mode: ChatMode,
+    },
+    CancelRun {
+        run_id: String,
+    },
+    AnswerIntervention {
+        intervention_id: String,
+        answer: InterventionAnswer,
+    },
+    ResolveAlert {
+        alert_id: String,
+        action: AlertAction,
+        #[serde(default)]
+        draft: Option<String>,
+    },
+    DeleteConversation {
+        conversation_id: String,
+    },
+    /// Parada inmediata del control de ratón y teclado.
+    StopComputer,
+}
+
+/// Lo que el Nodo Cerebro cuenta a todos los clientes conectados.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEvent {
+    Pong,
+    Snapshot { snapshot: Box<Snapshot> },
+    ConversationUpserted { conversation: Conversation },
+    ConversationDeleted { conversation_id: String },
+    MessageStarted { message: ChatMessage },
+    TokenDelta { conversation_id: String, message_id: String, delta: String },
+    MessageCompleted { message: ChatMessage },
+    ArtifactStarted { artifact: Artifact },
+    ArtifactDelta { artifact_id: String, delta: String },
+    ArtifactCompleted { artifact: Artifact },
+    AgentNodeUpdated { node: AgentNode },
+    RunFinished { run_id: String, status: AgentStatus },
+    InterventionRequested { intervention: Intervention },
+    InterventionResolved { intervention_id: String },
+    AlertUpserted { alert: ProactiveAlert },
+    EngineStatus { status: EngineStatus },
+    WatcherStatus { status: WatcherStatus },
+    AccountsChanged { accounts: Vec<EmailAccount> },
+    DownloadProgress { download: DownloadProgress },
+    ComputerFrame { frame: ComputerFrame },
+    Notice { level: NoticeLevel, message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Error,
+}
+
+/// Estado completo que recibe un cliente al conectarse.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub protocol_version: u32,
+    pub node_name: String,
+    pub conversations: Vec<Conversation>,
+    pub nodes: Vec<AgentNode>,
+    pub interventions: Vec<Intervention>,
+    pub alerts: Vec<ProactiveAlert>,
+    pub accounts: Vec<EmailAccount>,
+    pub engine: EngineStatus,
+    pub watcher: WatcherStatus,
+    pub active_runs: Vec<String>,
+}
+
+// ------------------------------------------------------------------- Chat ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: Role,
+    /// Los artefactos aparecen como `[[artifact:ID]]` dentro del texto.
+    pub content: String,
+    pub run_id: Option<String>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Code,
+    Document,
+    Html,
+    Email,
+    Diagram,
+}
+
+impl ArtifactKind {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "code" | "codigo" | "código" => Self::Code,
+            "html" => Self::Html,
+            "email" | "correo" => Self::Email,
+            "diagram" | "diagrama" | "svg" | "esquema" => Self::Diagram,
+            _ => Self::Document,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: String,
+    pub conversation_id: String,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub language: Option<String>,
+    pub content: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+// ----------------------------------------------------------------- Agentes ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    Running,
+    WaitingUser,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl AgentStatus {
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Un nodo del árbol recursivo: un objetivo y los pasos dados para cumplirlo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentNode {
+    pub id: String,
+    pub run_id: String,
+    pub parent_id: Option<String>,
+    pub conversation_id: String,
+    pub depth: u32,
+    pub goal: String,
+    pub status: AgentStatus,
+    pub engine: String,
+    pub steps: Vec<AgentStep>,
+    pub result: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStep {
+    pub thought: String,
+    pub tool: String,
+    /// Argumentos en una línea, listos para mostrar.
+    pub input: String,
+    /// Salida recortada. `None` mientras la herramienta sigue en marcha.
+    pub output: Option<String>,
+    pub ok: Option<bool>,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterventionKind {
+    /// El agente tiene una duda y espera texto.
+    Question,
+    /// El agente quiere hacer algo delicado y espera un sí o un no.
+    Approval,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Intervention {
+    pub id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub conversation_id: String,
+    pub kind: InterventionKind,
+    pub question: String,
+    /// Comando, correo o acción exacta que se va a ejecutar.
+    pub detail: Option<String>,
+    pub options: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InterventionAnswer {
+    Approve,
+    Reject {
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    Text {
+        text: String,
+    },
+}
+
+// --------------------------------------------------------------- Proactivo ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailProviderKind {
+    Gmail,
+    Outlook,
+}
+
+impl EmailProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gmail => "gmail",
+            Self::Outlook => "outlook",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailAccount {
+    pub id: String,
+    pub provider: EmailProviderKind,
+    pub email: String,
+    pub last_sync: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertKind {
+    Unanswered,
+    Critical,
+    Delivery,
+    Promotion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertStatus {
+    Pending,
+    Sending,
+    Sent,
+    Drafted,
+    Ignored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertAction {
+    /// Envía el borrador tal cual (o con el texto editado).
+    ApproveAndSend,
+    /// Guarda el borrador en el buzón sin enviarlo.
+    SaveDraft,
+    Ignore,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProactiveAlert {
+    pub id: String,
+    pub kind: AlertKind,
+    pub status: AlertStatus,
+    pub title: String,
+    pub summary: String,
+    pub account_id: String,
+    pub account_email: String,
+    pub from: String,
+    pub reply_to: String,
+    pub subject: String,
+    pub message_id: String,
+    pub thread_id: String,
+    pub draft: Option<String>,
+    pub error: Option<String>,
+    pub received_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+// ------------------------------------------------------------------ Estado ---
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineState {
+    /// No hay modelo local ni API configurada.
+    #[default]
+    Unconfigured,
+    /// Configurado, sin ocupar memoria.
+    Idle,
+    Loading,
+    Ready,
+    Generating,
+    Error,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EngineStatus {
+    pub state: EngineState,
+    pub engine: String,
+    pub vision: bool,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatcherStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub last_run: Option<DateTime<Utc>>,
+    pub pending_triage: u32,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadProgress {
+    pub id: String,
+    pub file: String,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+/// Última captura vista por el agente, reducida para los clientes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputerFrame {
+    pub run_id: String,
+    pub jpeg_base64: String,
+    /// Punto de la acción en la rejilla 0–1000, si la hubo.
+    pub mark: Option<(i32, i32)>,
+    pub action: String,
+    pub dry_run: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_messages_use_the_shape_the_frontend_sends() {
+        let message: ClientMessage =
+            serde_json::from_str(r#"{"type":"send_chat","text":"hola","mode":"agent"}"#).unwrap();
+        assert!(matches!(message, ClientMessage::SendChat { conversation_id: None, mode: ChatMode::Agent, .. }));
+        let answer: ClientMessage =
+            serde_json::from_str(r#"{"type":"answer_intervention","intervention_id":"x","answer":{"kind":"reject"}}"#)
+                .unwrap();
+        assert!(matches!(
+            answer,
+            ClientMessage::AnswerIntervention { answer: InterventionAnswer::Reject { reason: None }, .. }
+        ));
+    }
+
+    #[test]
+    fn events_are_tagged() {
+        let json =
+            serde_json::to_value(ServerEvent::RunFinished { run_id: "r".into(), status: AgentStatus::Succeeded })
+                .unwrap();
+        assert_eq!(json["type"], "run_finished");
+        assert_eq!(json["status"], "succeeded");
+    }
+}

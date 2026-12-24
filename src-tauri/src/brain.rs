@@ -1,0 +1,514 @@
+//! El Nodo Cerebro: une almacén, motores, agentes, correo y pantalla, y reparte
+//! los eventos a todos los clientes.
+
+use crate::computer::ComputerControl;
+use crate::email::EmailProvider;
+use crate::mcp::McpHub;
+use crate::model_engine::{EngineRouter, LocalModel, CANCELLED};
+use crate::oauth::{secret_name, AccountTokens, FixedToken, Login, OAuthConfig};
+use crate::protocol::*;
+use crate::secrets::Secrets;
+use crate::settings::Settings;
+use crate::store::Store;
+use crate::{agent_loop, chat, email, proactive_watcher};
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+/// Eventos que un cliente lento puede acumular antes de pedir el estado entero.
+const EVENT_BUFFER: usize = 8192;
+
+struct Run {
+    conversation_id: String,
+    cancel: CancellationToken,
+}
+
+struct Pending {
+    intervention: Intervention,
+    answer: oneshot::Sender<InterventionAnswer>,
+}
+
+pub struct Brain {
+    pub data_dir: PathBuf,
+    pub settings: Arc<RwLock<Settings>>,
+    pub secrets: Arc<Secrets>,
+    pub store: Store,
+    pub engines: EngineRouter,
+    pub computer: ComputerControl,
+    pub mcp: McpHub,
+    pub http: reqwest::Client,
+    /// Cambia de valor cada vez que se guardan ajustes, claves o cuentas.
+    pub config_version: watch::Sender<u64>,
+    /// Pide una revisión inmediata del correo.
+    pub check_mail: tokio::sync::Notify,
+    events: broadcast::Sender<ServerEvent>,
+    runs: Mutex<HashMap<String, Run>>,
+    interventions: Mutex<HashMap<String, Pending>>,
+    watcher: Mutex<WatcherStatus>,
+    mailboxes: Mutex<HashMap<String, Arc<dyn EmailProvider>>>,
+}
+
+pub struct BrainParts {
+    pub data_dir: PathBuf,
+    pub settings: Arc<RwLock<Settings>>,
+    pub secrets: Arc<Secrets>,
+    pub store: Store,
+    pub local: Arc<dyn LocalModel>,
+    pub computer: ComputerControl,
+}
+
+impl Brain {
+    pub fn new(parts: BrainParts) -> Result<Arc<Self>> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
+            .user_agent(concat!("Nova/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let engines =
+            EngineRouter::new(parts.local, Arc::clone(&parts.settings), Arc::clone(&parts.secrets));
+        Ok(Arc::new(Self {
+            data_dir: parts.data_dir,
+            settings: parts.settings,
+            secrets: parts.secrets,
+            store: parts.store,
+            engines,
+            computer: parts.computer,
+            mcp: McpHub::default(),
+            http,
+            config_version: watch::Sender::new(0),
+            check_mail: tokio::sync::Notify::new(),
+            events: broadcast::Sender::new(EVENT_BUFFER),
+            runs: Mutex::default(),
+            interventions: Mutex::default(),
+            watcher: Mutex::default(),
+            mailboxes: Mutex::default(),
+        }))
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().unwrap().clone()
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    pub fn save_settings(&self, new: Settings) -> Result<()> {
+        new.validate()?;
+        new.save(&self.settings_path())?;
+        *self.settings.write().unwrap() = new;
+        self.config_changed();
+        Ok(())
+    }
+
+    /// Avisa a los servicios de que relean ajustes, claves y cuentas.
+    pub fn config_changed(&self) {
+        self.mailboxes.lock().unwrap().clear();
+        self.config_version.send_modify(|version| *version += 1);
+        self.emit(ServerEvent::EngineStatus { status: self.engines.status() });
+    }
+
+    // ------------------------------------------------------------- Eventos ---
+
+    pub fn emit(&self, event: ServerEvent) {
+        // Sin clientes conectados no hay a quién avisar, y no pasa nada.
+        let _ = self.events.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn notice(&self, level: NoticeLevel, message: impl Into<String>) {
+        self.emit(ServerEvent::Notice { level, message: message.into() });
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let settings = self.settings();
+        let mut interventions: Vec<Intervention> =
+            self.interventions.lock().unwrap().values().map(|pending| pending.intervention.clone()).collect();
+        interventions.sort_by_key(|intervention| intervention.created_at);
+        Ok(Snapshot {
+            protocol_version: PROTOCOL_VERSION,
+            node_name: node_name(&settings),
+            conversations: self.store.conversations()?,
+            nodes: self.store.recent_nodes(20)?,
+            interventions,
+            alerts: self.store.alerts()?,
+            accounts: self.store.accounts()?,
+            engine: self.engines.status(),
+            watcher: self.watcher_status(),
+            active_runs: self.runs.lock().unwrap().keys().cloned().collect(),
+        })
+    }
+
+    pub fn watcher_status(&self) -> WatcherStatus {
+        self.watcher.lock().unwrap().clone()
+    }
+
+    pub fn update_watcher(&self, change: impl FnOnce(&mut WatcherStatus)) {
+        let status = {
+            let mut status = self.watcher.lock().unwrap();
+            change(&mut status);
+            status.clone()
+        };
+        self.emit(ServerEvent::WatcherStatus { status });
+    }
+
+    // ------------------------------------------------------------ Mensajes ---
+
+    /// Atiende lo que pide un cliente. Los trabajos largos siguen por su cuenta.
+    pub async fn handle(self: &Arc<Self>, message: ClientMessage) -> Result<()> {
+        match message {
+            ClientMessage::Ping => self.emit(ServerEvent::Pong),
+            ClientMessage::Sync => self.emit(ServerEvent::Snapshot { snapshot: Box::new(self.snapshot()?) }),
+            ClientMessage::SendChat { conversation_id, text, mode } => {
+                self.send_chat(conversation_id, &text, mode)?;
+            }
+            ClientMessage::CancelRun { run_id } => self.cancel_run(&run_id),
+            ClientMessage::AnswerIntervention { intervention_id, answer } => {
+                self.answer(&intervention_id, answer)?;
+            }
+            ClientMessage::ResolveAlert { alert_id, action, draft } => {
+                proactive_watcher::resolve_alert(self, &alert_id, action, draft).await?;
+            }
+            ClientMessage::DeleteConversation { conversation_id } => {
+                self.delete_conversation(&conversation_id)?;
+            }
+            ClientMessage::StopComputer => self.computer.stop(),
+        }
+        Ok(())
+    }
+
+    /// Guarda el mensaje y arranca la respuesta. Devuelve la conversación.
+    pub fn send_chat(self: &Arc<Self>, conversation_id: Option<String>, text: &str, mode: ChatMode) -> Result<String> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("El mensaje está vacío.");
+        }
+        let now = Utc::now();
+        let mut conversation = match &conversation_id {
+            Some(id) => self.store.conversation(id)?.context("Esa conversación ya no existe.")?,
+            None => Conversation { id: new_id(), title: chat::title_from(text), updated_at: now },
+        };
+        if self.runs.lock().unwrap().values().any(|run| run.conversation_id == conversation.id) {
+            bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
+        }
+        conversation.updated_at = now;
+        self.store.save_conversation(&conversation)?;
+        self.emit(ServerEvent::ConversationUpserted { conversation: conversation.clone() });
+
+        let message = ChatMessage {
+            id: new_id(),
+            conversation_id: conversation.id.clone(),
+            role: Role::User,
+            content: text.into(),
+            run_id: None,
+            error: None,
+            created_at: now,
+        };
+        self.store.save_message(&message)?;
+        self.emit(ServerEvent::MessageCompleted { message });
+
+        let run_id = new_id();
+        let cancel = CancellationToken::new();
+        self.runs.lock().unwrap().insert(
+            run_id.clone(),
+            Run { conversation_id: conversation.id.clone(), cancel: cancel.clone() },
+        );
+        let (brain, conversation_id, goal) = (Arc::clone(self), conversation.id.clone(), text.to_string());
+        tokio::spawn(async move {
+            // En su propia tarea, para que un fallo interno no deje el objetivo
+            // marcado como activo para siempre.
+            let work = {
+                let (brain, conversation_id, run_id, cancel) =
+                    (Arc::clone(&brain), conversation_id.clone(), run_id.clone(), cancel.clone());
+                tokio::spawn(async move {
+                    match mode {
+                        ChatMode::Chat => chat::reply(&brain, &conversation_id, &run_id, cancel).await,
+                        ChatMode::Agent => {
+                            agent_loop::start(&brain, &conversation_id, &run_id, &goal, cancel).await
+                        }
+                    }
+                })
+            };
+            let status = work.await.unwrap_or_else(|error| {
+                tracing::error!(%error, "el objetivo ha fallado por dentro");
+                brain.notice(NoticeLevel::Error, "Ha habido un fallo interno. Vuelve a intentarlo.");
+                AgentStatus::Failed
+            });
+            brain.computer.release(&run_id).await;
+            brain.forget_interventions(&run_id);
+            brain.runs.lock().unwrap().remove(&run_id);
+            brain.emit(ServerEvent::RunFinished { run_id, status });
+        });
+        Ok(conversation.id)
+    }
+
+    pub fn cancel_run(&self, run_id: &str) {
+        if let Some(run) = self.runs.lock().unwrap().get(run_id) {
+            run.cancel.cancel();
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        for run in self.runs.lock().unwrap().values() {
+            run.cancel.cancel();
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.runs.lock().unwrap().is_empty()
+    }
+
+    fn delete_conversation(&self, id: &str) -> Result<()> {
+        if self.runs.lock().unwrap().values().any(|run| run.conversation_id == id) {
+            bail!("Para el trabajo en curso antes de borrar la conversación.");
+        }
+        self.store.delete_conversation(id)?;
+        self.emit(ServerEvent::ConversationDeleted { conversation_id: id.into() });
+        Ok(())
+    }
+
+    // ----------------------------------------------------- Intervenciones ---
+
+    /// Pregunta al usuario y espera, en el PC, el móvil o Telegram.
+    pub async fn ask(&self, intervention: Intervention, cancel: &CancellationToken) -> Result<InterventionAnswer> {
+        let (sender, receiver) = oneshot::channel();
+        let id = intervention.id.clone();
+        self.interventions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Pending { intervention: intervention.clone(), answer: sender });
+        self.emit(ServerEvent::InterventionRequested { intervention });
+        tokio::select! {
+            answer = receiver => answer.context(CANCELLED),
+            _ = cancel.cancelled() => {
+                self.interventions.lock().unwrap().remove(&id);
+                self.emit(ServerEvent::InterventionResolved { intervention_id: id });
+                bail!(CANCELLED)
+            }
+        }
+    }
+
+    pub fn answer(&self, id: &str, answer: InterventionAnswer) -> Result<()> {
+        let pending = {
+            let mut interventions = self.interventions.lock().unwrap();
+            let kind = interventions.get(id).map(|pending| pending.intervention.kind);
+            match (kind, &answer) {
+                (None, _) => bail!("Esa pregunta ya está resuelta."),
+                (Some(InterventionKind::Approval), InterventionAnswer::Text { .. }) => {
+                    bail!("Hace falta aprobar o rechazar.")
+                }
+                (Some(InterventionKind::Question), InterventionAnswer::Approve) => {
+                    bail!("Hace falta una respuesta escrita.")
+                }
+                _ => interventions.remove(id),
+            }
+        };
+        if let Some(pending) = pending {
+            // Si el agente ya no espera, la respuesta no cambia nada.
+            let _ = pending.answer.send(answer);
+        }
+        self.emit(ServerEvent::InterventionResolved { intervention_id: id.into() });
+        Ok(())
+    }
+
+    pub fn intervention(&self, id: &str) -> Option<Intervention> {
+        self.interventions.lock().unwrap().get(id).map(|pending| pending.intervention.clone())
+    }
+
+    fn forget_interventions(&self, run_id: &str) {
+        let ids: Vec<String> = {
+            let mut interventions = self.interventions.lock().unwrap();
+            let ids: Vec<String> = interventions
+                .iter()
+                .filter(|(_, pending)| pending.intervention.run_id == run_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                interventions.remove(id);
+            }
+            ids
+        };
+        for intervention_id in ids {
+            self.emit(ServerEvent::InterventionResolved { intervention_id });
+        }
+    }
+
+    // ------------------------------------------------------------- Cuentas ---
+
+    fn oauth_config(&self, kind: EmailProviderKind) -> Result<OAuthConfig> {
+        OAuthConfig::for_provider(kind, &self.settings().watcher, self.secrets.get("google_client_secret")?)
+    }
+
+    /// Abre el inicio de sesión y devuelve la dirección que hay que visitar en
+    /// este mismo equipo. La cuenta aparece cuando el usuario termina.
+    pub async fn connect_account(self: &Arc<Self>, kind: EmailProviderKind) -> Result<url::Url> {
+        let login = Login::start(self.oauth_config(kind)?).await?;
+        let url = login.url.clone();
+        let brain = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(error) = brain.finish_login(kind, login).await {
+                brain.notice(NoticeLevel::Error, format!("No se ha conectado la cuenta: {error:#}"));
+            }
+        });
+        Ok(url)
+    }
+
+    async fn finish_login(&self, kind: EmailProviderKind, login: Login) -> Result<()> {
+        let tokens = login.finish(&self.http).await?;
+        let refresh = tokens.refresh_token.context("falta el permiso permanente")?;
+        let address = email::provider(kind, self.http.clone(), Arc::new(FixedToken(tokens.access_token)))
+            .address()
+            .await
+            .context("la cuenta no deja leer su dirección")?;
+        let account = self.store.upsert_account(kind, &address)?;
+        self.secrets.set(&secret_name(&account.id), &refresh)?;
+        self.config_changed();
+        self.emit(ServerEvent::AccountsChanged { accounts: self.store.accounts()? });
+        self.notice(NoticeLevel::Info, format!("{address} conectada."));
+        self.check_mail.notify_one();
+        Ok(())
+    }
+
+    pub fn remove_account(&self, id: &str) -> Result<()> {
+        self.store.delete_account(id)?;
+        self.secrets.delete(&secret_name(id))?;
+        self.config_changed();
+        self.emit(ServerEvent::AccountsChanged { accounts: self.store.accounts()? });
+        Ok(())
+    }
+
+    pub fn account(&self, id: &str) -> Result<EmailAccount> {
+        self.store
+            .accounts()?
+            .into_iter()
+            .find(|account| account.id == id)
+            .context("Esa cuenta de correo ya no está conectada.")
+    }
+
+    pub fn mailbox(&self, account: &EmailAccount) -> Result<Arc<dyn EmailProvider>> {
+        if let Some(mailbox) = self.mailboxes.lock().unwrap().get(&account.id) {
+            return Ok(Arc::clone(mailbox));
+        }
+        let tokens = AccountTokens::new(
+            self.http.clone(),
+            self.oauth_config(account.provider)?,
+            Arc::clone(&self.secrets),
+            &account.id,
+        );
+        let mailbox = email::provider(account.provider, self.http.clone(), Arc::new(tokens));
+        self.mailboxes.lock().unwrap().insert(account.id.clone(), Arc::clone(&mailbox));
+        Ok(mailbox)
+    }
+
+    /// Recuerdos relacionados con un texto, por significado o por palabras.
+    pub async fn recall(&self, query: &str, limit: usize) -> Vec<String> {
+        let found = async {
+            if !self.store.has_memories()? {
+                return Ok(Vec::new());
+            }
+            let mut memories = match self.engines.embed(query).await {
+                Some(vector) => self.store.search_memories_vector(&vector, limit)?,
+                None => Vec::new(),
+            };
+            for memory in self.store.search_memories_text(query, limit as u32)? {
+                if memories.len() < limit && !memories.iter().any(|known| known.id == memory.id) {
+                    memories.push(memory);
+                }
+            }
+            anyhow::Ok(memories)
+        };
+        match found.await {
+            Ok(memories) => memories.into_iter().map(|memory| memory.text).collect(),
+            Err(error) => {
+                tracing::warn!(%error, "no se pudo consultar la memoria");
+                Vec::new()
+            }
+        }
+    }
+
+    pub async fn remember(&self, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 2000 {
+            bail!("Un recuerdo debe tener entre 1 y 2000 caracteres.");
+        }
+        let vector = self.engines.embed(text).await;
+        self.store.add_memory(text, vector.as_deref())
+    }
+}
+
+pub fn node_name(settings: &Settings) -> String {
+    if !settings.node_name.trim().is_empty() {
+        return settings.node_name.trim().into();
+    }
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Nova".into())
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+    use crate::computer::testing::{control, FakeDesktop};
+    use crate::model_engine::testing::ScriptedEngine;
+
+    pub struct TestBrain {
+        pub brain: Arc<Brain>,
+        pub engine: Arc<ScriptedEngine>,
+        pub desktop: Arc<FakeDesktop>,
+        pub folder: tempfile::TempDir,
+    }
+
+    impl TestBrain {
+        pub fn new(replies: &[&str]) -> Self {
+            Self::with_vision(replies, false)
+        }
+
+        pub fn with_vision(replies: &[&str], vision: bool) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let engine = Arc::new(ScriptedEngine { vision, ..ScriptedEngine::new(replies) });
+            let desktop = Arc::new(FakeDesktop::default());
+            let brain = Brain::new(BrainParts {
+                data_dir: folder.path().into(),
+                settings: Arc::default(),
+                secrets: Arc::new(Secrets::in_memory()),
+                store: Store::in_memory(),
+                local: engine.clone(),
+                computer: control(&desktop),
+            })
+            .unwrap();
+            Self { brain, engine, desktop, folder }
+        }
+
+        pub fn add_mailbox(&self, address: &str, mailbox: Arc<dyn EmailProvider>) -> EmailAccount {
+            let account = self.brain.store.upsert_account(mailbox.kind(), address).unwrap();
+            self.brain.mailboxes.lock().unwrap().insert(account.id.clone(), mailbox);
+            account
+        }
+    }
+
+    /// Espera un evento concreto y devuelve lo que `pick` saque de él.
+    pub async fn wait_for<T>(
+        events: &mut broadcast::Receiver<ServerEvent>,
+        pick: impl Fn(&ServerEvent) -> Option<T>,
+    ) -> T {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(found) = pick(&events.recv().await.unwrap()) {
+                    return found;
+                }
+            }
+        })
+        .await
+        .expect("el evento no ha llegado")
+    }
+}

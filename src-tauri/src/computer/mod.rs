@@ -1,0 +1,711 @@
+//! Control de pantalla nativo: captura, ratón y teclado como una herramienta
+//! más del bucle recursivo.
+//!
+//! El diseño toma ideas de Freefall (MIT): captura solo cuando hace falta,
+//! veredictos de seguridad antes de actuar y pausa si el usuario toma el ratón.
+
+pub mod capture;
+pub mod input;
+pub mod panic_key;
+pub mod permissions;
+pub mod safety;
+
+use crate::model_engine::ImageData;
+use crate::settings::{ComputerMode, ComputerSettings};
+use anyhow::{bail, Context, Result};
+use async_trait::async_trait;
+use capture::{difference, Area, Frame, ScreenSource};
+use image::GrayImage;
+use input::{InputBackend, MouseButton};
+use safety::Verdict;
+use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+/// Si el ratón se ha alejado más de esto, lo ha movido el usuario.
+const USER_MOVED: i32 = 40;
+/// Menos cambio que esto entre capturas es ruido: un cursor, un reloj.
+const SAME_SCREEN: f64 = 0.0008;
+const SETTLE_STEP: Duration = Duration::from_millis(200);
+const SETTLE_STEPS: u32 = 8;
+
+fn default_amount() -> i32 {
+    5
+}
+
+/// Acciones que el modelo puede pedir. Las coordenadas van de 0 a 1000 en
+/// cada eje, sea cual sea la resolución.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Action {
+    Look {
+        #[serde(default)]
+        monitor: Option<usize>,
+    },
+    Move {
+        x: i32,
+        y: i32,
+    },
+    Click {
+        x: i32,
+        y: i32,
+        target: String,
+    },
+    DoubleClick {
+        x: i32,
+        y: i32,
+        target: String,
+    },
+    RightClick {
+        x: i32,
+        y: i32,
+        target: String,
+    },
+    TypeText {
+        text: String,
+        target: String,
+    },
+    KeyCombo {
+        keys: String,
+        #[serde(default)]
+        target: String,
+    },
+    Drag {
+        x: i32,
+        y: i32,
+        to_x: i32,
+        to_y: i32,
+        target: String,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        direction: ScrollDirection,
+        #[serde(default = "default_amount")]
+        amount: i32,
+    },
+    Wait {
+        #[serde(default)]
+        seconds: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Action {
+    /// Punto donde ocurre, en la rejilla 0–1000.
+    pub fn point(&self) -> Option<(i32, i32)> {
+        match *self {
+            Self::Move { x, y }
+            | Self::Click { x, y, .. }
+            | Self::DoubleClick { x, y, .. }
+            | Self::RightClick { x, y, .. }
+            | Self::Drag { x, y, .. }
+            | Self::Scroll { x, y, .. } => Some((x, y)),
+            Self::Look { .. } | Self::TypeText { .. } | Self::KeyCombo { .. } | Self::Wait { .. } => None,
+        }
+    }
+
+    fn touches(&self) -> bool {
+        !matches!(self, Self::Look { .. } | Self::Wait { .. })
+    }
+
+    /// Frase corta para el árbol, el indicador y las peticiones de permiso.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Look { .. } => "Mirar la pantalla".into(),
+            Self::Move { .. } => "Mover el ratón".into(),
+            Self::Click { target, .. } => format!("Clic en {target}"),
+            Self::DoubleClick { target, .. } => format!("Doble clic en {target}"),
+            Self::RightClick { target, .. } => format!("Clic derecho en {target}"),
+            Self::TypeText { text, target } => {
+                let short: String = text.chars().take(120).collect();
+                let ellipsis = if short.len() < text.len() { "…" } else { "" };
+                format!("Escribir «{short}{ellipsis}» en {target}")
+            }
+            Self::KeyCombo { keys, target } if target.is_empty() => format!("Pulsar {keys}"),
+            Self::KeyCombo { keys, target } => format!("Pulsar {keys} en {target}"),
+            Self::Drag { target, .. } => format!("Arrastrar {target}"),
+            Self::Scroll { direction, .. } => format!(
+                "Desplazar hacia {}",
+                match direction {
+                    ScrollDirection::Up => "arriba",
+                    ScrollDirection::Down => "abajo",
+                    ScrollDirection::Left => "la izquierda",
+                    ScrollDirection::Right => "la derecha",
+                }
+            ),
+            Self::Wait { .. } => "Esperar".into(),
+        }
+    }
+}
+
+/// Lo que la sesión necesita del exterior: preguntar y enseñar.
+#[async_trait]
+pub trait Supervisor: Send + Sync {
+    /// Error si el usuario dice que no.
+    async fn approve(&self, question: &str, detail: &str) -> Result<()>;
+    fn frame(&self, frame: &Frame, action: &Action, dry_run: bool);
+}
+
+/// Indicador en pantalla de dónde se va a actuar.
+pub trait Overlay: Send + Sync {
+    fn show(&self, area: Area, point: Option<(i32, i32)>, label: &str, dry_run: bool);
+    /// Se oculta antes de cada captura para no salir en ella.
+    fn clear(&self);
+    fn close(&self);
+}
+
+pub struct NoOverlay;
+
+impl Overlay for NoOverlay {
+    fn show(&self, _: Area, _: Option<(i32, i32)>, _: &str, _: bool) {}
+    fn clear(&self) {}
+    fn close(&self) {}
+}
+
+#[derive(Debug)]
+pub struct Observation {
+    pub text: String,
+    /// `None` si la pantalla no ha cambiado desde la última imagen.
+    pub image: Option<ImageData>,
+}
+
+struct Session {
+    run_id: String,
+    /// Cancelar esto para el objetivo entero.
+    run: CancellationToken,
+    /// Apaga la vigilancia de `Esc`.
+    watch: CancellationToken,
+    actions: u32,
+    monitor: Option<usize>,
+    area: Option<Area>,
+    seen: Option<GrayImage>,
+    mouse: Option<(i32, i32)>,
+}
+
+pub struct ComputerControl {
+    screen: Arc<dyn ScreenSource>,
+    input: Arc<dyn InputBackend>,
+    overlay: Arc<dyn Overlay>,
+    /// Una sola sesión a la vez, y dentro de ella una acción a la vez.
+    session: tokio::sync::Mutex<Option<Session>>,
+    /// Copia accesible sin esperar, para poder parar a mitad de una acción.
+    stopper: Mutex<Option<CancellationToken>>,
+    pressing_escape: Arc<AtomicBool>,
+    watch_escape: bool,
+}
+
+impl ComputerControl {
+    pub fn new(screen: Arc<dyn ScreenSource>, input: Arc<dyn InputBackend>, overlay: Arc<dyn Overlay>) -> Self {
+        Self {
+            screen,
+            input,
+            overlay,
+            session: tokio::sync::Mutex::new(None),
+            stopper: Mutex::new(None),
+            pressing_escape: Arc::default(),
+            watch_escape: true,
+        }
+    }
+
+    /// Para el objetivo que esté usando la pantalla.
+    pub fn stop(&self) {
+        if let Some(run) = self.stopper.lock().unwrap().as_ref() {
+            run.cancel();
+        }
+    }
+
+    /// Cierra la sesión del objetivo que acaba de terminar.
+    pub async fn release(&self, run_id: &str) {
+        let mut slot = self.session.lock().await;
+        if slot.as_ref().is_none_or(|session| session.run_id != run_id) {
+            return;
+        }
+        if let Some(session) = slot.take() {
+            session.watch.cancel();
+        }
+        *self.stopper.lock().unwrap() = None;
+        self.overlay.close();
+    }
+
+    fn open_session(&self, run_id: &str, run: &CancellationToken, settings: &ComputerSettings) -> Result<Session> {
+        let permissions = permissions::check(true);
+        if !permissions.screen {
+            bail!(
+                "macOS no deja a Nova ver la pantalla. Actívala en Ajustes del Sistema › Privacidad y seguridad › \
+                 Grabación de pantalla y vuelve a abrir Nova."
+            );
+        }
+        let live = settings.mode == ComputerMode::Live;
+        if live && !permissions.input {
+            bail!(
+                "macOS no deja a Nova usar el ratón y el teclado. Actívala en Ajustes del Sistema › Privacidad y \
+                 seguridad › Accesibilidad."
+            );
+        }
+        let watch = CancellationToken::new();
+        if self.watch_escape {
+            let (pressing, target) = (Arc::clone(&self.pressing_escape), run.clone());
+            let watching =
+                panic_key::watch(watch.clone(), move || pressing.load(Ordering::SeqCst), move || target.cancel());
+            // Sin freno de emergencia no se toca nada.
+            if live && !watching {
+                bail!("No se puede vigilar la tecla Esc, así que el control real queda desactivado.");
+            }
+        }
+        *self.stopper.lock().unwrap() = Some(run.clone());
+        Ok(Session {
+            run_id: run_id.into(),
+            run: run.clone(),
+            watch,
+            actions: 0,
+            monitor: None,
+            area: None,
+            seen: None,
+            mouse: None,
+        })
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&dyn InputBackend) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let input = Arc::clone(&self.input);
+        tokio::task::spawn_blocking(move || action(&*input)).await.context("la acción ha fallado")?
+    }
+
+    async fn capture(&self, monitor: Option<usize>, settings: &ComputerSettings) -> Result<Frame> {
+        let (screen, hide) = (Arc::clone(&self.screen), settings.hide_password_managers);
+        tokio::task::spawn_blocking(move || screen.capture(monitor, hide)).await.context("la captura ha fallado")?
+    }
+
+    pub async fn run(
+        &self,
+        action: Action,
+        settings: &ComputerSettings,
+        run_id: &str,
+        run: &CancellationToken,
+        supervisor: &dyn Supervisor,
+    ) -> Result<Observation> {
+        if settings.mode == ComputerMode::Off {
+            bail!("El control de pantalla está desactivado en Ajustes.");
+        }
+        let mut slot = self.session.lock().await;
+        if slot.as_ref().is_some_and(|session| session.run_id != run_id) {
+            bail!("Otro objetivo está usando la pantalla. Espera a que termine.");
+        }
+        if slot.is_none() {
+            *slot = Some(self.open_session(run_id, run, settings)?);
+        }
+        let session = slot.as_mut().context("sesión de pantalla cerrada")?;
+        let outcome = tokio::select! {
+            biased;
+            _ = session.run.clone().cancelled_owned() => Err(anyhow::anyhow!(crate::model_engine::CANCELLED)),
+            outcome = self.perform(session, &action, settings, supervisor) => outcome,
+        };
+        if run.is_cancelled() {
+            // La acción pudo quedar a medias con una tecla pulsada.
+            self.overlay.clear();
+            if settings.mode == ComputerMode::Live {
+                self.blocking(|input| {
+                    input.release_all();
+                    Ok(())
+                })
+                .await?;
+            }
+        }
+        outcome
+    }
+
+    async fn perform(
+        &self,
+        session: &mut Session,
+        action: &Action,
+        settings: &ComputerSettings,
+        supervisor: &dyn Supervisor,
+    ) -> Result<Observation> {
+        let dry_run = settings.mode != ComputerMode::Live;
+        if action.touches() {
+            let Some(area) = session.area else {
+                bail!("Mira la pantalla con «look» antes de actuar.");
+            };
+            session.actions += 1;
+            if session.actions > settings.max_actions {
+                bail!("Se ha llegado al límite de {} acciones de pantalla por objetivo.", settings.max_actions);
+            }
+            self.overlay.show(area, action.point(), &action.describe(), dry_run);
+            match safety::judge(action) {
+                Verdict::Allow => {}
+                Verdict::Deny(reason) => bail!("{reason}."),
+                Verdict::Confirm(_) if dry_run => {}
+                Verdict::Confirm(reason) => {
+                    supervisor.approve(&format!("{}. {reason}.", action.describe()), &action.describe()).await?;
+                }
+            }
+            if dry_run {
+                let mut observation = self.observe(session, action, settings, supervisor, true).await?;
+                observation.text = format!(
+                    "[SIMULACIÓN] {}: señalado en pantalla, sin tocar nada. No repitas la acción; describe lo que \
+                     harías a continuación. {}",
+                    action.describe(),
+                    observation.text
+                );
+                return Ok(observation);
+            }
+            self.check_user_is_away(session, supervisor).await?;
+            // Un instante para que se vea dónde se va a actuar.
+            if settings.overlay {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            self.act(area, action).await?;
+            session.mouse = Some(self.blocking(|input| input.position()).await?);
+        }
+        if let Action::Wait { seconds } = action {
+            tokio::time::sleep(Duration::from_secs_f64(seconds.clamp(0.2, 30.0))).await;
+        }
+        if let Action::Look { monitor } = action {
+            if monitor.is_some() {
+                session.monitor = *monitor;
+            }
+            // Quien pide mirar quiere la imagen aunque nada haya cambiado.
+            session.seen = None;
+        }
+        self.observe(session, action, settings, supervisor, false).await
+    }
+
+    /// Si el usuario ha cogido el ratón, manda él.
+    async fn check_user_is_away(&self, session: &mut Session, supervisor: &dyn Supervisor) -> Result<()> {
+        let Some((x, y)) = session.mouse else { return Ok(()) };
+        let (now_x, now_y) = self.blocking(|input| input.position()).await?;
+        if (now_x - x).abs() > USER_MOVED || (now_y - y).abs() > USER_MOVED {
+            session.mouse = None;
+            session.seen = None;
+            supervisor
+                .approve("Has movido el ratón, así que me he parado. ¿Sigo?", "Continuar controlando la pantalla")
+                .await?;
+            bail!("El usuario ha usado el equipo mientras tanto. Vuelve a mirar la pantalla antes de seguir.");
+        }
+        Ok(())
+    }
+
+    async fn act(&self, area: Area, action: &Action) -> Result<()> {
+        let at = |x: i32, y: i32| area.to_screen(x, y);
+        match action.clone() {
+            Action::Look { .. } | Action::Wait { .. } => Ok(()),
+            Action::Move { x, y } => {
+                let (x, y) = at(x, y);
+                self.blocking(move |input| input.move_to(x, y)).await
+            }
+            Action::Click { x, y, .. } => self.click(at(x, y), MouseButton::Left, 1).await,
+            Action::DoubleClick { x, y, .. } => self.click(at(x, y), MouseButton::Left, 2).await,
+            Action::RightClick { x, y, .. } => self.click(at(x, y), MouseButton::Right, 1).await,
+            Action::Scroll { x, y, direction, amount } => {
+                let (x, y) = at(x, y);
+                let amount = amount.abs().clamp(1, 30);
+                let (amount, horizontal) = match direction {
+                    ScrollDirection::Up => (-amount, false),
+                    ScrollDirection::Down => (amount, false),
+                    ScrollDirection::Left => (-amount, true),
+                    ScrollDirection::Right => (amount, true),
+                };
+                self.blocking(move |input| {
+                    input.move_to(x, y)?;
+                    input.scroll(amount, horizontal)
+                })
+                .await
+            }
+            Action::Drag { x, y, to_x, to_y, .. } => {
+                let (from, to) = (at(x, y), at(to_x, to_y));
+                self.blocking(move |input| {
+                    input.move_to(from.0, from.1)?;
+                    input.press(true)?;
+                    // Pasos intermedios: muchos programas ignoran un salto.
+                    let moved = (1..=12).try_for_each(|step| {
+                        std::thread::sleep(Duration::from_millis(15));
+                        input.move_to(from.0 + (to.0 - from.0) * step / 12, from.1 + (to.1 - from.1) * step / 12)
+                    });
+                    let released = input.press(false);
+                    moved.and(released)
+                })
+                .await
+            }
+            Action::TypeText { text, .. } => {
+                // A trozos, para que Esc pare también un texto largo.
+                let characters: Vec<char> = text.chars().collect();
+                for chunk in characters.chunks(24) {
+                    let chunk: String = chunk.iter().collect();
+                    self.blocking(move |input| input.type_text(&chunk)).await?;
+                }
+                Ok(())
+            }
+            Action::KeyCombo { keys, .. } => {
+                let escape = safety::normalize_keys(&keys).contains("escape");
+                self.pressing_escape.store(escape, Ordering::SeqCst);
+                let outcome = self.blocking(move |input| input.key_combo(&keys)).await;
+                if escape {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    self.pressing_escape.store(false, Ordering::SeqCst);
+                }
+                outcome
+            }
+        }
+    }
+
+    async fn click(&self, (x, y): (i32, i32), button: MouseButton, times: u8) -> Result<()> {
+        self.blocking(move |input| {
+            input.move_to(x, y)?;
+            // Los menús que se abren al pasar por encima necesitan un momento.
+            std::thread::sleep(Duration::from_millis(40));
+            input.click(button, times)
+        })
+        .await
+    }
+
+    /// Captura cuando la pantalla se queda quieta y la compara con la última.
+    async fn observe(
+        &self,
+        session: &mut Session,
+        action: &Action,
+        settings: &ComputerSettings,
+        supervisor: &dyn Supervisor,
+        dry_run: bool,
+    ) -> Result<Observation> {
+        if !dry_run {
+            self.overlay.clear();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        let mut frame = self.capture(session.monitor, settings).await?;
+        let mut print = frame.fingerprint();
+        if action.touches() && !dry_run {
+            for _ in 0..SETTLE_STEPS {
+                tokio::time::sleep(SETTLE_STEP).await;
+                let next = self.capture(session.monitor, settings).await?;
+                let next_print = next.fingerprint();
+                let moving = difference(&print, &next_print) > SAME_SCREEN;
+                (frame, print) = (next, next_print);
+                if !moving {
+                    break;
+                }
+            }
+        }
+        session.area = Some(frame.area);
+        supervisor.frame(&frame, action, dry_run);
+
+        let mut text = format!("Pantalla {}×{}.", frame.area.width, frame.area.height);
+        if frame.monitors > 1 {
+            text.push_str(&format!(" Hay {} pantallas; elige otra con look y monitor.", frame.monitors));
+        }
+        if let Some(focused) = &frame.focused {
+            text.push_str(&format!(" Ventana activa: {focused}."));
+        }
+        let change = session.seen.as_ref().map(|seen| difference(seen, &print));
+        if change.is_some_and(|change| change <= SAME_SCREEN) {
+            text.push_str(" La pantalla no ha cambiado desde la última imagen: puede que la acción no haya hecho nada.");
+            return Ok(Observation { text, image: None });
+        }
+        if let Some(change) = change {
+            text.push_str(&format!(" Ha cambiado el {:.0} % de la pantalla.", (change * 100.0).max(1.0)));
+        }
+        let image = frame.for_model()?;
+        session.seen = Some(print);
+        Ok(Observation { text, image: Some(image) })
+    }
+
+    /// Captura suelta para comprobar permisos desde Ajustes.
+    pub async fn preview(&self, settings: &ComputerSettings) -> Result<String> {
+        if !permissions::check(true).screen {
+            bail!("Falta el permiso de Grabación de pantalla en los Ajustes del Sistema.");
+        }
+        self.capture(None, settings).await?.preview()
+    }
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    /// Pantalla que cambia de color con cada clic y apunta lo que se le hace.
+    #[derive(Default)]
+    pub struct FakeDesktop {
+        pub log: Mutex<Vec<String>>,
+        pub mouse: Mutex<(i32, i32)>,
+        shade: Mutex<u8>,
+    }
+
+    impl FakeDesktop {
+        fn note(&self, text: String) -> Result<()> {
+            self.log.lock().unwrap().push(text);
+            Ok(())
+        }
+    }
+
+    impl ScreenSource for FakeDesktop {
+        fn capture(&self, _: Option<usize>, _: bool) -> Result<Frame> {
+            let shade = *self.shade.lock().unwrap();
+            Ok(Frame {
+                area: Area { x: 0, y: 0, width: 1000, height: 500 },
+                image: RgbaImage::from_pixel(200, 100, Rgba([shade, shade, shade, 255])),
+                focused: Some("Editor".into()),
+                monitors: 1,
+            })
+        }
+    }
+
+    impl InputBackend for FakeDesktop {
+        fn position(&self) -> Result<(i32, i32)> {
+            Ok(*self.mouse.lock().unwrap())
+        }
+        fn move_to(&self, x: i32, y: i32) -> Result<()> {
+            *self.mouse.lock().unwrap() = (x, y);
+            Ok(())
+        }
+        fn click(&self, button: MouseButton, times: u8) -> Result<()> {
+            let mut shade = self.shade.lock().unwrap();
+            *shade = shade.wrapping_add(60);
+            let (x, y) = *self.mouse.lock().unwrap();
+            self.note(format!("click {button:?} x{times} {x},{y}"))
+        }
+        fn press(&self, down: bool) -> Result<()> {
+            self.note(format!("press {down}"))
+        }
+        fn scroll(&self, amount: i32, horizontal: bool) -> Result<()> {
+            self.note(format!("scroll {amount} {horizontal}"))
+        }
+        fn type_text(&self, text: &str) -> Result<()> {
+            self.note(format!("type {text}"))
+        }
+        fn key_combo(&self, keys: &str) -> Result<()> {
+            self.note(format!("keys {keys}"))
+        }
+        fn release_all(&self) {
+            self.note("release".into()).unwrap();
+        }
+    }
+
+    pub fn control(desktop: &Arc<FakeDesktop>) -> ComputerControl {
+        let mut control = ComputerControl::new(desktop.clone(), desktop.clone(), Arc::new(NoOverlay));
+        control.watch_escape = false;
+        control
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+
+    struct Judge {
+        yes: bool,
+        asked: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl Supervisor for Judge {
+        async fn approve(&self, question: &str, _: &str) -> Result<()> {
+            self.asked.lock().unwrap().push(question.into());
+            if self.yes {
+                Ok(())
+            } else {
+                bail!("rechazado")
+            }
+        }
+        fn frame(&self, _: &Frame, _: &Action, _: bool) {}
+    }
+
+    fn judge(yes: bool) -> Judge {
+        Judge { yes, asked: Mutex::default() }
+    }
+
+    fn settings(mode: ComputerMode) -> ComputerSettings {
+        ComputerSettings { mode, overlay: false, max_actions: 5, hide_password_managers: true }
+    }
+
+    fn click(target: &str) -> Action {
+        Action::Click { x: 500, y: 500, target: target.into() }
+    }
+
+    #[test]
+    fn actions_are_read_from_what_the_model_writes() {
+        let action: Action =
+            serde_json::from_str(r#"{"action":"scroll","x":1,"y":2,"direction":"down"}"#).unwrap();
+        assert_eq!(action, Action::Scroll { x: 1, y: 2, direction: ScrollDirection::Down, amount: 5 });
+        // Un clic sin decir sobre qué no se puede juzgar, así que no vale.
+        assert!(serde_json::from_str::<Action>(r#"{"action":"click","x":1,"y":2}"#).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_click_happens_where_it_was_aimed() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let (control, live, run) = (control(&desktop), settings(ComputerMode::Live), CancellationToken::new());
+        let judge = judge(true);
+        assert!(control.run(click("menú"), &live, "r", &run, &judge).await.is_err(), "primero hay que mirar");
+        let look = control.run(Action::Look { monitor: None }, &live, "r", &run, &judge).await.unwrap();
+        assert!(look.image.is_some());
+        let clicked = control.run(click("menú"), &live, "r", &run, &judge).await.unwrap();
+        assert!(clicked.image.is_some());
+        let keys = Action::KeyCombo { keys: "ctrl+c".into(), target: String::new() };
+        let same = control.run(keys, &live, "r", &run, &judge).await.unwrap();
+        assert!(same.image.is_none() && same.text.contains("no ha cambiado"));
+        assert_eq!(*desktop.log.lock().unwrap(), ["click Left x1 500,250", "keys ctrl+c"]);
+        assert!(judge.asked.lock().unwrap().is_empty());
+        assert!(control.run(click("x"), &live, "otro", &run, &judge).await.is_err());
+        control.release("r").await;
+        assert!(control.run(Action::Look { monitor: None }, &live, "otro", &run, &judge).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dry_run_never_touches_anything() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let (control, dry, run) = (control(&desktop), settings(ComputerMode::DryRun), CancellationToken::new());
+        let judge = judge(false);
+        control.run(Action::Look { monitor: None }, &dry, "r", &run, &judge).await.unwrap();
+        let result = control.run(click("Enviar"), &dry, "r", &run, &judge).await.unwrap();
+        assert!(result.text.contains("SIMULACIÓN"));
+        assert!(desktop.log.lock().unwrap().is_empty());
+        assert!(judge.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sensitive_clicks_and_a_moved_mouse_stop_the_loop() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let (control, live, run) = (control(&desktop), settings(ComputerMode::Live), CancellationToken::new());
+        let no = judge(false);
+        control.run(Action::Look { monitor: None }, &live, "r", &run, &no).await.unwrap();
+        assert!(control.run(click("Comprar"), &live, "r", &run, &no).await.is_err());
+        assert!(desktop.log.lock().unwrap().is_empty());
+
+        control.run(click("menú"), &live, "r", &run, &no).await.unwrap();
+        *desktop.mouse.lock().unwrap() = (10, 10);
+        let yes = judge(true);
+        assert!(control.run(click("menú"), &live, "r", &run, &yes).await.is_err());
+        assert!(yes.asked.lock().unwrap()[0].contains("movido el ratón"));
+        assert_eq!(desktop.log.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_cancels_the_run_and_releases_the_keys() {
+        let desktop = Arc::new(FakeDesktop::default());
+        let (control, live, run) = (control(&desktop), settings(ComputerMode::Live), CancellationToken::new());
+        let judge = judge(true);
+        control.run(Action::Look { monitor: None }, &live, "r", &run, &judge).await.unwrap();
+        let wait = control.run(Action::Wait { seconds: 30.0 }, &live, "r", &run, &judge);
+        let stop = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            control.stop();
+        };
+        let (outcome, ()) = tokio::join!(wait, stop);
+        assert!(outcome.is_err() && run.is_cancelled());
+        assert_eq!(desktop.log.lock().unwrap().last().unwrap(), "release");
+    }
+}

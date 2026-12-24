@@ -1,0 +1,7 @@
+# Windows: el runtime de C va dentro del .exe, así Nova arranca sin instalar
+# Visual C++ Redistributable. LLAMA_STATIC_CRT aplica lo mismo a llama.cpp.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+LLAMA_STATIC_CRT = "true"

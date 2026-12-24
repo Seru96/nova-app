@@ -1,0 +1,580 @@
+//! Motor embebido con llama.cpp: sin Ollama ni procesos aparte.
+//!
+//! Un único hilo es dueño del modelo y atiende las peticiones de una en una.
+//! El modelo se carga con la primera petición y se descarga tras un rato sin
+//! uso, para no ocupar la memoria de la GPU cuando nadie lo necesita.
+
+use crate::model_engine::{GenerateRequest, LocalModel, ModelEngine, TokenSink};
+use crate::protocol::{EngineState, EngineStatus};
+use crate::settings::{EngineSettings, Settings};
+use anyhow::{anyhow, Result};
+use async_trait::async_trait;
+use std::path::Path;
+use std::sync::{mpsc, Arc, Mutex, RwLock};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+type StatusCallback = Arc<dyn Fn() + Send + Sync>;
+
+enum Job {
+    Generate {
+        request: GenerateRequest,
+        settings: EngineSettings,
+        sink: Option<TokenSink>,
+        cancel: CancellationToken,
+        reply: oneshot::Sender<Result<String>>,
+    },
+    Embed {
+        text: String,
+        settings: EngineSettings,
+        reply: oneshot::Sender<Result<Vec<f32>>>,
+    },
+    Unload {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+#[derive(Default)]
+struct Shared {
+    state: EngineState,
+    error: Option<String>,
+}
+
+pub struct LocalEngine {
+    settings: Arc<RwLock<Settings>>,
+    jobs: mpsc::Sender<Job>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl LocalEngine {
+    /// `on_status` se llama cada vez que cambia el estado del modelo.
+    pub fn start(settings: Arc<RwLock<Settings>>, on_status: StatusCallback) -> Result<Self> {
+        let (jobs, inbox) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared { state: EngineState::Idle, error: None }));
+        let worker_shared = Arc::clone(&shared);
+        let worker_settings = Arc::clone(&settings);
+        std::thread::Builder::new().name("nova-llm".into()).spawn(move || {
+            worker::run(inbox, worker_settings, move |state, error| {
+                *worker_shared.lock().unwrap() = Shared { state, error };
+                on_status();
+            });
+        })?;
+        Ok(Self { settings, jobs, shared })
+    }
+
+    fn engine_settings(&self) -> EngineSettings {
+        self.settings.read().unwrap().engine.clone()
+    }
+
+    async fn submit<T>(&self, job: Job, answer: oneshot::Receiver<T>) -> Result<T> {
+        self.jobs.send(job).map_err(|_| anyhow!("el motor local se ha detenido"))?;
+        answer.await.map_err(|_| anyhow!("el motor local se ha detenido"))
+    }
+}
+
+fn file_exists(path: &str) -> bool {
+    !path.trim().is_empty() && Path::new(path.trim()).is_file()
+}
+
+#[async_trait]
+impl ModelEngine for LocalEngine {
+    fn name(&self) -> String {
+        let path = self.engine_settings().model_path;
+        let stem = Path::new(path.trim()).file_stem().map(|stem| stem.to_string_lossy().into_owned());
+        format!("local · {}", stem.unwrap_or_else(|| "sin modelo".into()))
+    }
+
+    fn is_local(&self) -> bool {
+        true
+    }
+
+    fn supports_vision(&self) -> bool {
+        file_exists(&self.engine_settings().mmproj_path)
+    }
+
+    fn context_window(&self) -> usize {
+        self.engine_settings().context_size as usize
+    }
+
+    async fn generate(
+        &self,
+        request: GenerateRequest,
+        sink: Option<TokenSink>,
+        cancel: CancellationToken,
+    ) -> Result<String> {
+        let (reply, answer) = oneshot::channel();
+        let settings = self.engine_settings();
+        self.submit(Job::Generate { request, settings, sink, cancel, reply }, answer).await?
+    }
+
+    async fn embed(&self, text: &str) -> Result<Option<Vec<f32>>> {
+        let settings = self.engine_settings();
+        if !cfg!(feature = "local-llm") || !file_exists(&settings.embedding_model_path) {
+            return Ok(None);
+        }
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Embed { text: text.into(), settings, reply };
+        self.submit(job, answer).await?.map(Some)
+    }
+
+    async fn unload(&self) {
+        let (reply, answer) = oneshot::channel();
+        // Si el hilo ya no existe, no queda nada que descargar.
+        let _ = self.submit(Job::Unload { reply }, answer).await;
+    }
+}
+
+impl LocalModel for LocalEngine {
+    fn is_available(&self) -> bool {
+        cfg!(feature = "local-llm") && file_exists(&self.engine_settings().model_path)
+    }
+
+    fn status(&self) -> EngineStatus {
+        let shared = self.shared.lock().unwrap();
+        let state = if self.is_available() { shared.state } else { EngineState::Unconfigured };
+        EngineStatus {
+            state,
+            engine: self.name(),
+            vision: self.supports_vision(),
+            detail: shared.error.clone(),
+        }
+    }
+}
+
+#[cfg(not(feature = "local-llm"))]
+mod worker {
+    use super::*;
+
+    pub fn run(
+        inbox: mpsc::Receiver<Job>,
+        _settings: Arc<RwLock<Settings>>,
+        _status: impl Fn(EngineState, Option<String>),
+    ) {
+        let missing = || anyhow!("Esta versión de Nova se compiló sin inferencia local.");
+        for job in inbox {
+            // Si quien preguntó ya no espera, la respuesta sobra.
+            match job {
+                Job::Generate { reply, .. } => drop(reply.send(Err(missing()))),
+                Job::Embed { reply, .. } => drop(reply.send(Err(missing()))),
+                Job::Unload { reply } => drop(reply.send(())),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "local-llm")]
+mod worker {
+    use super::*;
+    use crate::model_engine::{EngineMessage, OutputFormat, CANCELLED};
+    use crate::protocol::Role;
+    use anyhow::{bail, Context};
+    use base64::Engine;
+    use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
+    use llama_cpp_2::context::LlamaContext;
+    use llama_cpp_2::llama_backend::LlamaBackend;
+    use llama_cpp_2::llama_batch::LlamaBatch;
+    use llama_cpp_2::model::params::LlamaModelParams;
+    use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
+    use llama_cpp_2::mtmd::{
+        mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
+    };
+    use llama_cpp_2::sampling::LlamaSampler;
+    use std::num::NonZeroU32;
+    use std::time::{Duration, Instant};
+
+    const BATCH: usize = 512;
+    const EMBED_CONTEXT: u32 = 2048;
+
+    /// Lo que obliga a recargar el modelo si cambia.
+    #[derive(Clone, PartialEq)]
+    struct ChatKey {
+        model: String,
+        mmproj: String,
+        gpu_layers: u32,
+    }
+
+    struct Chat {
+        key: ChatKey,
+        // `vision` apunta al modelo: se declara antes para liberarse antes.
+        vision: Option<MtmdContext>,
+        model: LlamaModel,
+    }
+
+    struct Embedder {
+        path: String,
+        model: LlamaModel,
+    }
+
+    pub fn run(
+        inbox: mpsc::Receiver<Job>,
+        settings: Arc<RwLock<Settings>>,
+        status: impl Fn(EngineState, Option<String>),
+    ) {
+        let backend = match LlamaBackend::init() {
+            Ok(mut backend) => {
+                backend.void_logs();
+                backend
+            }
+            Err(error) => {
+                status(EngineState::Error, Some(format!("llama.cpp no arranca: {error}")));
+                return;
+            }
+        };
+        let mut chat: Option<Chat> = None;
+        let mut embedder: Option<Embedder> = None;
+        let mut last_use = Instant::now();
+        loop {
+            let loaded = chat.is_some() || embedder.is_some();
+            let job = if loaded {
+                match inbox.recv_timeout(Duration::from_secs(5)) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let limit = settings.read().unwrap().engine.idle_unload_secs;
+                        if limit > 0 && last_use.elapsed() > Duration::from_secs(limit) {
+                            chat = None;
+                            embedder = None;
+                            status(EngineState::Idle, None);
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match inbox.recv() {
+                    Ok(job) => job,
+                    Err(_) => return,
+                }
+            };
+            match job {
+                Job::Unload { reply } => {
+                    chat = None;
+                    embedder = None;
+                    status(EngineState::Idle, None);
+                    let _ = reply.send(());
+                }
+                Job::Embed { text, settings, reply } => {
+                    let _ = reply.send(embed(&backend, &mut embedder, &settings, &text));
+                }
+                Job::Generate { request, settings, sink, cancel, reply } => {
+                    let result = ensure_chat(&backend, &mut chat, &settings, &status).and_then(|chat| {
+                        status(EngineState::Generating, None);
+                        generate(&backend, chat, &settings, request, sink.as_ref(), &cancel)
+                    });
+                    match (&result, &chat) {
+                        (_, Some(_)) => status(EngineState::Ready, None),
+                        (Err(error), None) => status(EngineState::Error, Some(format!("{error:#}"))),
+                        (Ok(_), None) => status(EngineState::Idle, None),
+                    }
+                    let _ = reply.send(result);
+                }
+            }
+            last_use = Instant::now();
+        }
+    }
+
+    fn load_model(backend: &LlamaBackend, path: &str, gpu_layers: u32) -> Result<LlamaModel> {
+        let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
+        LlamaModel::load_from_file(backend, path, &params)
+            .with_context(|| format!("no se pudo cargar {path}"))
+    }
+
+    fn ensure_chat<'a>(
+        backend: &LlamaBackend,
+        chat: &'a mut Option<Chat>,
+        settings: &EngineSettings,
+        status: &impl Fn(EngineState, Option<String>),
+    ) -> Result<&'a mut Chat> {
+        let mmproj = settings.mmproj_path.trim();
+        let key = ChatKey {
+            model: settings.model_path.trim().to_string(),
+            mmproj: if file_exists(mmproj) { mmproj.to_string() } else { String::new() },
+            gpu_layers: settings.gpu_layers,
+        };
+        if chat.as_ref().is_some_and(|loaded| loaded.key != key) {
+            *chat = None;
+        }
+        if chat.is_none() {
+            status(EngineState::Loading, None);
+            let model = load_model(backend, &key.model, key.gpu_layers)?;
+            let vision = if key.mmproj.is_empty() {
+                None
+            } else {
+                let params = MtmdContextParams {
+                    use_gpu: key.gpu_layers > 0,
+                    print_timings: false,
+                    n_threads: threads(),
+                    ..MtmdContextParams::default()
+                };
+                Some(
+                    MtmdContext::init_from_file(&key.mmproj, &model, &params)
+                        .context("el archivo mmproj no corresponde a este modelo")?,
+                )
+            };
+            *chat = Some(Chat { key, vision, model });
+        }
+        chat.as_mut().context("modelo no cargado")
+    }
+
+    fn threads() -> i32 {
+        // Los núcleos lógicos no aceleran la inferencia: basta con la mitad.
+        let logical = std::thread::available_parallelism().map_or(4, |count| count.get());
+        (logical / 2).clamp(1, 16) as i32
+    }
+
+    fn context<'a>(
+        backend: &LlamaBackend,
+        model: &'a LlamaModel,
+        settings: &EngineSettings,
+    ) -> Result<LlamaContext<'a>> {
+        let size = settings.context_size.min(model.n_ctx_train().max(512));
+        let params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(size))
+            .with_n_batch(BATCH as u32)
+            .with_n_threads(threads())
+            .with_n_threads_batch(threads());
+        model
+            .new_context(backend, params)
+            .context("no hay memoria suficiente para el contexto; reduce su tamaño o las capas en GPU")
+    }
+
+    fn build_prompt(model: &LlamaModel, system: &str, messages: &[EngineMessage]) -> Result<String> {
+        let marker = mtmd_default_marker();
+        let mut turns = vec![LlamaChatMessage::new("system".into(), system.into())?];
+        for message in messages {
+            let role = if message.role == Role::Assistant { "assistant" } else { "user" };
+            // El texto no puede colar marcadores: el número de imágenes no cuadraría.
+            let text = message.text.replace(marker, "").replace('\0', "");
+            let content = format!("{}{text}", format!("{marker}\n").repeat(message.images.len()));
+            turns.push(LlamaChatMessage::new(role.into(), content)?);
+        }
+        let own = model.chat_template(None).ok();
+        // Qwen y otros modelos recientes razonan salvo que se les abra el
+        // turno con el razonamiento ya cerrado.
+        let thinks = own
+            .as_ref()
+            .and_then(|template| template.to_str().ok())
+            .is_some_and(|template| template.contains("enable_thinking"));
+        let rendered = own.and_then(|template| model.apply_chat_template(&template, &turns, true).ok());
+        let mut prompt = match rendered {
+            Some(prompt) => prompt,
+            None => model.apply_chat_template(&LlamaChatTemplate::new("chatml")?, &turns, true)?,
+        };
+        if thinks && !prompt.trim_end().ends_with("</think>") {
+            prompt.push_str("<think>\n\n</think>\n\n");
+        }
+        Ok(prompt)
+    }
+
+    /// Quita los mensajes más antiguos hasta que la petición cabe. El primero
+    /// es el objetivo y se conserva siempre.
+    fn fit(
+        model: &LlamaModel,
+        request: &mut GenerateRequest,
+        limit: usize,
+        image_cost: usize,
+    ) -> Result<String> {
+        loop {
+            let prompt = build_prompt(model, &request.system, &request.messages)?;
+            let images: usize = request.messages.iter().map(|message| message.images.len()).sum();
+            let used = model.vocab().tokenize(prompt.as_bytes(), true, true).len() + images * image_cost;
+            if used <= limit {
+                return Ok(prompt);
+            }
+            if request.messages.len() > 2 {
+                request.messages.remove(1);
+            } else {
+                bail!("El texto no cabe en el contexto del modelo local ({used} de {limit} tokens).");
+            }
+        }
+    }
+
+    fn generate(
+        backend: &LlamaBackend,
+        chat: &mut Chat,
+        settings: &EngineSettings,
+        mut request: GenerateRequest,
+        sink: Option<&TokenSink>,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        if cancel.is_cancelled() {
+            bail!(CANCELLED);
+        }
+        if chat.vision.is_none() {
+            for message in &mut request.messages {
+                message.images.clear();
+            }
+        }
+        let mut context = context(backend, &chat.model, settings)?;
+        let size = context.n_ctx() as usize;
+        let room = (request.max_tokens as usize).min(size / 2);
+        let prompt = fit(&chat.model, &mut request, size - room, 1500)?;
+
+        let mut position = match (&mut chat.vision, request.messages.iter().any(|m| !m.images.is_empty())) {
+            (Some(vision), true) => evaluate_images(vision, &mut context, &request, prompt)?,
+            _ => evaluate_text(&chat.model, &mut context, &prompt, cancel)?,
+        };
+
+        let mut samplers = Vec::new();
+        let json = match &request.format {
+            OutputFormat::Json { grammar } => {
+                samplers.push(
+                    LlamaSampler::grammar(&chat.model, grammar, "root").context("gramática no válida")?,
+                );
+                true
+            }
+            OutputFormat::Text => false,
+        };
+        samplers.push(LlamaSampler::top_k(40));
+        samplers.push(LlamaSampler::top_p(0.9, 1));
+        samplers.push(LlamaSampler::temp(if json { 0.2 } else { 0.7 }));
+        samplers.push(LlamaSampler::dist(rand::random()));
+        let mut sampler = LlamaSampler::chain_simple(samplers);
+
+        let mut text = String::new();
+        let mut pending = Vec::new();
+        let mut batch = LlamaBatch::new(1, 1);
+        let limit = position + room as i32 - 1;
+        loop {
+            if cancel.is_cancelled() {
+                bail!(CANCELLED);
+            }
+            // `sample` ya registra el token en la gramática.
+            let token = sampler.sample(&context, -1);
+            if chat.model.vocab().is_eog(token) {
+                break;
+            }
+            pending.extend(chat.model.vocab().token_to_piece(token, false, None));
+            let piece = take_utf8(&mut pending);
+            if !piece.is_empty() {
+                text.push_str(&piece);
+                if let Some(sink) = sink {
+                    let _ = sink.send(piece);
+                }
+            }
+            if position >= limit {
+                if json {
+                    bail!("La respuesta del modelo local ha llegado al límite de longitud.");
+                }
+                break;
+            }
+            batch.clear();
+            batch.add(token, position, &[0], true)?;
+            position += 1;
+            context.decode(&mut batch)?;
+        }
+        if text.trim().is_empty() {
+            bail!("el modelo local ha devuelto una respuesta vacía");
+        }
+        Ok(text)
+    }
+
+    fn evaluate_text(
+        model: &LlamaModel,
+        context: &mut LlamaContext<'_>,
+        prompt: &str,
+        cancel: &CancellationToken,
+    ) -> Result<i32> {
+        let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
+        let last = tokens.len().checked_sub(1).context("petición vacía")?;
+        let mut batch = LlamaBatch::new(BATCH, 1);
+        for (index, chunk) in tokens.chunks(BATCH).enumerate() {
+            if cancel.is_cancelled() {
+                bail!(CANCELLED);
+            }
+            batch.clear();
+            for (offset, token) in chunk.iter().enumerate() {
+                let position = index * BATCH + offset;
+                batch.add(*token, position as i32, &[0], position == last)?;
+            }
+            context.decode(&mut batch)?;
+        }
+        Ok(tokens.len() as i32)
+    }
+
+    fn evaluate_images(
+        vision: &mut MtmdContext,
+        context: &mut LlamaContext<'_>,
+        request: &GenerateRequest,
+        prompt: String,
+    ) -> Result<i32> {
+        let mut bitmaps = Vec::new();
+        for image in request.messages.iter().flat_map(|message| &message.images) {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&image.jpeg_base64)?;
+            bitmaps.push(
+                MtmdBitmap::from_buffer(vision, &bytes, false).context("no se pudo leer la captura")?,
+            );
+        }
+        let input = MtmdInputText { text: prompt, add_special: true, parse_special: true };
+        let chunks = vision
+            .tokenize(input, &bitmaps.iter().collect::<Vec<_>>())
+            .context("el modelo de visión no acepta la captura")?;
+        if chunks.total_tokens() >= context.n_ctx() as usize {
+            bail!("La captura no cabe en el contexto del modelo local. Aumenta su tamaño en Ajustes.");
+        }
+        Ok(chunks.eval_chunks(vision, context, 0, 0, BATCH as i32, true)?)
+    }
+
+    /// Saca de `bytes` el texto completo y deja dentro un carácter a medias.
+    fn take_utf8(bytes: &mut Vec<u8>) -> String {
+        let complete = match std::str::from_utf8(bytes) {
+            Ok(_) => bytes.len(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Err(_) => bytes.len(),
+        };
+        let taken: Vec<u8> = bytes.drain(..complete).collect();
+        String::from_utf8_lossy(&taken).into_owned()
+    }
+
+    fn embed(
+        backend: &LlamaBackend,
+        embedder: &mut Option<Embedder>,
+        settings: &EngineSettings,
+        text: &str,
+    ) -> Result<Vec<f32>> {
+        let path = settings.embedding_model_path.trim();
+        if embedder.as_ref().is_none_or(|loaded| loaded.path != path) {
+            *embedder = None;
+            let model = load_model(backend, path, settings.gpu_layers)?;
+            *embedder = Some(Embedder { path: path.to_string(), model });
+        }
+        let model = &embedder.as_ref().context("modelo de embeddings no cargado")?.model;
+        let params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(EMBED_CONTEXT))
+            .with_n_batch(EMBED_CONTEXT)
+            .with_n_ubatch(EMBED_CONTEXT)
+            .with_n_threads_batch(threads())
+            .with_pooling_type(LlamaPoolingType::Last)
+            .with_embeddings(true);
+        let mut context = model.new_context(backend, params)?;
+        let mut tokens = model.vocab().tokenize(text.as_bytes(), true, false);
+        tokens.truncate(EMBED_CONTEXT as usize - 1);
+        // Los modelos de embeddings de Qwen resumen el texto en el token final.
+        if tokens.last() != Some(&model.vocab().eos()) {
+            tokens.push(model.vocab().eos());
+        }
+        let mut batch = LlamaBatch::new(tokens.len(), 1);
+        batch.add_sequence(&tokens, 0, true)?;
+        context.decode(&mut batch)?;
+        let vector = context.embeddings_seq_ith(0)?;
+        let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+        if !norm.is_normal() {
+            bail!("el modelo de embeddings ha devuelto un vector vacío");
+        }
+        Ok(vector.iter().map(|value| value / norm).collect())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn split_characters_wait_for_their_end() {
+            let mut bytes = "añ".as_bytes()[..2].to_vec();
+            assert_eq!(take_utf8(&mut bytes), "a");
+            bytes.push("ñ".as_bytes()[1]);
+            assert_eq!(take_utf8(&mut bytes), "ñ");
+            let mut broken = vec![b'a', 0xff, b'b'];
+            assert_eq!(take_utf8(&mut broken), "a\u{fffd}b");
+        }
+    }
+}

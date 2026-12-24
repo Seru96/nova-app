@@ -1,0 +1,166 @@
+name: Instaladores
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar la versión al terminar (si no, queda como borrador)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Crea (o reutiliza) un borrador de release. Los dos instaladores se suben al
+  # mismo borrador y solo se publica cuando todo ha terminado bien.
+  preparar:
+    name: Preparar release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(jq -r .version package.json)"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [ "$TAG" != "v$VERSION" ]; then
+              echo "::error::El tag $TAG no coincide con la versión $VERSION de package.json"
+              exit 1
+            fi
+          else
+            TAG="v$VERSION"
+          fi
+          PUBLISHED="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\" and .draft == false)] | length")"
+          if [ "$PUBLISHED" != "0" ]; then
+            echo "::error::$TAG ya está publicada. Sube la versión en package.json."
+            exit 1
+          fi
+          ID="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\" and .draft)][0].id // empty")"
+          if [ -z "$ID" ]; then
+            ID="$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Nova $TAG" \
+              -F draft=true -F generate_release_notes=true --jq .id)"
+          fi
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  instaladores:
+    name: ${{ matrix.nombre }}
+    needs: preparar
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nombre: Windows (.exe y .msi)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc --features gpu-vulkan
+          - nombre: macOS Apple Silicon (.dmg)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - name: SDK de Vulkan
+        if: runner.os == 'Windows'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          github_token: ${{ github.token }}
+          cache: true
+          stripdown: true
+      # llama.cpp genera rutas muy largas y MSBuild falla por encima de 260.
+      - name: Ruta de compilación corta
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "CARGO_TARGET_DIR=C:/t" >> "$GITHUB_ENV"
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+      - name: Entorno de MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          releaseId: ${{ needs.preparar.outputs.release_id }}
+          tagName: ${{ needs.preparar.outputs.tag }}
+          uploadUpdaterJson: false
+          args: ${{ matrix.args }}
+
+  ios:
+    name: Verificar iOS / iPadOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ios
+      - run: npm ci
+      - run: npm run build
+      - name: cargo check para dispositivo
+        working-directory: src-tauri
+        run: cargo check --target aarch64-apple-ios --lib
+      - name: El cliente móvil no arrastra el Nodo Cerebro
+        working-directory: src-tauri
+        run: |
+          TREE="$(cargo tree --target aarch64-apple-ios --edges normal --prefix none)"
+          if echo "$TREE" | grep -E '^(llama-cpp|axum|rusqlite|enigo|xcap|device_query|anthropic) '; then
+            echo "::error::Una dependencia de escritorio ha llegado a iOS"
+            exit 1
+          fi
+      - run: npm run tauri -- ios init --ci
+      - name: Proyecto de Xcode compilado para el simulador (sin firma)
+        run: npm run tauri -- ios build --debug --target aarch64-sim --ci
+
+  publicar:
+    name: Publicar release
+    needs: [preparar, instaladores, ios]
+    if: github.ref_type == 'tag' || inputs.publicar
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.preparar.outputs.release_id }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -X PATCH -F draft=false --jq .html_url

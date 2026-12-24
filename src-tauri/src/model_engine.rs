@@ -1,0 +1,284 @@
+//! `ModelEngine`: una sola interfaz para el modelo embebido y las APIs.
+
+use crate::protocol::{EngineState, EngineStatus, Role};
+use crate::secrets::Secrets;
+use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, Settings};
+use anyhow::{bail, Result};
+use async_trait::async_trait;
+use std::sync::{Arc, RwLock};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// Imagen JPEG codificada en base64.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    pub jpeg_base64: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineMessage {
+    pub role: Role,
+    pub text: String,
+    pub images: Vec<ImageData>,
+}
+
+impl EngineMessage {
+    pub fn new(role: Role, text: impl Into<String>) -> Self {
+        Self { role, text: text.into(), images: Vec::new() }
+    }
+
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::new(Role::User, text)
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self::new(Role::Assistant, text)
+    }
+}
+
+/// Formato que se exige a la respuesta.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    /// Un objeto JSON. El modelo local lo cumple por gramática.
+    Json { grammar: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct GenerateRequest {
+    pub system: String,
+    pub messages: Vec<EngineMessage>,
+    pub max_tokens: u32,
+    pub format: OutputFormat,
+}
+
+/// Canal por el que salen los fragmentos según se generan.
+pub type TokenSink = mpsc::UnboundedSender<String>;
+
+#[async_trait]
+pub trait ModelEngine: Send + Sync {
+    /// Nombre visible, por ejemplo `local · Qwen3.5-9B` o `claude-opus-5-6`.
+    fn name(&self) -> String;
+    fn is_local(&self) -> bool;
+    fn supports_vision(&self) -> bool;
+    /// Tokens que caben entre la petición y la respuesta.
+    fn context_window(&self) -> usize;
+
+    /// Genera una respuesta. Los fragmentos se emiten por `sink` y el texto
+    /// completo se devuelve al final. Cancelar es un error.
+    async fn generate(
+        &self,
+        request: GenerateRequest,
+        sink: Option<TokenSink>,
+        cancel: CancellationToken,
+    ) -> Result<String>;
+
+    /// Vector normalizado para la memoria semántica, si el motor sabe hacerlo.
+    async fn embed(&self, _text: &str) -> Result<Option<Vec<f32>>> {
+        Ok(None)
+    }
+
+    /// Libera la memoria del modelo.
+    async fn unload(&self) {}
+}
+
+pub const CANCELLED: &str = "Cancelado";
+
+/// Elige motor según la política y la tarea.
+pub struct EngineRouter {
+    local: Arc<dyn LocalModel>,
+    settings: Arc<RwLock<Settings>>,
+    secrets: Arc<Secrets>,
+}
+
+/// Lo que el enrutador necesita saber del modelo embebido.
+pub trait LocalModel: ModelEngine {
+    fn status(&self) -> EngineStatus;
+    fn is_available(&self) -> bool;
+}
+
+impl EngineRouter {
+    pub fn new(local: Arc<dyn LocalModel>, settings: Arc<RwLock<Settings>>, secrets: Arc<Secrets>) -> Self {
+        Self { local, settings, secrets }
+    }
+
+    fn engine_settings(&self) -> EngineSettings {
+        self.settings.read().unwrap().engine.clone()
+    }
+
+    fn local(&self) -> Option<Arc<dyn ModelEngine>> {
+        self.local.is_available().then(|| Arc::clone(&self.local) as Arc<dyn ModelEngine>)
+    }
+
+    fn cloud(&self) -> Result<Option<Arc<dyn ModelEngine>>> {
+        let settings = self.engine_settings();
+        let (secret, custom) = match settings.cloud_provider {
+            CloudProvider::Claude => ("claude_api_key", false),
+            CloudProvider::Openai => (
+                "openai_api_key",
+                settings.openai_base_url != EngineSettings::default().openai_base_url,
+            ),
+            CloudProvider::Gemini => ("gemini_api_key", false),
+        };
+        let key = self.secrets.get(secret)?.unwrap_or_default();
+        // Un servidor propio compatible con OpenAI puede no pedir clave.
+        if key.is_empty() && !custom {
+            return Ok(None);
+        }
+        Ok(Some(crate::cloud_engines::build(&settings, key)?))
+    }
+
+    /// Motor para el chat y para los agentes de la raíz.
+    pub fn interactive(&self) -> Result<Arc<dyn ModelEngine>> {
+        let (local, cloud) = (self.local(), self.cloud()?);
+        let chosen = match self.engine_settings().policy {
+            EnginePolicy::Local => local,
+            EnginePolicy::Hybrid => local.or(cloud),
+            EnginePolicy::Cloud => cloud.or(local),
+        };
+        match chosen {
+            Some(engine) => Ok(engine),
+            None => bail!(
+                "No hay ningún modelo listo. Descarga uno local o añade una clave de API en Ajustes › Modelo."
+            ),
+        }
+    }
+
+    /// Motor de refuerzo cuando el local se atasca. Solo existe en modo híbrido.
+    pub fn escalation(&self) -> Result<Option<Arc<dyn ModelEngine>>> {
+        match self.engine_settings().policy {
+            EnginePolicy::Hybrid if self.local.is_available() => self.cloud(),
+            _ => Ok(None),
+        }
+    }
+
+    /// Motor que puede ver la pantalla.
+    pub fn vision(&self) -> Result<Arc<dyn ModelEngine>> {
+        let policy = self.engine_settings().policy;
+        let local = self.local().filter(|engine| engine.supports_vision());
+        let cloud = if policy == EnginePolicy::Local { None } else { self.cloud()? };
+        let chosen = if policy == EnginePolicy::Cloud { cloud.or(local) } else { local.or(cloud) };
+        match chosen {
+            Some(engine) => Ok(engine),
+            None => bail!(
+                "Ningún modelo disponible puede ver la pantalla. Añade el archivo mmproj del modelo local o una API."
+            ),
+        }
+    }
+
+    /// Motor para leer correo: local salvo permiso expreso.
+    pub fn private(&self) -> Result<Arc<dyn ModelEngine>> {
+        if let Some(local) = self.local() {
+            return Ok(local);
+        }
+        if self.settings.read().unwrap().watcher.allow_cloud_email {
+            if let Some(cloud) = self.cloud()? {
+                return Ok(cloud);
+            }
+        }
+        bail!("Hace falta un modelo local para revisar el correo, o permitir la API en Ajustes › Correo.")
+    }
+
+    pub async fn embed(&self, text: &str) -> Option<Vec<f32>> {
+        match self.local.embed(text).await {
+            Ok(vector) => vector,
+            Err(error) => {
+                tracing::warn!(%error, "sin embeddings: se usa la búsqueda por palabras");
+                None
+            }
+        }
+    }
+
+    pub async fn unload_local(&self) {
+        self.local.unload().await;
+    }
+
+    pub fn status(&self) -> EngineStatus {
+        let local = self.local.status();
+        match self.interactive() {
+            Ok(engine) if !engine.is_local() => EngineStatus {
+                state: EngineState::Ready,
+                engine: engine.name(),
+                vision: engine.supports_vision(),
+                detail: None,
+            },
+            Ok(_) => local,
+            Err(error) => EngineStatus {
+                state: if local.state == EngineState::Error { EngineState::Error } else { EngineState::Unconfigured },
+                engine: String::new(),
+                vision: false,
+                detail: local.detail.or(Some(error.to_string())),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    /// Motor con respuestas escritas de antemano que guarda lo que recibe.
+    #[derive(Default)]
+    pub struct ScriptedEngine {
+        pub replies: Mutex<VecDeque<String>>,
+        pub requests: Mutex<Vec<GenerateRequest>>,
+        pub vision: bool,
+    }
+
+    impl ScriptedEngine {
+        pub fn new(replies: &[&str]) -> Self {
+            Self {
+                replies: Mutex::new(replies.iter().map(|reply| reply.to_string()).collect()),
+                ..Self::default()
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ModelEngine for ScriptedEngine {
+        fn name(&self) -> String {
+            "guion".into()
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn supports_vision(&self) -> bool {
+            self.vision
+        }
+        fn context_window(&self) -> usize {
+            16_384
+        }
+        async fn generate(
+            &self,
+            request: GenerateRequest,
+            sink: Option<TokenSink>,
+            cancel: CancellationToken,
+        ) -> Result<String> {
+            self.requests.lock().unwrap().push(request);
+            if cancel.is_cancelled() {
+                bail!(CANCELLED);
+            }
+            let Some(reply) = self.replies.lock().unwrap().pop_front() else {
+                bail!("el guion se ha acabado");
+            };
+            if let Some(sink) = sink {
+                for piece in reply.split_inclusive(' ') {
+                    let _ = sink.send(piece.to_string());
+                }
+            }
+            Ok(reply)
+        }
+    }
+
+    impl LocalModel for ScriptedEngine {
+        fn status(&self) -> EngineStatus {
+            EngineStatus { state: EngineState::Ready, engine: self.name(), vision: self.vision, detail: None }
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+    }
+}

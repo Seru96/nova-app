@@ -1,0 +1,219 @@
+//! Qué acciones de ratón y teclado se permiten, cuáles piden permiso y cuáles
+//! no se hacen nunca. La idea de tres veredictos viene de Freefall (MIT).
+
+use super::Action;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Allow,
+    Confirm(&'static str),
+    Deny(&'static str),
+}
+
+struct Rule {
+    reason: &'static str,
+    /// Raíces de palabra, sin tildes y en minúsculas.
+    stems: &'static [&'static str],
+}
+
+const RULES: &[Rule] = &[
+    Rule {
+        reason: "Parece una compra o un pago",
+        stems: &[
+            "comprar", "compra ahora", "pagar", "pago", "pedido", "suscrib", "contratar", "donar",
+            "transfer", "buy", "purchase", "checkout", "pay", "order", "subscribe", "donate",
+            "apple pay", "google pay", "bizum", "paypal",
+        ],
+    },
+    Rule {
+        reason: "Parece un envío o una publicación",
+        stems: &[
+            "enviar", "envia", "envio", "publicar", "publica", "postear", "tuitear", "responder", "send",
+            "submit", "publish", "post", "tweet", "reply", "share", "compartir",
+        ],
+    },
+    Rule {
+        reason: "Parece un borrado",
+        stems: &[
+            "borrar", "borra", "eliminar", "elimina", "suprimir", "vaciar", "descartar", "formatear",
+            "desinstalar", "restablecer", "delete", "remove", "erase", "trash", "empty", "discard",
+            "format", "uninstall", "reset", "papelera",
+        ],
+    },
+    Rule {
+        reason: "Acepta condiciones o cambia permisos",
+        stems: &[
+            "aceptar y", "acepto", "autorizar", "permitir", "conceder", "firmar", "instalar", "agree",
+            "accept", "authorize", "allow", "grant", "sign", "install", "confirm", "cerrar sesion",
+            "log out", "sign out",
+        ],
+    },
+];
+
+const PASSWORD_TERMS: &[&str] =
+    &["contrasena", "password", "passcode", "clave", "pin", "cvv", "cvc", "codigo de seguridad", "2fa", "otp"];
+
+/// Combinaciones que nunca se pulsan: sacan de la sesión o apagan el equipo.
+const DENIED_KEYS: &[&str] = &["ctrl+alt+delete", "meta+l", "ctrl+meta+q", "meta+shift+q", "alt+meta+escape"];
+
+const CONFIRMED_KEYS: &[(&str, &str)] = &[
+    ("ctrl+enter", "Suele enviar el mensaje"),
+    ("meta+enter", "Suele enviar el mensaje"),
+    ("alt+f4", "Cierra la ventana"),
+    ("ctrl+w", "Cierra la pestaña o la ventana"),
+    ("meta+w", "Cierra la pestaña o la ventana"),
+    ("ctrl+f4", "Cierra la pestaña o la ventana"),
+    ("meta+q", "Cierra la aplicación"),
+    ("ctrl+q", "Cierra la aplicación"),
+    ("shift+delete", "Borra sin pasar por la papelera"),
+    ("meta+delete", "Borra archivos"),
+    ("meta+backspace", "Borra archivos"),
+    ("delete", "Puede borrar lo seleccionado"),
+    ("meta+r", "Abre «Ejecutar», que lanza cualquier programa"),
+    ("meta+x", "Abre el menú de administración"),
+];
+
+/// Minúsculas y sin tildes, para comparar textos en español y en inglés.
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// `true` si alguna palabra de `text` empieza por `stem`.
+fn has_stem(text: &str, stem: &str) -> bool {
+    text.match_indices(stem).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(char::is_alphanumeric)
+    })
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(char::is_alphanumeric)
+            && !text[at + word.len()..].chars().next().is_some_and(char::is_alphanumeric)
+    })
+}
+
+fn judge_target(target: &str) -> Verdict {
+    let target = fold(target);
+    RULES
+        .iter()
+        .find(|rule| rule.stems.iter().any(|stem| has_stem(&target, stem)))
+        .map_or(Verdict::Allow, |rule| Verdict::Confirm(rule.reason))
+}
+
+/// Escribe la combinación siempre igual: modificadores en orden y sin alias.
+pub fn normalize_keys(keys: &str) -> String {
+    let mut modifiers = Vec::new();
+    let mut main = Vec::new();
+    // «ctrl++» es Ctrl y la tecla «+».
+    let text = fold(keys).replace(' ', "");
+    let text = text.strip_suffix("++").map_or(text.clone(), |start| format!("{start}+plus"));
+    for part in text.split('+').filter(|part| !part.is_empty()) {
+        match part {
+            "ctrl" | "control" => modifiers.push("ctrl"),
+            "alt" | "option" | "opt" => modifiers.push("alt"),
+            "shift" | "mayus" => modifiers.push("shift"),
+            "cmd" | "command" | "win" | "windows" | "super" | "meta" => modifiers.push("meta"),
+            "return" | "intro" => main.push("enter"),
+            "esc" => main.push("escape"),
+            "del" | "supr" => main.push("delete"),
+            "spacebar" | "espacio" => main.push("space"),
+            other => main.push(other),
+        }
+    }
+    let mut all: Vec<&str> =
+        ["ctrl", "alt", "meta", "shift"].into_iter().filter(|name| modifiers.contains(name)).collect();
+    all.extend(main);
+    all.join("+")
+}
+
+pub fn judge(action: &Action) -> Verdict {
+    match action {
+        Action::Look { .. } | Action::Scroll { .. } | Action::Wait { .. } | Action::Move { .. } => Verdict::Allow,
+        Action::Click { target, .. } | Action::DoubleClick { target, .. } => judge_target(target),
+        // Un clic derecho solo abre un menú; lo que se elija después se juzga.
+        Action::RightClick { .. } => Verdict::Allow,
+        Action::Drag { target, .. } => judge_target(target),
+        Action::TypeText { text, target } => {
+            let place = fold(target).replace("palabra clave", "").replace("palabras clave", "");
+            if PASSWORD_TERMS.iter().any(|term| has_word(&place, term)) {
+                return Verdict::Deny("Nova no escribe contraseñas ni códigos: hazlo tú");
+            }
+            if text.contains('\n') {
+                return Verdict::Confirm("El texto incluye Intro y puede enviarse al escribirlo");
+            }
+            Verdict::Allow
+        }
+        Action::KeyCombo { keys, target } => {
+            let keys = normalize_keys(keys);
+            if DENIED_KEYS.iter().any(|denied| normalize_keys(denied) == keys) {
+                return Verdict::Deny("Esa combinación bloquea o cierra la sesión");
+            }
+            if let Some((_, reason)) = CONFIRMED_KEYS.iter().find(|(combo, _)| normalize_keys(combo) == keys) {
+                return Verdict::Confirm(reason);
+            }
+            // Intro acciona lo que esté enfocado: vale lo que diga el objetivo.
+            if keys == "enter" || keys == "space" {
+                return judge_target(target);
+            }
+            Verdict::Allow
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(target: &str) -> Verdict {
+        judge(&Action::Click { x: 1, y: 1, target: target.into() })
+    }
+
+    fn keys(keys: &str, target: &str) -> Verdict {
+        judge(&Action::KeyCombo { keys: keys.into(), target: target.into() })
+    }
+
+    #[test]
+    fn sensitive_buttons_need_a_yes() {
+        for target in [
+            "botón Enviar", "Comprar ya", "Vaciar la papelera", "Pay now", "Delete file", "Sí, eliminar",
+            "Publicar entrada", "Realizar pedido", "Instalar",
+        ] {
+            assert!(matches!(click(target), Verdict::Confirm(_)), "{target}");
+        }
+        for target in ["menú Archivo", "campo de búsqueda", "pestaña Vista", "botón Copiar", "Repaying"] {
+            assert_eq!(click(target), Verdict::Allow, "{target}");
+        }
+    }
+
+    #[test]
+    fn combos_are_recognised_however_they_are_written() {
+        assert!(matches!(keys("Control + Return", ""), Verdict::Confirm(_)));
+        assert!(matches!(keys("shift+cmd+Q", ""), Verdict::Deny(_)));
+        assert!(matches!(keys("Win+L", ""), Verdict::Deny(_)));
+        assert!(matches!(keys("intro", "Enviar mensaje"), Verdict::Confirm(_)));
+        assert_eq!(keys("ctrl+c", ""), Verdict::Allow);
+        assert_eq!(keys("enter", "barra de búsqueda"), Verdict::Allow);
+        assert_eq!(normalize_keys("ctrl++"), "ctrl+plus");
+    }
+
+    #[test]
+    fn passwords_are_never_typed() {
+        let typing = |text: &str, target: &str| {
+            judge(&Action::TypeText { text: text.into(), target: target.into() })
+        };
+        assert!(matches!(typing("x", "campo Contraseña"), Verdict::Deny(_)));
+        assert!(matches!(typing("hola\n", "chat"), Verdict::Confirm(_)));
+        assert_eq!(typing("hola", "opinión"), Verdict::Allow);
+    }
+}

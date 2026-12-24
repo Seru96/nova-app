@@ -1,0 +1,372 @@
+//! Nova: Nodo Cerebro en Windows y macOS, cliente ligero en iOS.
+
+pub mod client;
+pub mod protocol;
+pub mod secrets;
+
+/// Módulos del Nodo Cerebro. En iOS no se compila ninguno.
+macro_rules! desktop_modules {
+    ($($name:ident),+ $(,)?) => { $(#[cfg(not(target_os = "ios"))] pub mod $name;)+ };
+}
+
+desktop_modules!(
+    agent_loop,
+    brain,
+    chat,
+    cloud_engines,
+    computer,
+    desktop,
+    downloads,
+    email,
+    local_engine,
+    mcp,
+    mobile_bridge,
+    model_engine,
+    models,
+    oauth,
+    overlay,
+    proactive_watcher,
+    server,
+    settings,
+    shell,
+    store,
+    stream_parser,
+    telegram,
+    tools,
+);
+
+use client::{ClientSink, ConnectionMode, ConnectionState, RemoteClient, CONNECTION_CHANNEL, EVENT_CHANNEL};
+use secrets::Secrets;
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
+
+/// Los comandos devuelven los errores como texto para enseñarlos tal cual.
+type CommandResult<T> = Result<T, String>;
+
+fn shown(error: impl Into<anyhow::Error>) -> String {
+    format!("{:#}", error.into())
+}
+
+/// Lleva al WebView lo que llega del Nodo Cerebro y muestra las notificaciones.
+struct WebViewSink {
+    app: AppHandle,
+}
+
+impl WebViewSink {
+    fn window_focused(&self) -> bool {
+        self.app
+            .get_webview_window("main")
+            .is_some_and(|window| window.is_visible().unwrap_or(true) && window.is_focused().unwrap_or(false))
+    }
+
+    fn notify(&self, event: &Value) {
+        let (title, body) = match event["type"].as_str() {
+            Some("alert_upserted") if event["alert"]["status"] == "pending" && event["alert"]["error"].is_null() => {
+                (event["alert"]["title"].as_str(), event["alert"]["summary"].as_str())
+            }
+            Some("intervention_requested") => (Some("Nova te necesita"), event["intervention"]["question"].as_str()),
+            _ => return,
+        };
+        if self.window_focused() {
+            return;
+        }
+        let shown =
+            self.app.notification().builder().title(title.unwrap_or("Nova")).body(body.unwrap_or_default()).show();
+        if let Err(error) = shown {
+            tracing::warn!(%error, "no se pudo mostrar la notificación");
+        }
+    }
+}
+
+impl ClientSink for WebViewSink {
+    fn event(&self, event: Value) {
+        self.notify(&event);
+        if let Err(error) = self.app.emit_to("main", EVENT_CHANNEL, event) {
+            tracing::warn!(%error, "el WebView no recibe eventos");
+        }
+    }
+
+    fn connection(&self, state: ConnectionState) {
+        if let Err(error) = self.app.emit_to("main", CONNECTION_CHANNEL, state) {
+            tracing::warn!(%error, "el WebView no recibe eventos");
+        }
+    }
+}
+
+/// Enlace `nova://` recibido antes de que la interfaz estuviera lista.
+#[derive(Default)]
+struct PendingLink(Mutex<Option<String>>);
+
+#[derive(Serialize)]
+struct AppInfo {
+    platform: &'static str,
+    /// Este equipo puede ser Nodo Cerebro.
+    can_host: bool,
+    /// Última dirección remota usada.
+    remote_url: Option<String>,
+    version: &'static str,
+}
+
+#[tauri::command]
+fn app_info(client: State<'_, Arc<RemoteClient>>) -> AppInfo {
+    AppInfo {
+        platform: std::env::consts::OS,
+        can_host: cfg!(not(target_os = "ios")),
+        remote_url: client.saved_profile().and_then(|profile| profile.url),
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+#[tauri::command]
+fn connection_state(client: State<'_, Arc<RemoteClient>>) -> ConnectionState {
+    client.state()
+}
+
+#[tauri::command]
+async fn connect_local(app: AppHandle, client: State<'_, Arc<RemoteClient>>) -> CommandResult<()> {
+    #[cfg(not(target_os = "ios"))]
+    return app.state::<desktop::Desktop>().connect(&client).await.map_err(shown);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, client);
+        Err("Este dispositivo solo puede conectarse a un Nodo Cerebro remoto.".into())
+    }
+}
+
+#[tauri::command]
+async fn connect_remote(
+    app: AppHandle,
+    client: State<'_, Arc<RemoteClient>>,
+    url: String,
+    token: String,
+) -> CommandResult<()> {
+    client.connect(ConnectionMode::Remote, &url, token.trim()).await.map_err(shown)?;
+    // Sin permiso todo funciona igual, solo que sin avisos del sistema.
+    if let Err(error) = app.notification().request_permission() {
+        tracing::warn!(%error, "no se pudo pedir permiso para notificar");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn forget_connection(client: State<'_, Arc<RemoteClient>>) -> CommandResult<()> {
+    client.forget().map_err(shown)
+}
+
+#[tauri::command]
+fn wake_connection(client: State<'_, Arc<RemoteClient>>) {
+    client.wake();
+}
+
+#[tauri::command]
+async fn brain_request(
+    client: State<'_, Arc<RemoteClient>>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> CommandResult<Value> {
+    client.request(&method, &path, body).await.map_err(shown)
+}
+
+#[tauri::command]
+fn brain_send(client: State<'_, Arc<RemoteClient>>, message: Value) -> CommandResult<()> {
+    client.send(message).map_err(shown)
+}
+
+#[tauri::command]
+fn take_link(link: State<'_, PendingLink>) -> Option<String> {
+    link.0.lock().unwrap().take()
+}
+
+/// Datos para vincular un móvil. Solo los conoce la ventana de este equipo.
+#[derive(Serialize)]
+struct PairingInfo {
+    token: String,
+    urls: Vec<String>,
+    tailscale: bool,
+    autostart: bool,
+}
+
+#[tauri::command]
+fn pairing_info(app: AppHandle) -> CommandResult<PairingInfo> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let server = &app.state::<desktop::Desktop>().server;
+        Ok(PairingInfo {
+            token: server.token(),
+            urls: server
+                .addresses()
+                .into_iter()
+                .filter(|address| !address.ip().is_loopback())
+                .map(|address| format!("http://{address}"))
+                .collect(),
+            tailscale: server::tailscale_address().is_some(),
+            autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        })
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        Err("Los datos de vinculación están en el Nodo Cerebro.".into())
+    }
+}
+
+#[tauri::command]
+async fn rotate_token(app: AppHandle, client: State<'_, Arc<RemoteClient>>) -> CommandResult<()> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        let desktop = app.state::<desktop::Desktop>();
+        desktop.server.rotate_token().map_err(shown)?;
+        // La propia ventana usaba el token anterior.
+        if matches!(client.saved_profile(), Some(profile) if profile.mode == ConnectionMode::Local) {
+            desktop.connect(&client).await.map_err(shown)?;
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, client);
+        Err("El token se cambia en el Nodo Cerebro.".into())
+    }
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> CommandResult<()> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let manager = app.autolaunch();
+        let changed = if enabled { manager.enable() } else { manager.disable() };
+        changed.map_err(shown)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, enabled);
+        Err("No disponible en este dispositivo.".into())
+    }
+}
+
+fn open_link(app: &AppHandle, link: &str) {
+    if !link.starts_with("nova://") {
+        return;
+    }
+    *app.state::<PendingLink>().0.lock().unwrap() = Some(link.into());
+    #[cfg(not(target_os = "ios"))]
+    desktop::show_window(app);
+    if let Err(error) = app.emit_to("main", "nova-link", ()) {
+        tracing::warn!(%error, "no se pudo abrir el enlace");
+    }
+}
+
+/// Vuelve a la última conexión sin molestar.
+async fn resume_connection(app: AppHandle) {
+    let client = Arc::clone(&app.state::<Arc<RemoteClient>>());
+    let Some(profile) = client.saved_profile() else { return };
+    let resumed = match (profile.mode, profile.url) {
+        (ConnectionMode::Remote, Some(url)) => match client.saved_remote_token() {
+            Ok(Some(token)) => client.resume(ConnectionMode::Remote, &url, &token),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        },
+        #[cfg(not(target_os = "ios"))]
+        (ConnectionMode::Local, _) => app.state::<desktop::Desktop>().connect(&client).await,
+        _ => Ok(()),
+    };
+    if let Err(error) = resumed {
+        tracing::warn!(%error, "no se pudo recuperar la conexión");
+    }
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let data_dir = app.path().app_data_dir()?;
+    std::fs::create_dir_all(&data_dir)?;
+    let secrets = Arc::new(Secrets::system());
+    let sink = Arc::new(WebViewSink { app: handle.clone() });
+    app.manage(Arc::new(RemoteClient::new(Arc::clone(&secrets), data_dir.join("connection.json"), sink)?));
+    app.manage(PendingLink::default());
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        app.manage(desktop::start(&handle, secrets)?);
+        desktop::build_tray(&handle)?;
+        // Arrancada con el sistema, se queda en la bandeja.
+        if std::env::args().any(|argument| argument == "--hidden") {
+            if let Some(window) = app.get_webview_window("main") {
+                window.hide()?;
+            }
+        }
+        // El instalador registra `nova://`; en desarrollo no hay instalador.
+        #[cfg(all(debug_assertions, not(target_os = "macos")))]
+        if let Err(error) = app.deep_link().register_all() {
+            tracing::warn!(%error, "no se pudo registrar nova://");
+        }
+    }
+
+    if let Some(link) = app.deep_link().get_current()?.and_then(|links| links.into_iter().next()) {
+        open_link(&handle, link.as_str());
+    }
+    let opener = handle.clone();
+    app.deep_link().on_open_url(move |event| {
+        if let Some(link) = event.urls().first() {
+            open_link(&opener, link.as_str());
+        }
+    });
+    tauri::async_runtime::spawn(resume_connection(handle));
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,nova_lib=info")),
+        )
+        .init();
+
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "ios"))]
+    let builder = builder
+        // Tiene que ser el primero: una segunda copia solo enseña la primera.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| desktop::show_window(app)))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .on_window_event(desktop::on_window_event);
+
+    let app = builder
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_deep_link::init())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            connection_state,
+            connect_local,
+            connect_remote,
+            forget_connection,
+            wake_connection,
+            brain_request,
+            brain_send,
+            take_link,
+            pairing_info,
+            rotate_token,
+            set_autostart,
+        ])
+        .setup(setup)
+        .build(tauri::generate_context!())
+        .expect("Nova no ha podido arrancar");
+
+    app.run(|_app, _event| {
+        // En macOS, pulsar el icono del Dock vuelve a enseñar la ventana.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = _event {
+            desktop::show_window(_app);
+        }
+    });
+}
