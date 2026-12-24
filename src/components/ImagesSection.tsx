@@ -65,8 +65,7 @@ export function ImagesSection({ images, reply, onChange, onSaved }: Props) {
               </p>
               {local.downloading ? (
                 <>
-                  <progress aria-label="Descarga del motor local" className="block h-2 w-full accent-accent"
-className="flex flex-wrap justify-between gap-2 text-xs text-soft" max={progress?.total || 1}
+                  <progress aria-label="Descarga del motor local" className="block h-2 w-full accent-accent" max={progress?.total || 1}
                     value={progress?.done || !progress?.total ? undefined : progress.received} />
                   <p className="text-sm text-soft break-all">
                     {progress && !progress.done ? progress.file + " · " + Math.floor(progress.received / 1e6) + " MB" : "Preparando la descarga…"}
