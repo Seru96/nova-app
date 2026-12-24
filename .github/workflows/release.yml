@@ -82,6 +82,16 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      # llama.cpp trae rutas muy largas: pasan de 260 caracteres dentro de la
+      # carpeta normal de Cargo y también en la de compilación.
+      - name: Rutas cortas
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          echo "CARGO_HOME=C:/c" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=C:/t" >> "$GITHUB_ENV"
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -100,13 +110,6 @@ jobs:
           github_token: ${{ github.token }}
           cache: true
           stripdown: true
-      # llama.cpp genera rutas muy largas y MSBuild falla por encima de 260.
-      - name: Ruta de compilación corta
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          echo "CARGO_TARGET_DIR=C:/t" >> "$GITHUB_ENV"
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
       - name: Entorno de MSVC
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
