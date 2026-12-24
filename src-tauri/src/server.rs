@@ -633,7 +633,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_real_client_chats_end_to_end() {
-        let test = TestBrain::new(&["Hola, Sergio.", r#"{"thought":"","action":"finish","args":{"result":"Listo"}}"#]);
+        let test = TestBrain::new(&["Hola, Ana.", r#"{"thought":"","action":"finish","args":{"result":"Listo"}}"#]);
         let (server, url) = start(&test).await;
         let (events, mut received) = mpsc::unbounded_channel();
         let (states, mut changes) = mpsc::unbounded_channel();
@@ -659,7 +659,7 @@ mod tests {
                 _ => {}
             }
         };
-        assert_eq!(streamed, "Hola, Sergio.");
+        assert_eq!(streamed, "Hola, Ana.");
         assert_eq!(run["status"], "succeeded");
 
         client.send(json!({ "type": "resolve_alert", "alert_id": "x", "action": "ignore" })).unwrap();
@@ -668,7 +668,7 @@ mod tests {
         let conversations = client.request("GET", "snapshot", None).await.unwrap()["conversations"].clone();
         let id = conversations[0]["id"].as_str().unwrap();
         let detail = client.request("GET", &format!("conversations/{id}"), None).await.unwrap();
-        assert_eq!(detail["messages"][1]["content"], "Hola, Sergio.");
+        assert_eq!(detail["messages"][1]["content"], "Hola, Ana.");
         assert!(client.request("GET", "../../open/x", None).await.is_err());
 
         // Al cambiar el token, el cliente queda fuera y lo sabe.
