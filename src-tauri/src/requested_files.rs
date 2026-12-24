@@ -854,7 +854,7 @@ mod tests {
     /// La conversación del Mac: el repaso tomó la queja por una petición de Markdown.
     #[tokio::test]
     async fn a_complaint_about_the_format_ends_in_the_right_file() {
-        let create = r#"{"thought":"","action":"create_document","args":{"path":"mareas.docx","content":"Las mareas"}}"#;
+        let create = r#"{"thought":"","action":"create_document","args":{"path":"Mareas.docx","content":"Las mareas"}}"#;
         let finish = r#"{"thought":"","action":"finish","args":{"result":"Aquí tienes el Word."}}"#;
         let doubt = r#"{"ok":false,"problem":"El contenido generado es Markdown y el usuario solicitó explícitamente un archivo Markdown"}"#;
         for complaint in ["eso no es un word, es un markdown, revísalo", "eso es un markdown, revísalo", "No es lo que te pedí, revísalo"] {
@@ -862,7 +862,10 @@ mod tests {
             let (reply, _) = say(&test, None, "Hazme un Word de 2 páginas sobre las mareas, no me vale en markdown", ChatMode::Chat).await;
             let (reply, artifacts) = say(&test, Some(reply.conversation_id), complaint, ChatMode::Agent).await;
             assert!(reply.content.ends_with("]]\n\nAquí tienes el Word."), "{complaint}: {reply:?}");
-            assert!(artifacts.iter().any(|one| one.title == "mareas.docx" && one.kind == ArtifactKind::Word));
+            // Mismo nombre, también en mayúsculas: Windows y macOS no las distinguen, y
+            // un «mareas.docx» sería allí este mismo archivo.
+            let words: Vec<_> = artifacts.iter().filter(|one| one.kind == ArtifactKind::Word).collect();
+            assert_eq!((words.len(), words[0].title.as_str(), words[0].content.as_str()), (1, "Mareas.docx", "Las mareas"));
             let requests = test.engine.requests.lock().unwrap();
             assert_eq!(requests.len(), 4, "{complaint}");
             assert!(requests[1].messages[0].text.contains("espera recibir un archivo: Word"), "{complaint}");
