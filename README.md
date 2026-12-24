@@ -215,8 +215,8 @@ cd src-tauri && cargo test
 Cambia `version` en `package.json` y sube la etiqueta correspondiente:
 
 ```bash
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.2.3
+git push origin v0.2.3
 ```
 
 GitHub Actions compila Windows y macOS a la vez, comprueba el cliente de iOS y

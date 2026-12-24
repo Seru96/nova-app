@@ -28,7 +28,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,x86_64-apple-ios
+          targets: aarch64-apple-ios
           # swift-rs usa llvm-objcopy para exportar las funciones de los plugins en Swift.
           components: llvm-tools
       - uses: Swatinem/rust-cache@v2
@@ -50,10 +50,5 @@ jobs:
           fi
       - run: npm run tauri -- ios init --ci
       - run: npm run ios:icons
-      - name: Proyecto de Xcode compilado para el simulador (sin firma)
-        # Tauri archiva también lo del simulador, y sin equipo de desarrollo Xcode
-        # se niega. Este ajuste vale para todas las llamadas a xcodebuild del paso.
-        run: |
-          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nCODE_SIGN_IDENTITY =\n' > "$RUNNER_TEMP/sin-firma.xcconfig"
-          export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/sin-firma.xcconfig"
-          npm run tauri -- ios build --debug --target x86_64 --ci
+      - name: Proyecto de Xcode compilado para iPhone y iPad (sin firma)
+        run: npm run tauri -- ios build --debug --target aarch64 --no-sign --ci

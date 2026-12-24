@@ -884,6 +884,9 @@ mod tests {
             preview: None,
             path: None,
             external: false,
+            created_in: None,
+            from_photo: false,
+            image_sources: Vec::new(),
             content: "# Informe\n\n| Mes | Total |\n|---|---|\n| Enero | 5 |".into(),
             updated_at: chrono::Utc::now(),
         };
