@@ -85,6 +85,7 @@ export const api = {
   modelDetails: (repo: string) => request<ModelDetails>("GET", `models/details?${new URLSearchParams({ repo })}`),
   installFoundModel: (repo: string, variant: string) => request<{ id: string }>("POST", "models", { repo, variant }),
   installModel: (id: string) => request<void>("POST", `models/${id}`),
+  deleteModel: (id: string) => request<void>("DELETE", `models/${id}/files`),
   cancelModel: (id: string) => request<void>("DELETE", `models/${id}`),
   memories: () => request<Memory[]>("GET", "memories"),
   addMemory: (text: string) => request<void>("POST", "memories", { text }),

@@ -283,6 +283,8 @@ pub struct Details {
     pub hardware: Hardware,
     /// Por qué no funcionaría en esta versión de Nova.
     pub problem: Option<String>,
+    /// Por qué se descargaría sin visión, si el modelo la ofrece.
+    pub vision_problem: Option<String>,
     /// De mayor a menor tamaño.
     pub variants: Vec<Variant>,
     #[serde(skip)]
@@ -320,7 +322,7 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
     let mut url = Url::parse(hub)?.join(&format!("/api/models/{repo}/tree/main"))?;
     url.set_query(Some("recursive=true"));
     let tree: Vec<TreeEntry> = get_json(http, url).await?;
-    let (groups, projector) = group_files(tree);
+    let (groups, mut projector) = group_files(tree);
     // Todas las versiones comparten vocabulario y arquitectura. Se lee una de 4
     // bits, la más habitual, porque también da el peso de la tabla del disco.
     let sample = groups
@@ -343,6 +345,14 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
     }
     let name = repo.split_once('/').map_or(repo, |(_, name)| name);
     let mixture = header.experts.map_or_else(|| is_mixture(name, &header.architecture), |experts| experts > 0);
+    let mut vision_problem = None;
+    if let Some(file) = &projector {
+        vision_problem = read_header(http, file_url(hub, repo, &file.path)?, file.size, false).await?.vision_problem();
+    }
+    // Descargarlo no serviría de nada: el modelo funciona igual con texto.
+    if vision_problem.is_some() {
+        projector = None;
+    }
     let extra = projector.as_ref().map_or(0, |file| file.size);
     let mut variants: Vec<Variant> = groups
         .into_iter()
@@ -375,6 +385,7 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
         context_length: header.context_length,
         hardware,
         problem: header.problem(),
+        vision_problem,
         variants,
         projector,
     })
@@ -510,6 +521,8 @@ struct Header {
     context_length: Option<u64>,
     tokenizer: Option<String>,
     pre_tokenizer: Option<String>,
+    /// Tipo de proyector, en los archivos `mmproj`.
+    projector: Option<String>,
     /// Peso de `per_layer_token_embd`.
     table_bytes: u64,
     /// Se han podido leer también los tensores.
@@ -527,6 +540,26 @@ impl Header {
             format!("Este modelo necesita una versión más nueva de Nova (tokenizador {}).", pre.unwrap_or(tokenizer))
         })
     }
+}
+
+impl Header {
+    fn vision_problem(&self) -> Option<String> {
+        let kind = self.projector.as_deref()?;
+        (!llama_support::PROJECTORS.contains(&kind)).then(|| {
+            format!("No podrá ver imágenes: su archivo de visión es de un tipo que esta versión de Nova aún no conoce ({kind}).")
+        })
+    }
+}
+
+/// Por qué llama.cpp no podría cargar un archivo `mmproj` ya descargado. Un
+/// archivo ilegible no se juzga aquí: lo hará llama.cpp.
+pub fn projector_problem(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut bytes = Vec::new();
+    file.take(HEADER_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    parse_header(&bytes, size).ok()?.vision_problem()
 }
 
 fn has_disk_table(architecture: &str) -> bool {
@@ -650,6 +683,7 @@ fn parse_header(bytes: &[u8], size: u64) -> Result<Header> {
         match (key.as_str(), value) {
             ("general.architecture", Value::Text(text)) => header.architecture = text,
             ("tokenizer.ggml.model", Value::Text(text)) => header.tokenizer = Some(text),
+            ("clip.projector_type" | "clip.vision.projector_type", Value::Text(text)) => header.projector = Some(text),
             ("tokenizer.ggml.pre", Value::Text(text)) => header.pre_tokenizer = Some(text),
             (key, Value::Number(number)) => match key.strip_prefix(&format!("{}.", header.architecture)) {
                 Some("expert_count") => header.experts = Some(number),
@@ -753,6 +787,13 @@ pub mod testing {
         .concat()
     }
 
+    /// Principio de un `mmproj`.
+    pub fn mmproj(kind: &str) -> Vec<u8> {
+        let string = |key: &str, value: &str| [text(key), 8_u32.to_le_bytes().to_vec(), text(value)].concat();
+        let entries = [string("general.architecture", "clip"), string("clip.vision.projector_type", kind)].concat();
+        [&b"GGUF"[..], &3_u32.to_le_bytes(), &0_u64.to_le_bytes(), &2_u64.to_le_bytes(), &entries].concat()
+    }
+
     /// Imita las rutas de Hugging Face que usa Nova.
     pub struct FakeHub {
         pub url: String,
@@ -811,6 +852,9 @@ pub mod testing {
                 file("Q8_0/Chat-4B-Q8_0-00001-of-00002.gguf", 1000),
                 file("Chat-4B-F16-00001-of-00002.gguf", 1000),
             ]))),
+            "Visor-4B-GGUF" => {
+                Ok(Json(json!([file("Visor-4B-Q4_K_M.gguf", 3 * gb), file("mmproj-F16.gguf", 4 * gb)])))
+            }
             "Raro-GGUF" => Ok(Json(json!([file("Raro-Q4_K_M.gguf", 1000)]))),
             "Mezcla-60B-A3B-GGUF" => Ok(Json(json!([
                 file("Mezcla-60B-A3B-UD-Q8_K_XL.gguf", 60 * gb),
@@ -825,6 +869,9 @@ pub mod testing {
 
     async fn file(Path((_, name, path)): Path<(String, String, String)>) -> Vec<u8> {
         match name.as_str() {
+            _ if path.starts_with("mmproj") => {
+                mmproj(if name.starts_with("Visor") { "proyector-nuevo" } else { "qwen3vl_merger" })
+            }
             "Raro-GGUF" => gguf("qwen35", "del-futuro", None, None),
             "Mezcla-60B-A3B-GGUF" => {
                 let table = path.contains("00002-of").then_some(10 << 30);
@@ -893,6 +940,24 @@ mod tests {
         assert_eq!((large.on_disk_bytes, large.fit), (10 * GB, Fit::TooBig));
     }
 
+    #[tokio::test]
+    async fn vision_nova_cannot_load_is_not_downloaded() {
+        let hub = FakeHub::start().await;
+        let details = details(&http(), &hub.url, "ana/Visor-4B-GGUF", PC).await.unwrap();
+        assert!(details.problem.is_none() && !details.vision && details.projector.is_none());
+        assert!(details.vision_problem.unwrap().contains("proyector-nuevo"));
+        assert_eq!((details.variants[0].size_bytes, details.variants[0].fit), (3 * GB, Fit::Gpu));
+
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("mmproj.gguf");
+        for (kind, problem) in [("proyector-nuevo", true), ("qwen3vl_merger", false)] {
+            std::fs::write(&file, super::testing::mmproj(kind)).unwrap();
+            assert_eq!(projector_problem(&file).is_some(), problem);
+        }
+        std::fs::write(&file, "roto").unwrap();
+        assert!(projector_problem(&file).is_none());
+    }
+
     /// `cargo test the_real_hub -- --ignored --nocapture`
     #[tokio::test]
     #[ignore = "consulta Hugging Face"]
@@ -908,7 +973,7 @@ mod tests {
         }
         for repo in ["unsloth/Qwen4-35B-A3B-GGUF", "unsloth/Qwen3.5-9B-GGUF", "unsloth/Muse-Glimmer-1.5-30B-GGUF"] {
             let details = details(&http, HUB, repo, PC).await.unwrap();
-            println!("{repo}: {:?} {:?}", details.problem, details.projector);
+            println!("{repo}: {:?} {:?} {:?}", details.problem, details.vision_problem, details.projector);
             for variant in &details.variants {
                 println!(
                     "  {} {} MB, {} MB en disco, {:?}, recomendada: {}, {} archivos",

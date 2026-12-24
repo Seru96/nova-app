@@ -353,6 +353,9 @@ export interface ModelInfo {
   installed: boolean;
   active: boolean;
   downloading: boolean;
+  /** Lo que ocupan ahora sus archivos, también a medio descargar. */
+  disk_bytes: number;
+  removable: boolean;
 }
 
 /** Entero en la gráfica, repartido con la RAM o solo con el procesador. */
@@ -407,6 +410,8 @@ export interface ModelDetails {
   context_length: number | null;
   hardware: Hardware;
   problem: string | null;
+  /** Por qué se descargaría sin visión, si el modelo la ofrece. */
+  vision_problem: string | null;
   variants: ModelVariant[];
 }
 
