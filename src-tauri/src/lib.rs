@@ -38,6 +38,7 @@ desktop_modules!(
     overlay,
     pictures,
     placement,
+    previews,
     proactive_watcher,
     server,
     settings,

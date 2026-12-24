@@ -29,7 +29,9 @@ aparte o reutilizar, escríbelo dentro de una etiqueta:
 contenido completo
 </artifact>
 Los de tipo «document» se escriben en Markdown, y el usuario puede guardarlos desde ahí como Word o PDF, y como Excel \
-si llevan tablas: si pide uno de esos formatos, usa ese tipo. Los de tipo «diagram» se escriben en SVG y los de tipo «html» son una página completa sin recursos externos. No uses \
+si llevan tablas: si pide uno de esos formatos, usa ese tipo. Los de tipo «diagram» se escriben en SVG o en Mermaid. Los de tipo «html» son una página \
+completa, con el CSS y el JavaScript dentro: se ven sin internet, así que no uses bibliotecas ni imágenes de otras \
+direcciones. Una tabla de datos va como «code» con language=\"csv\". No uses \
 la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. Para cambiar un artefacto anterior, \
 escríbelo entero otra vez con el mismo título.
 
@@ -159,7 +161,7 @@ files: Vec::new(),
                     .known
                     .iter()
                     .rev()
-                    .find(|artifact| artifact.title == title && !artifact.kind.is_file())
+                    .find(|artifact| artifact.title == title && !artifact.on_disk())
                     .map_or_else(new_id, |artifact| artifact.id.clone());
                 let artifact = Artifact {
                     id,
@@ -171,6 +173,9 @@ files: Vec::new(),
                         kind => kind,
                     },
                     language,
+                    preview: None,
+                    path: None,
+                    external: false,
                     content: String::new(),
                     updated_at: Utc::now(),
                 };
@@ -228,11 +233,14 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool, 
             }
             let shown = if artifact.kind == ArtifactKind::Image {
                 format!("[imagen enseñada al usuario: «{}»]", artifact.title)
-            } else if artifact.kind.is_file() && expanded.contains(&artifact.id.as_str()) {
+            } else if artifact.external {
+                let path = artifact.path.as_deref().unwrap_or_default();
+                format!("[archivo del usuario enseñado en pantalla: {path}. Su contenido no está aquí: hay que leerlo]")
+            } else if artifact.on_disk() && expanded.contains(&artifact.id.as_str()) {
                 format!("[archivo «{}», enseñado también más adelante]", artifact.title)
-            } else if artifact.kind.is_file() {
+            } else if artifact.on_disk() {
                 expanded.push(&artifact.id);
-                let path = brain.store.file_path(&artifact.id)?.unwrap_or_default();
+                let path = brain.store.file_path(&artifact.id)?.or(artifact.path.clone()).unwrap_or_default();
                 let content = match artifact.kind {
                     ArtifactKind::Sheet => crate::office::sheet::grid_text(&artifact.content),
                     _ => artifact.content.clone(),

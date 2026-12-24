@@ -2,13 +2,22 @@ import { Check, Copy, Download, ExternalLink, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { isFile, previewText, saveOptions, type SaveOption, sheetPages, sheetText } from "../lib/documents";
+import { drawMermaid } from "../lib/mermaid";
+import { externalHosts, hasSource, pageDocument, readableCode, svgDocument, tablePage, type Viewer, viewerOf } from "../lib/preview";
 import type { Artifact } from "../lib/protocol";
 import { useStore } from "../store";
 import { SaveMenu, SheetView } from "./Documents";
 import { Markdown } from "./Markdown";
 import { IconButton } from "./ui";
 
-export const kindNames: Record<Artifact["kind"], string> = {
+const viewerNames: Partial<Record<Viewer, string>> = { page: "Página", svg: "Imagen SVG", mermaid: "Diagrama", table: "Tabla" };
+
+export function kindName(artifact: Artifact): string {
+  const name = viewerNames[viewerOf(artifact)] ?? kindNames[artifact.kind];
+  return name === "Código" && artifact.language ? `${name}, ${artifact.language}` : name;
+}
+
+const kindNames: Record<Artifact["kind"], string> = {
   code: "Código",
   document: "Documento",
   html: "Página",
@@ -23,7 +32,7 @@ export const kindNames: Record<Artifact["kind"], string> = {
 const extensions: Record<string, string> = {
   rust: "rs", python: "py", typescript: "ts", tsx: "tsx", javascript: "js", jsx: "jsx", powershell: "ps1",
   bash: "sh", shell: "sh", json: "json", css: "css", sql: "sql", swift: "swift", yaml: "yml", toml: "toml",
-  html: "html", svg: "svg", java: "java", go: "go", c: "c", cpp: "cpp", csharp: "cs",
+  html: "html", svg: "svg", csv: "csv", tsv: "tsv", mermaid: "mmd", markdown: "md", xml: "xml", java: "java", go: "go", c: "c", cpp: "cpp", csharp: "cs",
 };
 
 /** Solo se enseñan las imágenes que ha preparado Nova, nunca una dirección remota. */
@@ -44,18 +53,66 @@ export function fileName({ title, kind, language, content = "" }: Pick<Artifact,
 }
 
 /** La sirve Nova en un origen aislado: ni red ni acceso a la aplicación. */
-function Preview({ artifact }: { artifact: Artifact }) {
+function Preview({ title, html }: { title: string; html: string }) {
   const attempt = useStore((state) => state.attempt);
   const [url, setUrl] = useState<string>();
   useEffect(() => {
     let current = true;
-    void attempt(() => api.previewPage(artifact.content)).then((page) => current && setUrl(page));
+    void attempt(() => api.previewPage(html)).then((page) => current && setUrl(page));
     return () => {
       current = false;
     };
-  }, [artifact.content, attempt]);
-  return url && <iframe title={artifact.title} sandbox="allow-scripts" src={url} className="h-full w-full bg-white" />;
+  }, [html, attempt]);
+  return url && <iframe title={title} sandbox="allow-scripts" src={url} className="block h-full w-full bg-white" />;
 }
+
+function PagePreview({ artifact }: { artifact: Artifact }) {
+  const html = artifact.preview ?? artifact.content;
+  const page = useMemo(() => pageDocument(html), [html]);
+  const hosts = useMemo(() => externalHosts(html), [html]);
+  return (
+    <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1">
+        <Preview title={artifact.title} html={page} />
+      </div>
+      {hosts.length > 0 && (
+        <p className="border-t border-line px-4 py-2 text-sm break-words text-soft">
+          La vista previa no usa internet, así que puede verse incompleta. Falta lo que la página carga de {hosts.slice(0, 3).join(", ")}
+          {hosts.length > 3 ? ` y ${hosts.length - 3} más` : ""}.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function MermaidPreview({ title, text }: { title: string; text: string }) {
+  const [drawn, setDrawn] = useState<{ svg?: string; failed?: boolean }>({});
+  useEffect(() => {
+    let current = true;
+    drawMermaid(text).then(
+      (svg) => current && setDrawn({ svg }),
+      () => current && setDrawn({ failed: true }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [text]);
+  if (drawn.failed) {
+    return (
+      <>
+        <p className="border-b border-line px-4 py-2 text-sm text-soft">El diagrama tiene un error y no se puede dibujar. Este es su código:</p>
+        <Code text={text} />
+      </>
+    );
+  }
+  return drawn.svg && <Preview title={title} html={svgDocument(drawn.svg)} />;
+}
+
+const Code = ({ text }: { text: string }) => (
+  <pre className="px-4 py-4 font-mono text-[13px] leading-relaxed">
+    <code>{text}</code>
+  </pre>
+);
 
 export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writing: boolean }) {
   const openArtifact = useStore((state) => state.openArtifact);
@@ -68,15 +125,18 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
   const [copied, setCopied] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const isSvg = artifact.kind === "diagram" && /^\s*<svg[\s>]/i.test(artifact.content);
+  const viewer = viewerOf(artifact);
   const image = imageSource(artifact);
   const file = isFile(artifact.kind);
   const pages = useMemo(() => (artifact.kind === "sheet" ? sheetPages(artifact.content) : []), [artifact.kind, artifact.content]);
   // Una versión nueva puede tener menos hojas.
   const page = Math.min(sheet, Math.max(pages.length - 1, 0));
   const options = saveOptions(artifact);
-  const visual = artifact.kind === "html" || isSvg;
-  const showPreview = visual && !writing && !source;
+  const visual = hasSource(viewer);
+  const shown: Viewer = visual && (writing || source) ? "code" : viewer;
+  const table = useMemo(() => (shown === "table" ? [tablePage(artifact.content)] : []), [shown, artifact.content]);
+  // Un programa se ejecutaría al abrirlo: esos solo se miran aquí.
+  const opens = file || (artifact.path !== undefined && viewer !== "code" && viewer !== "mermaid");
 
   useEffect(() => {
     if (writing && following.current && scroller.current) {
@@ -105,10 +165,9 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
     <section aria-label={artifact.title} className="flex h-full min-w-0 flex-col bg-card">
       <header className="flex items-center gap-1 border-b border-line py-2 pr-2 pl-4">
         <div className="mr-auto min-w-0">
-          <h2 className="truncate text-sm font-semibold">{artifact.title}</h2>
+          <h2 title={artifact.path} className="truncate text-sm font-semibold">{artifact.title}</h2>
           <p className="text-xs text-soft">
-            {writing ? "Escribiendo…" : kindNames[artifact.kind]}
-            {artifact.language && !writing ? `, ${artifact.language}` : ""}
+            {writing ? "Escribiendo…" : kindName(artifact)}
           </p>
         </div>
         {visual && !writing && (
@@ -121,7 +180,7 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
             {copied ? <Check size={18} /> : <Copy size={18} />}
           </IconButton>
         )}
-        {file && local && !writing && (
+        {opens && local && !writing && (
           <IconButton label="Abrir en su aplicación" onClick={() => void attempt(() => api.openDocument(artifact.id))}>
             <ExternalLink size={18} />
           </IconButton>
@@ -144,22 +203,26 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
         }}
         className="min-h-0 flex-1 overflow-auto"
       >
-        {showPreview ? (
-          <Preview artifact={artifact} />
-        ) : artifact.kind === "image" ? (
+        {shown === "page" ? (
+          <PagePreview artifact={artifact} />
+        ) : shown === "svg" ? (
+          <Preview title={artifact.title} html={svgDocument(artifact.content)} />
+        ) : shown === "mermaid" ? (
+          <MermaidPreview title={artifact.title} text={artifact.content} />
+        ) : shown === "table" ? (
+          <SheetView pages={table} active={0} onSelect={() => {}} />
+        ) : shown === "image" ? (
           <div className="grid min-h-full place-items-center p-5">
             {image && <img src={image} alt={artifact.title} className="max-h-full max-w-full rounded-lg" />}
           </div>
-        ) : artifact.kind === "sheet" ? (
+        ) : shown === "sheet" ? (
           !writing && <SheetView pages={pages} active={page} onSelect={setSheet} />
-        ) : artifact.kind === "document" || artifact.kind === "email" || file ? (
+        ) : shown === "text" ? (
           <div className="mx-auto max-w-2xl px-5 py-6">
             <Markdown text={previewText(artifact.content)} />
           </div>
         ) : (
-          <pre className="px-4 py-4 font-mono text-[13px] leading-relaxed">
-            <code>{artifact.content}</code>
-          </pre>
+          <Code text={writing ? artifact.content : readableCode(artifact.content, artifact.language, artifact.title)} />
         )}
       </div>
     </section>

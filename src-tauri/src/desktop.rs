@@ -47,7 +47,6 @@ fn main_thread(app: &AppHandle) -> MainThread {
 pub fn start(app: &AppHandle, secrets: Arc<Secrets>) -> Result<Desktop> {
     let data_dir = app.path().app_data_dir()?;
     let settings = Settings::load(&data_dir.join("settings.json"))?;
-    let show_marks = settings.computer.overlay && !cfg!(target_os = "linux");
     let settings = Arc::new(RwLock::new(settings));
 
     // El motor avisa de su estado al nodo, que todavía no existe.
@@ -62,7 +61,7 @@ pub fn start(app: &AppHandle, secrets: Arc<Secrets>) -> Result<Desktop> {
         }),
     )?;
     let overlay: Arc<dyn Overlay> =
-        if show_marks { Arc::new(TauriOverlay::new(app.clone())) } else { Arc::new(NoOverlay) };
+        if cfg!(not(target_os = "linux")) { Arc::new(TauriOverlay::new(app.clone())) } else { Arc::new(NoOverlay) };
     let brain = Brain::new(BrainParts {
         store: Store::open(&data_dir.join("nova.db"))?,
         settings,
