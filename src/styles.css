@@ -68,7 +68,11 @@
 }
 
 @utility safe-top { padding-top: env(safe-area-inset-top); }
-@utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+@utility safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+  /* El teclado ya tapa la zona de la barra de inicio. */
+  [data-keyboard] & { padding-bottom: 0; }
+}
 
 .prose { line-height: 1.65; overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 0.8em; }

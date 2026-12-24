@@ -72,7 +72,7 @@ export function Pairing() {
             <Field label="Dirección del ordenador" hint="Está en Ajustes, Este dispositivo.">
               <input
                 required
-                type="url"
+                type="text"
                 inputMode="url"
                 autoCapitalize="none"
                 autoCorrect="off"
