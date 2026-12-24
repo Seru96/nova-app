@@ -121,7 +121,7 @@ pub fn html_to_text(html: &str) -> String {
     tidy(&decode_entities(&text))
 }
 
-fn decode_entities(text: &str) -> String {
+pub(crate) fn decode_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {

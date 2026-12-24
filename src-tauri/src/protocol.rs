@@ -178,6 +178,8 @@ pub enum ArtifactKind {
     Html,
     Email,
     Diagram,
+    /// `content` es una dirección `data:` ya preparada por Nova.
+    Image,
 }
 
 impl ArtifactKind {
@@ -187,6 +189,7 @@ impl ArtifactKind {
             "html" => Self::Html,
             "email" | "correo" => Self::Email,
             "diagram" | "diagrama" | "svg" | "esquema" => Self::Diagram,
+            "image" | "imagen" | "picture" | "photo" | "foto" => Self::Image,
             _ => Self::Document,
         }
     }

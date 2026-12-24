@@ -4,6 +4,7 @@
 use crate::attachments::Attachments;
 use crate::computer::ComputerControl;
 use crate::email::EmailProvider;
+use crate::launcher::Launcher;
 use crate::mcp::McpHub;
 use crate::model_engine::{EngineRouter, LocalModel, CANCELLED};
 use crate::oauth::{secret_name, AccountTokens, FixedToken, Login, OAuthConfig};
@@ -41,6 +42,7 @@ pub struct Brain {
     pub store: Store,
     pub engines: EngineRouter,
     pub computer: ComputerControl,
+    pub launcher: Arc<dyn Launcher>,
     pub mcp: McpHub,
     pub http: reqwest::Client,
     /// Cambia de valor cada vez que se guardan ajustes, claves o cuentas.
@@ -61,6 +63,7 @@ pub struct BrainParts {
     pub store: Store,
     pub local: Arc<dyn LocalModel>,
     pub computer: ComputerControl,
+    pub launcher: Arc<dyn Launcher>,
 }
 
 impl Brain {
@@ -79,6 +82,7 @@ impl Brain {
             store: parts.store,
             engines,
             computer: parts.computer,
+            launcher: parts.launcher,
             mcp: McpHub::default(),
             http,
             config_version: watch::Sender::new(0),
@@ -205,7 +209,7 @@ impl Brain {
             self.engines.vision()?;
         }
         if mode == ChatMode::Chat {
-            chat::check_size(self, text, &attachments)?;
+            chat::check_size(self, conversation_id.as_deref(), text, &attachments)?;
         }
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
         let now = Utc::now();
@@ -478,12 +482,14 @@ pub fn node_name(settings: &Settings) -> String {
 pub mod testing {
     use super::*;
     use crate::computer::testing::{control, FakeDesktop};
+    use crate::launcher::testing::FakeLauncher;
     use crate::model_engine::testing::ScriptedEngine;
 
     pub struct TestBrain {
         pub brain: Arc<Brain>,
         pub engine: Arc<ScriptedEngine>,
         pub desktop: Arc<FakeDesktop>,
+        pub launcher: Arc<FakeLauncher>,
         pub folder: tempfile::TempDir,
     }
 
@@ -496,6 +502,7 @@ pub mod testing {
             let folder = tempfile::tempdir().unwrap();
             let engine = Arc::new(ScriptedEngine { vision, ..ScriptedEngine::new(replies) });
             let desktop = Arc::new(FakeDesktop::default());
+            let launcher = Arc::new(FakeLauncher::default());
             let brain = Brain::new(BrainParts {
                 data_dir: folder.path().into(),
                 settings: Arc::default(),
@@ -503,9 +510,10 @@ pub mod testing {
                 store: Store::in_memory(),
                 local: engine.clone(),
                 computer: control(&desktop),
+                launcher: launcher.clone(),
             })
             .unwrap();
-            Self { brain, engine, desktop, folder }
+            Self { brain, engine, desktop, launcher, folder }
         }
 
         pub fn add_mailbox(&self, address: &str, mailbox: Arc<dyn EmailProvider>) -> EmailAccount {

@@ -2,7 +2,7 @@
 
 export type ChatMode = "chat" | "agent";
 export type Role = "system" | "user" | "assistant";
-export type ArtifactKind = "code" | "document" | "html" | "email" | "diagram";
+export type ArtifactKind = "code" | "document" | "html" | "email" | "diagram" | "image";
 export type AgentStatus = "running" | "waiting_user" | "succeeded" | "failed" | "cancelled";
 export type AlertKind = "unanswered" | "critical" | "delivery" | "promotion";
 export type AlertStatus = "pending" | "sending" | "sent" | "drafted" | "ignored";
@@ -230,6 +230,12 @@ export interface PairingInfo {
 
 // ---------------------------------------------------------------- Ajustes ---
 
+export interface SharedFolder {
+  path: string;
+  /** Puede cambiar lo que hay dentro sin preguntar cada vez. */
+  write: boolean;
+}
+
 export interface McpServer {
   name: string;
   command: string;
@@ -258,6 +264,7 @@ export interface Settings {
     max_depth: number;
     max_steps: number;
     workspace: string;
+    folders: SharedFolder[];
     shell_timeout_secs: number;
     approve_all_commands: boolean;
     mcp_servers: McpServer[];

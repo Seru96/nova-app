@@ -235,6 +235,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn word_files_arrive_as_text() {
+        use std::io::Write;
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let xml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p>\
+                 <w:r><w:t>Entrega el 3 de enero</w:t></w:r></w:p></w:body></w:document>";
+        archive.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(xml.as_bytes()).unwrap();
+        let data = archive.finish().unwrap().into_inner();
+        let file = FileUpload {
+            name: "Contrato.DOCX".into(),
+            base64: base64::engine::general_purpose::STANDARD.encode(&data),
+        };
+        let read = Attachments::read(Vec::new(), vec![file]).await.unwrap();
+        assert!(read.files[0].text.contains("Entrega el 3 de enero"));
+        assert_eq!(read.files[0].data, data);
+    }
+
+    #[tokio::test]
     async fn unreadable_files_explain_why() {
         let upload = |name: &str, data: &[u8]| {
             vec![FileUpload { name: name.into(), base64: base64::engine::general_purpose::STANDARD.encode(data) }]

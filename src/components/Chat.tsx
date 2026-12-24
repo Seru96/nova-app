@@ -1,12 +1,12 @@
-import { ArrowUp, FileText, LoaderCircle, OctagonX, Paperclip, Square, X } from "lucide-react";
-import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, File as FileIcon, FileText, Folder, LoaderCircle, OctagonX, Paperclip, Square, X } from "lucide-react";
+import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
-import { kindNames } from "./Artifact";
+import { imageSource, kindNames } from "./Artifact";
 import { FileCard, MessageImages } from "./Attachments";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
@@ -134,6 +134,17 @@ function ArtifactLink({ id }: { id: string }) {
   const writing = useStore((state) => state.brain.writing.includes(id));
   const openArtifact = useStore((state) => state.openArtifact);
   if (!artifact) return null;
+  const image = imageSource(artifact);
+  if (image) {
+    return (
+      <figure className="w-fit max-w-full space-y-1.5">
+        <button type="button" aria-label={`Ampliar ${artifact.title}`} onClick={() => openArtifact(id)} className="block max-w-full">
+          <img src={image} alt={artifact.title} className="max-h-96 max-w-full rounded-xl border border-line" />
+        </button>
+        <figcaption className="text-sm text-soft">{artifact.title}</figcaption>
+      </figure>
+    );
+  }
   return (
     <button
       type="button"
@@ -171,6 +182,13 @@ function Screen({ frame }: { frame: ComputerFrame }) {
       </figcaption>
     </figure>
   );
+}
+
+/** Las rutas van escritas en el mensaje: el agente las lee con sus herramientas. */
+export function withPaths(text: string, paths: string[]): string {
+  if (paths.length === 0) return text;
+  const intro = text || "Mira lo que te doy y dime qué contiene.";
+  return `${intro}\n\nArchivos y carpetas que te doy:\n${paths.map((path) => `- ${path}`).join("\n")}`;
 }
 
 function useAttachments() {
@@ -243,6 +261,10 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
+  const attempt = useStore((state) => state.attempt);
+  // Desde otro dispositivo, el selector enseñaría los archivos equivocados.
+  const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
+  const [paths, setPaths] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -255,15 +277,29 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
 
   const send = async () => {
     const message = text.trim();
-    if ((!message && attachments.length === 0) || preparing > 0 || sending || runId) return;
-    if (problem) return;
+    if ((!message && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || runId || problem) return;
     setSending(true);
-    if (await sendChat(message, images.map((item) => item.base64), files.map(({ name, base64 }) => ({ name, base64 })))) {
+    const sent = await sendChat(
+      withPaths(message, paths),
+      images.map((item) => item.base64),
+      files.map(({ name, base64 }) => ({ name, base64 })),
+    );
+    if (sent) {
       setText("");
+      setPaths([]);
       onSent(attachments);
     }
     setSending(false);
   };
+
+  const pick = (folders: boolean) =>
+    attempt(async () => {
+      const chosen = await api.pickPaths(folders);
+      if (chosen.length === 0) return;
+      setPaths((known) => [...new Set([...known, ...chosen])]);
+      // Solo el agente puede leer archivos.
+      setMode("agent");
+    });
 
   return (
     <form
@@ -313,6 +349,18 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             )}
           </p>
         )}
+        {paths.length > 0 && (
+          <ul aria-label="Archivos y carpetas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
+            {paths.map((path) => (
+              <li key={path} title={path} className="flex max-w-full items-center rounded-lg border border-line pl-3 text-sm">
+                <span className="truncate">{path.split(/[\\/]/).filter(Boolean).at(-1) ?? path}</span>
+                <IconButton label={`Quitar ${path}`} onClick={() => setPaths(paths.filter((other) => other !== path))}>
+                  <X size={16} />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        )}
         <textarea
           ref={box}
           rows={1}
@@ -350,9 +398,12 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               void onAdd(files);
             }}
           />
-          <IconButton label="Adjuntar imágenes o archivos" disabled={attachments.length + preparing >= MAX_ATTACHMENTS} onClick={() => picker.current?.click()}>
-            <Paperclip size={20} aria-hidden />
-          </IconButton>
+          <AttachMenu
+            here={here}
+            full={attachments.length + preparing >= MAX_ATTACHMENTS}
+            onAttach={() => picker.current?.click()}
+            onPick={(folders) => void pick(folders)}
+          />
           <div role="radiogroup" aria-label="Modo" className="mr-auto flex rounded-lg bg-side p-0.5">
             {(["chat", "agent"] as const).map((option) => (
               <button
@@ -375,7 +426,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={(!text.trim() && attachments.length === 0) || preparing > 0 || sending || problem !== null}
+              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || problem !== null}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
@@ -384,5 +435,66 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
         </div>
       </div>
     </form>
+  );
+}
+
+/** Un solo sitio para adjuntar. En otro dispositivo solo hay una opción y se abre directamente. */
+function AttachMenu({ here, full, onAttach, onPick }: {
+  here: boolean;
+  full: boolean;
+  onAttach: () => void;
+  onPick: (folders: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => !area.current?.contains(event.target as Node) && setOpen(false);
+    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
+  const option = (icon: ReactNode, title: string, hint: string, action: () => void, disabled = false) => (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => {
+        setOpen(false);
+        action();
+      }}
+      className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-hover disabled:opacity-40"
+    >
+      <span className="mt-0.5 text-soft">{icon}</span>
+      <span>
+        <span className="block text-sm font-medium">{title}</span>
+        <span className="block text-sm text-soft">{hint}</span>
+      </span>
+    </button>
+  );
+
+  return (
+    <div ref={area} className="relative">
+      <IconButton
+        label="Adjuntar"
+        disabled={!here && full}
+        aria-expanded={here ? open : undefined}
+        onClick={() => (here ? setOpen(!open) : onAttach())}
+      >
+        <Paperclip size={20} aria-hidden />
+      </IconButton>
+      {open && (
+        <div className="absolute bottom-full left-0 z-20 mb-2 w-80 max-w-[85vw] rounded-xl border border-line bg-card p-1.5 shadow-lg">
+          {option(<Paperclip size={18} aria-hidden />, "Imágenes o archivos", "Nova recibe una copia y los lee", onAttach, full)}
+          {option(<FileIcon size={18} aria-hidden />, "Archivos de este ordenador", "El agente trabaja con los originales", () => onPick(false))}
+          {option(<Folder size={18} aria-hidden />, "Una carpeta de este ordenador", "El agente trabaja con lo que hay dentro", () => onPick(true))}
+        </div>
+      )}
+    </div>
   );
 }

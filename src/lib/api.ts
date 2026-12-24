@@ -33,6 +33,8 @@ export const api = {
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   /** Dirección aislada en la que ver una página generada. */
   previewPage: async (html: string) => convertFileSrc(await invoke<string>("preview_page", { html }), "artifact"),
+  /** Selector del sistema. Solo existe en el propio Nodo Cerebro. */
+  pickPaths: (folders: boolean) => invoke<string[]>("pick_paths", { folders }),
   /** Devuelve el nombre con el que se ha guardado. */
   saveArtifact: (name: string, content: string) => invoke<string>("save_artifact", { name, content }),
 
