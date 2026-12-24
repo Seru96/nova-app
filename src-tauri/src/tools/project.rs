@@ -12,7 +12,7 @@ const PROJECT: &[Spec] = &[
     },
     Spec {
         name: "start_chats",
-        usage: r#"{"chats":[{"title":"…","goal":"…"}]}: pon de uno a cuatro trabajos independientes en cola, una sola vez. Explica qué has repartido y termina sin esperar."#,
+        usage: r#"{"chats":[{"title":"…","goal":"…"}]}: pon de uno a cuatro trabajos independientes en cola, una sola vez. En cada goal escribe completo lo que toca a ese trabajo y nada de los otros. Explica qué has repartido y termina sin esperar."#,
     },
 ];
 

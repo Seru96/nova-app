@@ -296,3 +296,23 @@ fn offline_messages_arrive_after_the_chat_moves_to_a_project() {
     let lost = b.store.conversation("d").unwrap().unwrap();
     assert!(lost.project_id.is_none() && lost.task.is_none());
 }
+
+#[tokio::test]
+async fn each_job_does_only_its_part_and_the_review_knows_it() {
+    let test = TestBrain::new(&[
+        r#"{"thought":"","action":"project_note","args":{"text":"El cartel va en azul"}}"#,
+        r#"{"thought":"","action":"finish","args":{"result":"Cartel listo"}}"#,
+        r#"{"ok":true,"problem":""}"#,
+    ]);
+    let b = &test.brain;
+    let p = project(&b.store, "Tienda");
+    let main = chat(&b.store, &p, "Principal");
+    assert!(!context(b, &main.id, 4096).unwrap().rules.contains(TASK_RULE));
+    b.store.enqueue(&p.id, &[("Cartel".into(), "Haz el cartel".into())], false).unwrap();
+    let mut events = b.subscribe();
+    b.resume_project(&p.id).unwrap();
+    wait_for(&mut events, |e| matches!(e, ServerEvent::RunFinished { .. }).then_some(())).await;
+    let requests = test.engine.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| request.system.contains(TASK_RULE)));
+}

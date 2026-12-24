@@ -22,6 +22,10 @@ impl ProjectContext {
     }
 }
 
+/// Sin esto, cada trabajo repartido intenta cumplir la meta entera.
+const TASK_RULE: &str = "\nLa meta está repartida entre varias conversaciones y esta es una de ellas. Aquí se hace solo lo \
+que se pide en esta conversación. No hagas el trabajo de las otras. La meta sirve de contexto: que falte el resto no es un fallo.";
+
 fn folder(brain: &Brain, id: &str) -> PathBuf {
     brain.settings().workspace(&brain.data_dir).join("proyectos").join(&id[..8])
 }
@@ -75,8 +79,10 @@ pub fn build(brain: &Brain, id: &str, own: &str, window: usize) -> Result<Projec
     let p = db.project(id)?;
     let dir = folder(brain, id);
     let mut room = (window / 3).saturating_sub(2) * 3;
+    let own_task = if own.is_empty() { None } else { db.conversation(own)?.and_then(|c| c.task) };
+    let part = if own_task.is_some() { TASK_RULE } else { "" };
     let rules = format!(
-        "\n\nProyecto «{}». Guarda el trabajo del proyecto en {}.\nMeta: {}\nInstrucciones del usuario: {}",
+        "\n\nProyecto «{}». Guarda el trabajo del proyecto en {}.{part}\nMeta: {}\nInstrucciones del usuario: {}",
         p.name,
         dir.display(),
         p.goal,
