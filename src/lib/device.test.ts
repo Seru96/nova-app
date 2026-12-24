@@ -42,3 +42,23 @@ it("al volver el ordenador no se pierde lo que sigue en el móvil", () => {
   expect(after.activeRuns).toEqual(["device-iphone-1"]);
   expect(onlyDevice(after).conversations.map((item) => item.id)).toEqual(["aquí"]);
 });
+
+it("al elegir el móvil conserva solo el chat abierto del ordenador con sus mensajes y artefactos", () => {
+  const message = {
+    id: "m", conversation_id: "a", role: "assistant" as const, content: "[[artifact:x]]",
+    run_id: null, error: null, created_at: "",
+  };
+  const artifact = {
+    id: "x", conversation_id: "a", title: "Texto", kind: "document" as const,
+    language: null, content: "Hola", updated_at: "",
+  };
+  const after = onlyDevice({
+    ...emptyBrain,
+    conversations: [chat("a", 24), chat("b", 25)],
+    messages: { a: [message], b: [{ ...message, id: "n", conversation_id: "b" }] },
+    artifacts: { x: artifact, y: { ...artifact, id: "y", conversation_id: "b" } },
+  }, "a");
+  expect(after.conversations).toEqual([chat("a", 24)]);
+  expect(after.messages).toEqual({ a: [message] });
+  expect(after.artifacts).toEqual({ x: artifact });
+});

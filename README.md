@@ -52,9 +52,8 @@ recomienda una versión según la gráfica, la RAM y el disco.
 Se pueden adjuntar hasta 6 imágenes o archivos por mensaje: con el botón,
 pegándolos o arrastrándolos; en el iPhone y el iPad, también con la cámara.
 Nova lee PDF, Word (`.docx`), Excel (`.xlsx`), CSV, texto y código, hasta 20 MB
-en total. Lo que no cabe en el modelo se rechaza con un aviso; en modo Agente,
-los archivos largos se leen por partes. Para las imágenes, un modelo local
-necesita su archivo `mmproj` (**Ajustes → Modelo**). En modo híbrido, si el local
+en total. Los archivos que no caben enteros en el modelo los lee por partes,
+trabajando como agente. Para las imágenes, un modelo local necesita su archivo `mmproj` (**Ajustes → Modelo**). En modo híbrido, si el local
 no entiende imágenes, van a la API junto con esa conversación.
 
 El correo se analiza siempre con el modelo local, salvo que actives lo contrario.
@@ -92,7 +91,9 @@ verificarla, aunque Google mostrará un aviso.
 
 ### Lo que puede hacer el agente
 
-Actívalo con **Agente**, junto al cuadro de texto.
+Nova decide sola cuándo responder y cuándo actuar como agente. Si eliges rutas
+de archivos o carpetas, pasa directamente al agente. Para cambiar de modelo,
+pulsa su nombre junto al cuadro de texto del chat.
 
 - **Abrir aplicaciones, páginas y búsquedas:** «Abre Safari y busca un Mac mini».
   Si el archivo puede ejecutar algo, pregunta antes.
@@ -110,7 +111,7 @@ Actívalo con **Agente**, junto al cuadro de texto.
   permiso para cambiar algo, salvo que lo actives en esa carpeta. Aun así pregunta por
   los archivos ocultos, las claves y, si ha leído internet o correo, por los que ya existen.
 
-Sin activar **Agente**, los documentos que escribe Nova en el chat también se pueden
+Los documentos que escribe Nova en el chat también se pueden
 guardar como Word o PDF, y como Excel si llevan tablas, con el botón de guardar.
 
 ### Control de pantalla

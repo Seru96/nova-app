@@ -803,6 +803,18 @@ mod tests {
             http.get(format!("{url}/api/v1/settings")).bearer_auth(server.token()).send().await.unwrap();
         let text = settings.text().await.unwrap();
         assert!(text.contains("\"claude_api_key\":true") && !text.contains("clave-secreta"));
+
+        // Con su clave, ya se puede elegir desde el chat.
+        let choices = format!("{url}/api/v1/models/choices");
+        let list: Value =
+            http.get(&choices).bearer_auth(server.token()).send().await.unwrap().json().await.unwrap();
+        let mut claude = json!([{
+            "id": "cloud:claude", "name": "claude-opus-5-6", "place": "cloud", "provider": "Claude", "active": false
+        }]);
+        assert_eq!(list, claude);
+        let choose = http.post(&choices).bearer_auth(server.token()).json(&json!({ "id": "cloud:claude" }));
+        claude[0]["active"] = true.into();
+        assert_eq!(choose.send().await.unwrap().json::<Value>().await.unwrap(), claude);
     }
 
     #[tokio::test]

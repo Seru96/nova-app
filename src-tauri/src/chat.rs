@@ -640,6 +640,49 @@ mod tests {
         assert!(said.to_lowercase().contains(&given("NOVA_TEST_EXPECT").to_lowercase()));
     }
 
+    /// Con un modelo de verdad (`NOVA_TEST_MODEL`): cuándo pide pasar a actuar.
+    /// Se permite un fallo, que es lo que cabe esperar de uno pequeño.
+    #[cfg(feature = "local-llm")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "necesita un modelo descargado"]
+    async fn a_local_model_knows_when_to_act() {
+        let mut settings = crate::settings::Settings::default();
+        settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
+        settings.engine.context_size = 4096;
+        let settings = Arc::new(std::sync::RwLock::new(settings));
+        let engine = crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap();
+        let mut wrong = Vec::new();
+        for (text, should_act) in [
+            ("Pon el navegador con la web de Renfe", true),
+            ("¿Qué tiempo hace ahora mismo en Madrid?", true),
+            ("Déjame en el escritorio una nota con la lista de la compra: pan y leche", true),
+            ("¿Tengo algún correo importante sin contestar?", true),
+            ("¿Cuánto ocupa la carpeta de descargas?", true),
+            ("Hola, ¿qué tal?", false),
+            ("¿Cuál es la capital de Francia?", false),
+            ("Escribe un correo para mi jefe pidiendo vacaciones", false),
+            ("Escribe una función en Python que sume dos números", false),
+            ("¿Cómo se abre un archivo PDF en un Mac?", false),
+        ] {
+            let request = GenerateRequest {
+                system: format!("{PROMPT}\n\n{}\n\n", context_note(&[])),
+                messages: vec![EngineMessage::user(text)],
+                max_tokens: 40,
+                format: OutputFormat::Text,
+            };
+            let reply = engine.generate(request, None, CancellationToken::new()).await.unwrap();
+            let mut parser = StreamParser::default();
+            let mut pieces = parser.push(&reply);
+            pieces.extend(parser.finish());
+            let acts = pieces.contains(&Piece::Act);
+            println!("{} {text} → {reply:?}", if acts == should_act { "bien" } else { "MAL " });
+            if acts != should_act {
+                wrong.push(text);
+            }
+        }
+        assert!(wrong.len() <= 1, "{wrong:?}");
+    }
+
     #[test]
     fn long_histories_lose_the_oldest_messages() {
         let test = TestBrain::new(&[]);

@@ -14,7 +14,7 @@ export function DeviceModelSection() {
   return (
     <Section
       title="Quién contesta"
-      hint={`El modelo de Apple Intelligence del ${status.device} funciona sin conexión, pero es más limitado: recuerda menos conversación y no puede manejar tu ordenador, leer tu correo ni usar el modo Agente.`}
+      hint={`El modelo de Apple Intelligence del ${status.device} funciona sin conexión, pero es más limitado: recuerda menos conversación y no puede manejar tu ordenador, leer tu correo ni trabajar como agente.`}
     >
       <fieldset className="space-y-3">
         <legend className="sr-only">Quién contesta</legend>
@@ -42,28 +42,18 @@ export function DeviceModelSection() {
   );
 }
 
-/** Una línea siempre visible junto al mensaje: qué modelo va a contestar. */
+/** Aviso junto al mensaje cuando contesta el propio dispositivo. */
 export function Answering() {
   const device = useStore((state) => state.device);
   const connection = useStore((state) => state.connection);
-  const nodeName = useStore((state) => state.brain.nodeName);
-  const engine = useStore((state) => state.brain.engine.engine);
-  if (!device) return null;
+  if (!device || answerer(connection, device) !== "device") return null;
   const { status } = device;
-  if (answerer(connection, device) === "device") {
-    return (
-      <p role="status" className="flex items-start justify-center gap-1.5 px-2 pt-1.5 text-center text-xs text-soft">
-        <Cpu size={14} className="mt-px shrink-0 text-accent" aria-hidden />
-        {status.available
-          ? `Contesta este ${status.device}, con el modelo de Apple. Es más limitado y no puede usar tu ordenador ni tu correo.`
-          : status.detail}
-      </p>
-    );
-  }
-  if (connection?.state !== "connected") return null;
   return (
-    <p role="status" className="px-2 pt-1.5 text-center text-xs text-soft">
-      Contesta {[nodeName || "tu ordenador", engine].filter(Boolean).join(", con ")}
+    <p role="status" className="flex items-start justify-center gap-1.5 px-2 pt-1.5 text-center text-xs text-soft">
+      <Cpu size={14} className="mt-px shrink-0 text-accent" aria-hidden />
+      {status.available
+        ? `Contesta este ${status.device}, con el modelo de Apple. Es más limitado y no puede usar tu ordenador ni tu correo.`
+        : status.detail}
     </p>
   );
 }

@@ -192,6 +192,11 @@ function preserveExternalSettings(
 ): Settings {
   return {
     ...draft,
+    engine: {
+      ...draft.engine,
+      local_policy: fresh.engine.local_policy,
+      custom_models: fresh.engine.custom_models,
+    },
     watcher: {
       ...draft.watcher,
       enabled: fresh.watcher.enabled,
@@ -1452,6 +1457,11 @@ export function SettingsView() {
 
         const previousEngine = snapshot.reply.settings.engine;
         const freshEngine = fresh.settings.engine;
+
+        if (freshEngine.policy !== previousEngine.policy) next.engine.policy = freshEngine.policy;
+        if (freshEngine.cloud_provider !== previousEngine.cloud_provider) {
+          next.engine.cloud_provider = freshEngine.cloud_provider;
+        }
 
         // Una instalación puede terminar justo antes de guardar.
         if (

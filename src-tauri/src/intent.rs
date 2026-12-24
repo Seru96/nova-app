@@ -22,14 +22,14 @@ static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?:ejecuta(?:me)?|ejecutar|ejecutes|run|instala(?:me)?|instalar|instales|desinstala|install|desc[aá]rga(?:me|te)?|descargar|descargues|download)\s+\S",
         r"(?:haz(?:me)? (?:clic|click|una captura)|pulsa|pincha)\b",
         // Archivos y carpetas, siempre que los nombre.
-        r"(?:crea(?:me)?|crear|crees|guarda(?:me|lo|la)?|guardar|guardes|borra(?:me)?|borrar|elimina|eliminar|mueve|mover|copia|copiar|renombra|renombrar|organiza(?:me)?|organizar|organices|ordena(?:me)?|ordenar|comprime|descomprime|lee(?:me)?|leer|busca(?:me)?|buscar|busques|encuentra|revisa|revisar|mira|resume(?:me)?|create|save|delete|move|find|read)\b.{0,80}?\b(?:(?:un|una|el|la|los|las|mi|mis|este|esta|a|my|the)\s+(?:nuev[oa]\s+)?(?:archivos?|ficheros?|carpetas?|subcarpetas?|escritorio|descargas|papelera|disco|desktop|folders?|files?|downloads))\b",
+        r"(?:cr[eé]a(?:me)?|crear|crees|d[eé]ja(?:me|lo|la)?|dejar|dejes|pon(?:me|lo|la)?|poner|pongas|guarda(?:me|lo|la)?|guardar|guardes|borra(?:me)?|borrar|elimina|eliminar|mueve|mover|copia|copiar|renombra|renombrar|organiza(?:me)?|organizar|organices|ordena(?:me)?|ordenar|comprime|descomprime|lee(?:me)?|leer|busca(?:me)?|buscar|busques|encuentra|revisa|revisar|mira|resume(?:me)?|create|save|delete|move|find|read)\b.{0,80}?\b(?:(?:un|una|el|la|los|las|mi|mis|este|esta|a|my|the)\s+(?:nuev[oa]\s+)?(?:archivos?|ficheros?|carpetas?|subcarpetas?|escritorio|descargas|papelera|disco|desktop|folders?|files?|downloads))\b",
         // Internet, correo y pantalla.
         r"(?:busca(?:me)?|buscar|busques|mira|consulta|search|look up)\b.{0,80}?\b(?:en (?:internet|la web|google|la red|safari|chrome|amazon|youtube|wikipedia)|online|on the web)\b",
         r"(?:lee(?:me)?|leer|mira|mirar|revisa|revisar|comprueba|busca|resume(?:me)?|check|read)\b.{0,40}?\b(?:mis? (?:correos?|e-?mails?|bandeja|buz[oó]n)|my (?:e-?mails?|inbox))\b",
         r"(?:env[ií]a(?:me|le|les)?|enviar|manda(?:me|le|les)?|mandar|send)\s+(?:(?:un|el|este|an?|this)\s+)?(?:correo|e-?mail|mensaje)\b",
         r"(?:ens[eé][nñ]a(?:me)?|ense[nñ]arme|ens[eé][nñ]es|mu[eé]stra(?:me)?|mostrarme|busca(?:me)?|ponme|show me)\s+(?:\S+\s+){0,2}?(?:fotos?|im[aá]gen(?:es)?|pictures?|photos?|images?)\s+(?:de|del|of)\b",
         // Documentos en un formato concreto.
-        r"(?:crea(?:me)?|crear|crearme|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|quiero|necesito|conv[ií]erte(?:lo|la)?|exporta(?:lo|la)?|make|create|generate|write)\b.{0,120}?\b(?:(?:un|una|an?)\s+(?:nuevo\s+|peque[nñ]o\s+|simple\s+)?(?:archivo\s+|fichero\s+|documento\s+|file\s+)?(?:de\s+|en\s+|tipo\s+)?|(?:en|a|como|formato)\s+(?:formato\s+)?)\.?(?:word|docx?|pdf|xlsx?|excel)\b",
+        r"(?:cr[eé]a(?:me)?|crear|crearme|crees|haz(?:me)?|hacer(?:me)?|hagas|genera(?:me)?|generar|generes|prep[aá]ra(?:me)?|preparar|prepares|escr[ií]be(?:me)?|escribir|escribas|redacta(?:me)?|dame|p[aá]same|quiero|necesito|conv[ií]erte(?:lo|la)?|exporta(?:lo|la)?|make|create|generate|write)\b.{0,120}?\b(?:(?:un|una|an?)\s+(?:nuevo\s+|peque[nñ]o\s+|simple\s+)?(?:archivo\s+|fichero\s+|documento\s+|file\s+)?(?:de\s+|en\s+|tipo\s+)?|(?:en|a|como|formato)\s+(?:formato\s+)?)\.?(?:word|docx?|pdf|xlsx?|excel)\b",
     ];
     let anywhere = [
         r"(?iu)\b(?:usa|con|activa) el (?:modo )?agente\b|\bmodo agente\b",
@@ -76,6 +76,7 @@ mod tests {
             "ábreme youtube.com",
             "Crea una carpeta en el escritorio que se llame Fotos",
             "Quiero que organices mi carpeta de facturas y los archivos sueltos",
+            "Déjame en el escritorio una nota con la lista de la compra: pan y leche",
             "Busca en internet el precio del iPhone",
             "Busca vuelos baratos a París en Google",
             "Lee mis correos de hoy",
