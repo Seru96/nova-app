@@ -154,8 +154,9 @@ const MAIL: &[Spec] = &[
     },
 ];
 
-const COMPUTER_USAGE: &str = "controla la pantalla. Las coordenadas van de 0 a 1000 en cada eje (0,0 arriba a la \
-izquierda). Empieza siempre por {\"action\":\"look\"}. Después: {\"action\":\"click|double_click|right_click\",\"x\":0,\
+const COMPUTER_USAGE: &str = "controla la pantalla. Las coordenadas no son píxeles: van de 0 a 1000 en \
+cada eje, de borde a borde de la captura; (0,0) es la esquina superior izquierda y (1000,1000) la inferior derecha. \
+Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre por {\"action\":\"look\"}. Después: {\"action\":\"click|double_click|right_click\",\"x\":0,\
 \"y\":0,\"target\":\"qué es\"}, {\"action\":\"type_text\",\"text\":\"…\",\"target\":\"dónde\"}, {\"action\":\"key_combo\",\
 \"keys\":\"ctrl+s\",\"target\":\"\"}, {\"action\":\"scroll\",\"x\":0,\"y\":0,\"direction\":\"up|down|left|right\",\"amount\":5}, \
 {\"action\":\"drag\",\"x\":0,\"y\":0,\"to_x\":0,\"to_y\":0,\"target\":\"qué\"}, {\"action\":\"move\",\"x\":0,\"y\":0}, \

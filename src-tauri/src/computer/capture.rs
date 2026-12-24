@@ -7,8 +7,10 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, Rgba, RgbaImage};
 
-/// Lado mayor de la imagen que recibe el modelo.
-const MAX_SIDE: u32 = 1280;
+/// Píxeles de la imagen que recibe el modelo. Son 1024 fichas de 32×32, el
+/// mínimo con el que los modelos Qwen-VL localizan bien lo que ven. Se limita el
+/// área y no el lado para que una pantalla panorámica no pierda detalle.
+const MODEL_PIXELS: u32 = 1024 * 32 * 32;
 /// Lado mayor de la miniatura que se manda al móvil.
 const PREVIEW_SIDE: u32 = 640;
 /// La huella para comparar capturas es una rejilla de grises.
@@ -124,8 +126,12 @@ fn black_out(image: &mut RgbaImage, screen: Area, window: Area) {
 
 fn jpeg(image: &RgbaImage, side: u32, quality: u8) -> Result<String> {
     let longest = image.width().max(image.height()).max(1);
-    let rgb = if longest > side {
-        let scale = f64::from(side) / f64::from(longest);
+    jpeg_scaled(image, (f64::from(side) / f64::from(longest)).min(1.0), quality)
+}
+
+/// Cambia el tamaño de la imagen por `scale`.
+fn jpeg_scaled(image: &RgbaImage, scale: f64, quality: u8) -> Result<String> {
+    let rgb = if scale != 1.0 {
         let size = |value: u32| ((f64::from(value) * scale).round() as u32).max(1);
         // `Triangle` conserva legible el texto pequeño al reducir.
         let small = image::imageops::resize(image, size(image.width()), size(image.height()), FilterType::Triangle);
@@ -138,9 +144,14 @@ fn jpeg(image: &RgbaImage, side: u32, quality: u8) -> Result<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+fn model_scale(image: &RgbaImage) -> f64 {
+    let pixels = f64::from(image.width()) * f64::from(image.height());
+    (f64::from(MODEL_PIXELS) / pixels.max(1.0)).sqrt()
+}
+
 impl Frame {
     pub fn for_model(&self) -> Result<ImageData> {
-        Ok(ImageData { jpeg_base64: jpeg(&self.image, MAX_SIDE, 80)? })
+        Ok(ImageData { jpeg_base64: jpeg_scaled(&self.image, model_scale(&self.image).min(1.0), 80)? })
     }
 
     pub fn preview(&self) -> Result<String> {
@@ -211,9 +222,16 @@ mod tests {
 
     #[test]
     fn images_for_the_model_are_reduced() {
-        let encoded = frame(10).for_model().unwrap().jpeg_base64;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
-        let image = image::load_from_memory(&bytes).unwrap();
-        assert_eq!((image.width(), image.height()), (1280, 720));
+        let size = |frame: Frame| {
+            let encoded = frame.for_model().unwrap().jpeg_base64;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap();
+            (image.width(), image.height())
+        };
+        assert_eq!(size(frame(10)), (1365, 768));
+        let wide = RgbaImage::from_pixel(3440, 1440, Rgba([9, 9, 9, 255]));
+        assert_eq!(size(Frame { image: wide, ..frame(10) }), (1583, 663));
+        let small = RgbaImage::from_pixel(800, 600, Rgba([9, 9, 9, 255]));
+        assert_eq!(size(Frame { image: small, ..frame(10) }), (800, 600));
     }
 }

@@ -490,7 +490,8 @@ impl ComputerControl {
         session.area = Some(frame.area);
         supervisor.frame(&frame, action, dry_run);
 
-        let mut text = format!("Pantalla {}×{}.", frame.area.width, frame.area.height);
+        // Sin la resolución: con ella los modelos calculan en píxeles.
+        let mut text = "Captura de la pantalla completa, con coordenadas de 0 a 1000.".to_string();
         if frame.monitors > 1 {
             text.push_str(&format!(" Hay {} pantallas; elige otra con look y monitor.", frame.monitors));
         }

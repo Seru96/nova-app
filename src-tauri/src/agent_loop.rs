@@ -881,6 +881,105 @@ mod tests {
         (status, nodes, reply)
     }
 
+    /// Mide la puntería con un modelo de verdad, la instrucción completa del agente y el
+    /// control de pantalla en simulación: `NOVA_TEST_MODEL`, `NOVA_TEST_MMPROJ` y
+    /// `NOVA_TEST_TARGETS="botón Inicio=398,983;…"`, con la posición real de cada cosa en la
+    /// rejilla 0–1000. Mira la pantalla; no toca nada.
+    #[tokio::test]
+    #[ignore = "necesita un modelo descargado"]
+    async fn a_real_model_points_where_it_should() {
+        use crate::computer::capture::{Frame, Screen};
+        use crate::computer::{testing::FakeDesktop, Action, ComputerControl, NoOverlay, Supervisor};
+        use crate::local_engine::LocalEngine;
+        use crate::settings::Settings;
+
+        /// Apunta dónde habría pulsado, ya en coordenadas de la pantalla completa.
+        #[derive(Default)]
+        struct Aim(std::sync::Mutex<Option<(i32, i32)>>);
+        #[async_trait::async_trait]
+        impl Supervisor for Aim {
+            async fn approve(&self, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn frame(&self, _: &Frame, action: &Action, _: bool) {
+                if let Action::Click { x, y, .. } = action {
+                    *self.0.lock().unwrap() = Some((*x, *y));
+                }
+            }
+        }
+
+        let mut settings = Settings::default();
+        settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
+        settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ").expect("falta NOVA_TEST_MMPROJ");
+        let engine = LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap();
+
+        let test = TestBrain::with_vision(&[], true);
+        let mut settings = test.brain.settings();
+        settings.computer.mode = ComputerMode::DryRun;
+        test.brain.save_settings(settings.clone()).unwrap();
+        let executor = Executor {
+            brain: Arc::clone(&test.brain),
+            run_id: new_id(),
+            conversation_id: new_id(),
+            cancel: CancellationToken::new(),
+            state: Arc::default(),
+            toolbox: Arc::new(Toolbox::load(&test.brain).await.unwrap().0),
+            done_before: Default::default(), memories: Arc::default(),
+        };
+        let system = executor.system_prompt(0, 3);
+        let control = ComputerControl::new(Arc::new(Screen), Arc::new(FakeDesktop::default()), Arc::new(NoOverlay));
+
+        let mut worst = 0;
+        for target in std::env::var("NOVA_TEST_TARGETS").expect("falta NOVA_TEST_TARGETS").split(';') {
+            let (name, point) = target.split_once('=').unwrap();
+            let (x, y) = point.split_once(',').unwrap();
+            let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
+            let (aim, run) = (Aim::default(), new_id());
+            let mut messages = vec![EngineMessage::user(format!(
+                "OBJETIVO: Prueba del control de pantalla en simulación. Usa solo la herramienta computer, sin comandos \
+                 ni archivos. Mira la pantalla y haz clic en {name}. Después termina y di qué has señalado."
+            ))];
+            let mut reply = r#"{"thought":"Debo mirar la pantalla.","action":"computer","args":{"action":"look"}}"#.to_string();
+            let start = std::time::Instant::now();
+            let mut steps = Vec::new();
+            loop {
+                let decision = parse_decision(&reply).unwrap();
+                steps.push(format!("{} {}", decision.action, decision.args));
+                let action: Action = match serde_json::from_value(decision.args) {
+                    Ok(action) => action,
+                    Err(_) => break,
+                };
+                let seen = control.run(action, &settings.computer, &run, &CancellationToken::new(), &aim).await.unwrap();
+                if aim.0.lock().unwrap().is_some() || steps.len() > 4 {
+                    break;
+                }
+                messages.push(EngineMessage::assistant(reply));
+                append_user(&mut messages, &format!("<resultado accion=\"computer\" estado=\"ok\">\n{}\n</resultado>", seen.text));
+                if let Some(image) = seen.image {
+                    push_image(&mut messages, image);
+                }
+                let request = GenerateRequest {
+                    system: system.clone(),
+                    messages: messages.clone(),
+                    max_tokens: 1_000,
+                    format: OutputFormat::Json { grammar: action_grammar(&executor.toolbox.names(), true) },
+                };
+                reply = engine.generate(request, None, CancellationToken::new()).await.unwrap();
+            }
+            control.release(&run).await;
+            let hit = *aim.0.lock().unwrap();
+            let off = hit.map_or(1000, |(got_x, got_y)| (got_x - x).abs().max((got_y - y).abs()));
+            println!(
+                "{name} | esperado {x},{y} | señalado {hit:?} | error {off} | {:.0} s | {}",
+                start.elapsed().as_secs_f32(),
+                steps.join(" -> ")
+            );
+            worst = worst.max(off);
+        }
+        // Medio icono de la barra de tareas en una pantalla de 3440 píxeles.
+        assert!(worst <= 6, "se desvía {worst} de 1000");
+    }
+
     #[tokio::test]
     async fn a_goal_is_solved_with_tools_and_checked() {
         let test = TestBrain::new(&[
