@@ -73,11 +73,6 @@ impl LocalEngine {
         Ok(Self { settings, jobs, shared })
     }
 
-    /// Memoria del equipo, o `None` si todavía no se ha medido.
-    pub fn memory(&self) -> Option<Memory> {
-        self.shared.lock().unwrap().memory
-    }
-
     fn engine_settings(&self) -> EngineSettings {
         self.settings.read().unwrap().engine.clone()
     }
@@ -143,6 +138,10 @@ impl ModelEngine for LocalEngine {
 impl LocalModel for LocalEngine {
     fn is_available(&self) -> bool {
         cfg!(feature = "local-llm") && file_exists(&self.engine_settings().model_path)
+    }
+
+    fn memory(&self) -> Option<Memory> {
+        self.shared.lock().unwrap().memory
     }
 
     fn status(&self) -> EngineStatus {
@@ -691,6 +690,8 @@ mod worker {
                 assert!(answer.to_lowercase().contains("luna"));
                 println!("{:?}", engine.memory().unwrap());
             }
+            // Con el modelo todavía en la GPU, llama.cpp aborta al terminar el proceso.
+            engine.unload().await;
         }
     }
 }

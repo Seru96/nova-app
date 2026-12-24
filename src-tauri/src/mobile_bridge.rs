@@ -222,7 +222,7 @@ impl Bridge {
                     Some(id) if self.brain.store.conversation(&id)?.is_some() => Some(id),
                     _ => None,
                 };
-                let id = self.brain.send_chat(conversation, text, ChatMode::Agent)?;
+                let id = self.brain.send_chat(conversation, text, ChatMode::Agent, &[])?;
                 self.chat.lock().unwrap().conversation = Some(id);
             }
         }

@@ -1,11 +1,13 @@
-import { ArrowUp, File, FileText, Folder, LoaderCircle, OctagonX, Square, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, File, FileText, Folder, ImagePlus, LoaderCircle, OctagonX, Square, X } from "lucide-react";
+import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { type Attachment, MAX_IMAGES, prepareImage } from "../lib/images";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { imageSource, kindNames } from "./Artifact";
+import { MessageImages } from "./Images";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { Button, IconButton } from "./ui";
@@ -21,6 +23,9 @@ export function Chat() {
   const frame = useStore((state) => state.brain.frame);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const { attachments, preparing, add, remove, clear } = useAttachments();
+  const [dropping, setDropping] = useState(false);
+  const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
   const trees = useMemo(
     () => new Map(buildTrees(Object.values(nodes).filter((node) => node.conversation_id === conversationId)).map((tree) => [tree.node.run_id, tree])),
@@ -37,7 +42,29 @@ export function Chat() {
   }, [messages, trees, waiting.length, frame]);
 
   return (
-    <div className="flex h-full min-w-0 flex-col">
+    <div
+      className="relative flex h-full min-w-0 flex-col"
+      onDragOver={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(event) => {
+        // Pasar por encima de un elemento interior no es salir.
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        setDropping(false);
+        void add([...event.dataTransfer.files]);
+      }}
+    >
+      {dropping && (
+        <div className="pointer-events-none absolute inset-3 z-10 grid place-items-center rounded-2xl border-2 border-dashed border-accent bg-page/90">
+          <p className="font-medium">Suelta aquí las imágenes</p>
+        </div>
+      )}
       <div
         ref={scroller}
         onScroll={({ currentTarget: box }) => {
@@ -66,7 +93,7 @@ export function Chat() {
           </div>
         )}
       </div>
-      <Composer runId={running} />
+      <Composer runId={running} attachments={attachments} preparing={preparing} onAdd={add} onRemove={remove} onSent={clear} />
     </div>
   );
 }
@@ -74,7 +101,12 @@ export function Chat() {
 function Message({ message, live, tree }: { message: ChatMessage; live: boolean; tree?: TreeNode }) {
   const parts = useMemo(() => segments(message.content), [message.content]);
   if (message.role === "user") {
-    return <div className="ml-auto w-fit max-w-[85%] rounded-2xl bg-hover px-4 py-2.5 break-words whitespace-pre-wrap">{message.content}</div>;
+    return (
+      <div className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2">
+        {message.images && message.images.length > 0 && <MessageImages images={message.images} />}
+        {message.content && <div className="max-w-full rounded-2xl bg-hover px-4 py-2.5 break-words whitespace-pre-wrap">{message.content}</div>}
+      </div>
+    );
   }
   return (
     <article className="space-y-4">
@@ -158,7 +190,56 @@ export function withPaths(text: string, paths: string[]): string {
   return `${intro}\n\nArchivos y carpetas que te doy:\n${paths.map((path) => `- ${path}`).join("\n")}`;
 }
 
-function Composer({ runId }: { runId: string | null }) {
+function useAttachments() {
+  const notify = useStore((state) => state.notify);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [preparing, setPreparing] = useState(0);
+  // Cuenta también las que se están preparando: se puede pegar varias veces seguidas.
+  const total = useRef(0);
+
+  const add = useCallback(
+    async (files: File[]) => {
+      const room = MAX_IMAGES - total.current;
+      if (files.length > room) notify("error", `Se pueden adjuntar hasta ${MAX_IMAGES} imágenes por mensaje.`);
+      const accepted = files.slice(0, Math.max(room, 0));
+      total.current += accepted.length;
+      setPreparing((count) => count + accepted.length);
+      for (const file of accepted) {
+        try {
+          const attachment = await prepareImage(file);
+          setAttachments((list) => [...list, attachment]);
+        } catch {
+          total.current -= 1;
+          notify("error", `No se puede abrir «${file.name}» como imagen. Prueba con un JPG o un PNG.`);
+        }
+        setPreparing((count) => count - 1);
+      }
+    },
+    [notify],
+  );
+  const remove = (id: string) => {
+    total.current -= 1;
+    setAttachments((list) => list.filter((item) => item.id !== id));
+  };
+  const clear = (sent: Attachment[]) => {
+    total.current -= sent.length;
+    setAttachments((list) => list.filter((item) => !sent.includes(item)));
+  };
+  return { attachments, preparing, add, remove, clear };
+}
+
+function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
+  runId: string | null;
+  attachments: Attachment[];
+  preparing: number;
+  onAdd: (files: File[]) => Promise<void>;
+  onRemove: (id: string) => void;
+  onSent: (sent: Attachment[]) => void;
+}) {
+  const setView = useStore((state) => state.setView);
+  const sees = useStore((state) => state.brain.engine.vision);
+  const outdated = useStore((state) => state.brain.protocol < 2);
+  const picker = useRef<HTMLInputElement>(null);
   const mode = useStore((state) => state.mode);
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
@@ -167,6 +248,9 @@ function Composer({ runId }: { runId: string | null }) {
   // Desde otro dispositivo, el selector enseñaría los archivos equivocados.
   const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
   const [paths, setPaths] = useState<string[]>([]);
+  // Hasta que llega el estado del Nodo Cerebro no se sabe si hay modelo.
+  const noModel = useStore((state) => state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
+  const downloading = useStore((state) => Object.values(state.brain.downloads).some((item) => !item.done));
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -179,11 +263,13 @@ function Composer({ runId }: { runId: string | null }) {
 
   const send = async () => {
     const message = text.trim();
-    if ((!message && paths.length === 0) || sending || runId) return;
+    if ((!message && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || runId || noModel) return;
+    if (attachments.length > 0 && outdated) return;
     setSending(true);
-    if (await sendChat(withPaths(message, paths))) {
+    if (await sendChat(withPaths(message, paths), attachments.map((item) => item.base64))) {
       setText("");
       setPaths([]);
+      onSent(attachments);
     }
     setSending(false);
   };
@@ -205,6 +291,18 @@ function Composer({ runId }: { runId: string | null }) {
         void send();
       }}
     >
+      {noModel && (
+        <div role="status" className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-2 text-sm">
+          <p className="min-w-0 flex-1 basis-60 text-warn">
+            {downloading
+              ? "Nova podrá responderte cuando termine de descargar el modelo."
+              : "Nova necesita un modelo para responderte. Descarga uno o añade una clave de API."}
+          </p>
+          <Button onClick={() => useStore.setState({ view: "settings", findingModels: !downloading })}>
+            {downloading ? "Ver la descarga" : "Elegir modelo"}
+          </Button>
+        </div>
+      )}
       <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         {paths.length > 0 && (
           <ul aria-label="Archivos y carpetas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
@@ -218,6 +316,43 @@ function Composer({ runId }: { runId: string | null }) {
             ))}
           </ul>
         )}
+        {(attachments.length > 0 || preparing > 0) && (
+          <ul aria-label="Imágenes adjuntas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
+            {attachments.map((item) => (
+              <li key={item.id} className="relative">
+                <img src={`data:image/jpeg;base64,${item.base64}`} alt={item.name} className="size-20 rounded-lg border border-line object-cover" />
+                <button
+                  type="button"
+                  aria-label={`Quitar ${item.name}`}
+                  disabled={sending}
+                  onClick={() => onRemove(item.id)}
+                  className="absolute -top-2 -right-2 grid size-7 place-items-center rounded-full border border-line bg-card hover:bg-hover"
+                >
+                  <X size={14} aria-hidden />
+                </button>
+              </li>
+            ))}
+            {preparing > 0 && (
+              <li role="status" aria-label="Preparando la imagen" className="grid size-20 place-items-center rounded-lg border border-line text-soft">
+                <LoaderCircle size={18} className="animate-spin" aria-hidden />
+              </li>
+            )}
+          </ul>
+        )}
+        {attachments.length > 0 && (outdated || !sees) && (
+          <p role="alert" className="px-2 pb-2 text-sm text-warn">
+            {outdated ? (
+              "El Nova de tu ordenador es una versión anterior y no admite imágenes. Actualízalo para enviarlas."
+            ) : (
+              <>
+                El modelo que usa Nova no entiende imágenes.{" "}
+                <button type="button" className="underline" onClick={() => setView("settings")}>
+                  Cambiarlo en Ajustes
+                </button>
+              </>
+            )}
+          </p>
+        )}
         <textarea
           ref={box}
           rows={1}
@@ -225,6 +360,14 @@ function Composer({ runId }: { runId: string | null }) {
           aria-label="Mensaje"
           placeholder={mode === "agent" ? "Dale un objetivo a Nova" : "Escribe a Nova"}
           onChange={(event) => setText(event.target.value)}
+          onPaste={(event) => {
+            const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+            const { types } = event.clipboardData;
+            // Word y Excel copian el texto con formato y además una imagen de él.
+            if (files.length === 0 || (types.includes("text/plain") && types.includes("text/html"))) return;
+            event.preventDefault();
+            void onAdd(files);
+          }}
           onKeyDown={(event) => {
             const touch = window.matchMedia("(pointer: coarse)").matches;
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !touch) {
@@ -235,31 +378,45 @@ function Composer({ runId }: { runId: string | null }) {
           className="block w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-soft"
         />
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
-            <div role="radiogroup" aria-label="Modo" className="flex rounded-lg bg-side p-0.5">
-              {(["chat", "agent"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  role="radio"
-                  aria-checked={mode === option}
-                  onClick={() => setMode(option)}
-                  className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
-                >
-                  {option === "chat" ? "Chat" : "Agente"}
-                </button>
-              ))}
-            </div>
-            {here && (
-              <>
-                <IconButton label="Dar archivos" onClick={() => void pick(false)}>
-                  <File size={18} />
-                </IconButton>
-                <IconButton label="Dar una carpeta" onClick={() => void pick(true)}>
-                  <Folder size={18} />
-                </IconButton>
-              </>
-            )}
+          <input
+            ref={picker}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={({ currentTarget: input }) => {
+              const files = [...(input.files ?? [])];
+              // Permite volver a elegir el mismo archivo.
+              input.value = "";
+              void onAdd(files);
+            }}
+          />
+          <IconButton label="Adjuntar imágenes" disabled={attachments.length + preparing >= MAX_IMAGES} onClick={() => picker.current?.click()}>
+            <ImagePlus size={20} aria-hidden />
+          </IconButton>
+          {here && (
+            <>
+              <IconButton label="Dar archivos del ordenador" onClick={() => void pick(false)}>
+                <File size={18} aria-hidden />
+              </IconButton>
+              <IconButton label="Dar una carpeta del ordenador" onClick={() => void pick(true)}>
+                <Folder size={18} aria-hidden />
+              </IconButton>
+            </>
+          )}
+          <div role="radiogroup" aria-label="Modo" className="mr-auto flex rounded-lg bg-side p-0.5">
+            {(["chat", "agent"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={mode === option}
+                onClick={() => setMode(option)}
+                className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
+              >
+                {option === "chat" ? "Chat" : "Agente"}
+              </button>
+            ))}
           </div>
           {runId ? (
             <Button variant="secondary" icon={<Square size={14} fill="currentColor" aria-hidden />} onClick={() => cancelRun(runId)}>
@@ -269,7 +426,7 @@ function Composer({ runId }: { runId: string | null }) {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={(!text.trim() && paths.length === 0) || sending}
+              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || (attachments.length > 0 && outdated)}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}

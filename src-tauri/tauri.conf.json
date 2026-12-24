@@ -19,7 +19,8 @@
         "height": 820,
         "minWidth": 360,
         "minHeight": 520,
-        "center": true
+        "center": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {
@@ -44,7 +45,7 @@
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser", "languages": ["Spanish", "English"] },
+      "nsis": { "installerIcon": "icons/icon.ico", "uninstallerIcon": "icons/icon.ico", "installMode": "currentUser", "languages": ["Spanish", "English"] },
       "wix": { "language": "es-ES" }
     },
     "iOS": {

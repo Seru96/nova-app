@@ -1,14 +1,19 @@
-//! Catálogo de modelos locales y su descarga.
+//! Modelos locales: recomendados, elegidos en el buscador, y su descarga.
 
 use crate::brain::Brain;
 use crate::downloads;
+use crate::model_search::{self, Details, Hardware, SearchReply, Sort, Variant, HUB};
 use crate::protocol::*;
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
+
+/// Ficha de un modelo elegido en el buscador, junto a sus archivos.
+const MANIFEST: &str = "nova.json";
 
 struct Preset {
     id: &'static str,
@@ -42,11 +47,73 @@ const PRESETS: &[Preset] = &[
     },
 ];
 
+/// Un modelo que se puede descargar y usar.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Package {
+    id: String,
+    name: String,
+    description: String,
+    memory_gb: u32,
+    size_mb: u32,
+    /// El primero es el que se carga; los demás son el resto de sus partes.
+    files: Vec<String>,
+    vision: Option<String>,
+}
+
+impl From<&Preset> for Package {
+    fn from(preset: &Preset) -> Self {
+        Self {
+            id: preset.id.into(),
+            name: preset.name.into(),
+            description: preset.description.into(),
+            memory_gb: preset.memory_gb,
+            size_mb: preset.size_mb,
+            files: vec![preset.model.into()],
+            vision: preset.vision.map(Into::into),
+        }
+    }
+}
+
+impl Package {
+    fn from_search(hub: &str, details: &Details, variant: &Variant) -> Result<Self> {
+        let url = |file: &model_search::RemoteFile| {
+            model_search::file_url(hub, &details.repo, &file.path).map(|url| url.to_string())
+        };
+        let mut all = variant.files.clone();
+        all.extend(details.projector.clone());
+        model_search::local_names(&all)?;
+        let gb = variant.size_bytes.div_ceil(1 << 30);
+        Ok(Self {
+            id: package_id(&details.repo, &variant.id),
+            name: format!("{} · {}", details.name, variant.name),
+            description: format!("De {} en Hugging Face.", details.repo),
+            memory_gb: u32::try_from(gb + 1)?,
+            size_mb: u32::try_from(variant.size_bytes >> 20)?,
+            files: variant.files.iter().map(url).collect::<Result<_>>()?,
+            vision: details.projector.as_ref().map(url).transpose()?,
+        })
+    }
+
+    fn urls(&self) -> impl Iterator<Item = &String> {
+        self.files.iter().chain(&self.vision)
+    }
+}
+
+/// Nombre de carpeta legible, válido en Windows y distinto para cada versión.
+fn package_id(repo: &str, variant: &str) -> String {
+    let name = repo.rsplit('/').next().unwrap_or(repo).to_ascii_lowercase();
+    let readable: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(48).collect();
+    let digest = Sha256::digest(format!("{repo}\n{variant}").as_bytes());
+    let suffix: String = digest.iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+    format!("hf-{}-{suffix}", readable.trim_matches('-'))
+}
+
 #[derive(Debug, Serialize)]
 pub struct ModelInfo {
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
+    id: String,
+    name: String,
+    description: String,
     memory_gb: u32,
     size_mb: u32,
     installed: bool,
@@ -56,55 +123,131 @@ pub struct ModelInfo {
 
 pub struct Models {
     brain: Arc<Brain>,
+    hub: String,
     active: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl Models {
     pub fn new(brain: Arc<Brain>) -> Arc<Self> {
-        Arc::new(Self { brain, active: Mutex::default() })
+        Self::with_hub(brain, HUB)
+    }
+
+    pub fn with_hub(brain: Arc<Brain>, hub: &str) -> Arc<Self> {
+        Arc::new(Self { brain, hub: hub.into(), active: Mutex::default() })
+    }
+
+    fn root(&self) -> PathBuf {
+        self.brain.data_dir.join("models")
     }
 
     /// Cada modelo en su carpeta: varios comparten nombre de proyector.
-    fn path(&self, preset: &Preset, url: &str) -> Result<PathBuf> {
-        Ok(self.brain.data_dir.join("models").join(preset.id).join(downloads::file_name(url)?))
+    fn path(&self, package: &Package, url: &str) -> Result<PathBuf> {
+        Ok(self.root().join(&package.id).join(downloads::file_name(url)?))
+    }
+
+    /// Los recomendados y, después, los que se han elegido en el buscador.
+    fn packages(&self) -> Vec<Package> {
+        let mut packages: Vec<Package> = PRESETS.iter().map(Package::from).collect();
+        let folders = std::fs::read_dir(self.root()).into_iter().flatten().flatten();
+        let mut chosen: Vec<Package> = folders.filter_map(|folder| read_manifest(&folder.path())).collect();
+        chosen.sort_by(|a, b| a.name.cmp(&b.name));
+        packages.extend(chosen);
+        packages
     }
 
     pub fn list(&self) -> Result<Vec<ModelInfo>> {
         let current = self.brain.settings().engine.model_path;
+        let packages = self.packages();
         let downloading = self.active.lock().unwrap();
-        PRESETS
-            .iter()
-            .map(|preset| {
-                let path = self.path(preset, preset.model)?;
+        packages
+            .into_iter()
+            .map(|package| {
+                let main = self.path(&package, package.files.first().context("Modelo sin archivos.")?)?;
+                let mut installed = true;
+                for url in &package.files {
+                    installed &= self.path(&package, url)?.is_file();
+                }
                 Ok(ModelInfo {
-                    id: preset.id,
-                    name: preset.name,
-                    description: preset.description,
-                    memory_gb: preset.memory_gb,
-                    size_mb: preset.size_mb,
-                    installed: path.is_file(),
-                    active: !current.is_empty() && path == std::path::Path::new(&current),
-                    downloading: downloading.contains_key(preset.id),
+                    installed,
+                    active: !current.is_empty() && main == Path::new(&current),
+                    downloading: downloading.contains_key(&package.id),
+                    id: package.id,
+                    name: package.name,
+                    description: package.description,
+                    memory_gb: package.memory_gb,
+                    size_mb: package.size_mb,
                 })
             })
             .collect()
     }
 
+    async fn hardware(&self) -> Result<Hardware> {
+        let mut memory =
+            self.brain.engines.memory().context("Nova aún está midiendo la memoria. Prueba en unos segundos.")?;
+        if self.brain.settings().engine.gpu_layers == 0 {
+            memory.gpu_free = 0;
+        }
+        let folder = self.root();
+        let disk_free = tokio::task::spawn_blocking(move || model_search::disk_free(&folder)).await?;
+        Ok(Hardware { memory, disk_free })
+    }
+
+    pub async fn search(&self, text: &str, sort: Sort) -> Result<SearchReply> {
+        model_search::search(&self.brain.http, &self.hub, text, sort, self.hardware().await?).await
+    }
+
+    pub async fn details(&self, repo: &str) -> Result<Details> {
+        model_search::details(&self.brain.http, &self.hub, repo, self.hardware().await?).await
+    }
+
+    /// Descarga una versión encontrada con el buscador. Devuelve su `id`.
+    pub async fn install_found(self: &Arc<Self>, repo: &str, variant: &str) -> Result<String> {
+        // Se vuelve a consultar: los tamaños y archivos no los decide el cliente.
+        let details = self.details(repo).await?;
+        if let Some(problem) = &details.problem {
+            bail!("{problem}");
+        }
+        let variant = details
+            .variants
+            .iter()
+            .find(|candidate| candidate.id == variant)
+            .context("Esa versión ya no está en Hugging Face. Vuelve a buscar el modelo.")?;
+        let package = Package::from_search(&self.hub, &details, variant)?;
+        let folder = self.root().join(&package.id);
+        // Con la carpeta creada puede haber una descarga a medias que continuar.
+        if variant.no_space && !folder.is_dir() {
+            bail!("No queda sitio en el disco para descargar este modelo.");
+        }
+        tokio::fs::create_dir_all(&folder).await?;
+        tokio::fs::write(folder.join(MANIFEST), serde_json::to_vec_pretty(&package)?).await?;
+        let id = package.id.clone();
+        self.start(package)?;
+        Ok(id)
+    }
+
     /// Descarga lo que falte y deja el modelo elegido en Ajustes.
     pub fn install(self: &Arc<Self>, id: &str) -> Result<()> {
-        let preset = PRESETS.iter().find(|preset| preset.id == id).context("Ese modelo no está en el catálogo.")?;
+        let package = self
+            .packages()
+            .into_iter()
+            .find(|package| package.id == id)
+            .context("Ese modelo no está en el catálogo.")?;
+        self.start(package)
+    }
+
+    fn start(self: &Arc<Self>, package: Package) -> Result<()> {
         let cancel = CancellationToken::new();
         {
             let mut active = self.active.lock().unwrap();
-            if active.contains_key(id) {
+            if active.contains_key(&package.id) {
                 bail!("Ese modelo ya se está descargando.");
             }
-            active.insert(id.into(), cancel.clone());
+            active.insert(package.id.clone(), cancel.clone());
         }
         let models = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = models.fetch(preset, &cancel).await;
-            models.active.lock().unwrap().remove(preset.id);
+            let outcome = models.fetch(&package, &cancel).await;
+            models.active.lock().unwrap().remove(&package.id);
             let error = match outcome {
                 Ok(()) => None,
                 Err(_) if cancel.is_cancelled() => Some("Descarga pausada.".to_string()),
@@ -112,8 +255,8 @@ impl Models {
             };
             models.brain.emit(ServerEvent::DownloadProgress {
                 download: DownloadProgress {
-                    id: preset.id.into(),
-                    file: preset.name.into(),
+                    id: package.id,
+                    file: package.name,
                     received: 0,
                     total: None,
                     done: true,
@@ -130,19 +273,14 @@ impl Models {
         }
     }
 
-    async fn fetch(&self, preset: &Preset, cancel: &CancellationToken) -> Result<()> {
-        let model = self.path(preset, preset.model)?;
-        let vision = preset.vision.map(|url| self.path(preset, url)).transpose()?;
-        if let Some(folder) = model.parent() {
-            tokio::fs::create_dir_all(folder).await?;
-        }
-        let files = [Some((preset.model, &model)), preset.vision.zip(vision.as_ref())];
-        for (url, destination) in files.into_iter().flatten() {
+    async fn fetch(&self, package: &Package, cancel: &CancellationToken) -> Result<()> {
+        tokio::fs::create_dir_all(self.root().join(&package.id)).await?;
+        for url in package.urls() {
             let file = downloads::file_name(url)?;
             let report = |progress: downloads::Progress| {
                 self.brain.emit(ServerEvent::DownloadProgress {
                     download: DownloadProgress {
-                        id: preset.id.into(),
+                        id: package.id.clone(),
                         file: file.clone(),
                         received: progress.received,
                         total: progress.total,
@@ -151,40 +289,82 @@ impl Models {
                     },
                 });
             };
-            downloads::download(&self.brain.http, url, destination, cancel, report).await?;
+            downloads::download(&self.brain.http, url, &self.path(package, url)?, cancel, report).await?;
         }
+        let show = |url: &String| Ok::<_, anyhow::Error>(self.path(package, url)?.display().to_string());
         let mut settings = self.brain.settings();
-        settings.engine.model_path = model.display().to_string();
-        settings.engine.mmproj_path = vision.map(|path| path.display().to_string()).unwrap_or_default();
+        settings.engine.model_path = show(package.files.first().context("Modelo sin archivos.")?)?;
+        settings.engine.mmproj_path = package.vision.as_ref().map(show).transpose()?.unwrap_or_default();
         self.brain.save_settings(settings)
     }
+}
+
+/// Una ficha dañada, o copiada a otra carpeta, se ignora.
+fn read_manifest(folder: &Path) -> Option<Package> {
+    let package: Package = serde_json::from_slice(&std::fs::read(folder.join(MANIFEST)).ok()?).ok()?;
+    let valid = folder.file_name()?.to_str()? == package.id
+        && !package.files.is_empty()
+        && package.urls().all(|url| downloads::file_name(url).is_ok());
+    valid.then_some(package)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::testing::TestBrain;
+    use crate::brain::testing::{wait_for, TestBrain};
+    use crate::model_search::testing::FakeHub;
 
     #[tokio::test]
     async fn installed_models_become_active_without_downloading_again() {
         let test = TestBrain::new(&[]);
         let models = Models::new(Arc::clone(&test.brain));
-        for preset in PRESETS {
-            let path = models.path(preset, preset.model).unwrap();
-            assert!(path.starts_with(test.folder.path()));
-        }
         assert!(models.list().unwrap().iter().all(|model| !model.installed));
         assert!(models.install("otro").is_err());
 
-        let preset = &PRESETS[0];
-        for url in [Some(preset.model), preset.vision].into_iter().flatten() {
-            let path = models.path(preset, url).unwrap();
+        let package = Package::from(&PRESETS[0]);
+        for url in package.urls() {
+            let path = models.path(&package, url).unwrap();
+            assert!(path.starts_with(test.folder.path()));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "GGUF").unwrap();
         }
-        models.fetch(preset, &CancellationToken::new()).await.unwrap();
+        models.fetch(&package, &CancellationToken::new()).await.unwrap();
         let info = &models.list().unwrap()[0];
         assert!(info.installed && info.active);
         assert!(test.brain.settings().engine.mmproj_path.ends_with("mmproj-F16.gguf"));
+    }
+
+    #[tokio::test]
+    async fn found_models_download_every_part_and_stay_in_the_list() {
+        let hub = FakeHub::start().await;
+        let test = TestBrain::new(&[]);
+        let models = Models::with_hub(Arc::clone(&test.brain), &hub.url);
+        let mut events = test.brain.subscribe();
+        assert!(models.install_found("ana/Chat-4B-GGUF", "otro.gguf").await.is_err());
+        assert!(models.install_found("ana/Raro-GGUF", "Raro-Q4_K_M.gguf").await.is_err());
+        let id = models.install_found("ana/Chat-4B-GGUF", "Q8_0/Chat-4B-Q8_0-00001-of-00002.gguf").await.unwrap();
+        let error = wait_for(&mut events, |event| match event {
+            ServerEvent::DownloadProgress { download } if download.done => Some(download.error.clone()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(error, None);
+
+        // Otra instancia lo encuentra en el disco, como tras reiniciar Nova.
+        let list = Models::new(Arc::clone(&test.brain)).list().unwrap();
+        let model = list.iter().find(|model| model.id == id).unwrap();
+        assert!(model.installed && model.active, "{model:?}");
+        assert_eq!(model.name, "Chat 4B · Q8_0");
+        let engine = test.brain.settings().engine;
+        assert!(engine.model_path.ends_with("Chat-4B-Q8_0-00001-of-00002.gguf"));
+        assert!(engine.mmproj_path.ends_with("mmproj-F16.gguf"));
+        assert!(Path::new(&engine.model_path).with_file_name("Chat-4B-Q8_0-00002-of-00002.gguf").is_file());
+    }
+
+    #[test]
+    fn folder_names_are_safe_and_unique() {
+        let id = package_id("ana/Qwen4.1_35B:x", "a.gguf");
+        assert!(id.starts_with("hf-qwen4-1-35b-x-") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        assert_ne!(id, package_id("ana/Qwen4.1_35B:x", "b.gguf"));
     }
 }

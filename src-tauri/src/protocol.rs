@@ -7,7 +7,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: los mensajes del chat admiten imágenes.
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {
@@ -37,6 +38,9 @@ pub enum ClientMessage {
         conversation_id: Option<String>,
         text: String,
         mode: ChatMode,
+        /// JPEG o PNG en base64.
+        #[serde(default)]
+        images: Vec<String>,
     },
     CancelRun {
         run_id: String,
@@ -124,6 +128,15 @@ pub enum Role {
     Assistant,
 }
 
+/// Imagen adjunta a un mensaje. El contenido se pide aparte, en `images/{id}`,
+/// para no repetirlo en cada evento.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageImage {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
@@ -131,6 +144,8 @@ pub struct ChatMessage {
     pub role: Role,
     /// Los artefactos aparecen como `[[artifact:ID]]` dentro del texto.
     pub content: String,
+    #[serde(default)]
+    pub images: Vec<MessageImage>,
     pub run_id: Option<String>,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -393,7 +408,10 @@ mod tests {
     fn client_messages_use_the_shape_the_frontend_sends() {
         let message: ClientMessage =
             serde_json::from_str(r#"{"type":"send_chat","text":"hola","mode":"agent"}"#).unwrap();
-        assert!(matches!(message, ClientMessage::SendChat { conversation_id: None, mode: ChatMode::Agent, .. }));
+        assert!(matches!(
+            message,
+            ClientMessage::SendChat { conversation_id: None, mode: ChatMode::Agent, images, .. } if images.is_empty()
+        ));
         let answer: ClientMessage =
             serde_json::from_str(r#"{"type":"answer_intervention","intervention_id":"x","answer":{"kind":"reject"}}"#)
                 .unwrap();

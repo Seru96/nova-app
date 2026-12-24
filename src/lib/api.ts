@@ -6,7 +6,10 @@ import type {
   ConversationDetail,
   EmailProvider,
   Memory,
+  ModelDetails,
   ModelInfo,
+  ModelSearch,
+  ModelSort,
   PairingInfo,
   SecretName,
   Settings,
@@ -30,6 +33,8 @@ export const api = {
   pairingInfo: () => invoke<PairingInfo>("pairing_info"),
   rotateToken: () => invoke<void>("rotate_token"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
+  /** `null` vuelve a seguir al sistema. */
+  setTheme: (theme: "light" | "dark" | null) => invoke<void>("set_theme", { theme }),
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   /** Dirección aislada en la que ver una página generada. */
   previewPage: async (html: string) => convertFileSrc(await invoke<string>("preview_page", { html }), "artifact"),
@@ -43,6 +48,7 @@ export const api = {
   conversation: (id: string) => request<ConversationDetail>("GET", `conversations/${id}`),
   sendChat: (message: Extract<ClientMessage, { type: "send_chat" }>) =>
     request<{ conversation_id: string }>("POST", "messages", message),
+  image: (id: string) => request<{ jpeg_base64: string }>("GET", `images/${id}`),
   post: (message: ClientMessage) => request<void>("POST", "messages", message),
   settings: () => request<SettingsReply>("GET", "settings"),
   saveSettings: (settings: Settings) => request<SettingsReply>("PUT", "settings", settings),
@@ -50,6 +56,10 @@ export const api = {
   connectAccount: (provider: EmailProvider) => request<void>("POST", `accounts/${provider}/connect`),
   deleteAccount: (id: string) => request<void>("DELETE", `accounts/${id}`),
   models: () => request<ModelInfo[]>("GET", "models"),
+  searchModels: (text: string, sort: ModelSort) =>
+    request<ModelSearch>("GET", `models/search?${new URLSearchParams({ text, sort })}`),
+  modelDetails: (repo: string) => request<ModelDetails>("GET", `models/details?${new URLSearchParams({ repo })}`),
+  installFoundModel: (repo: string, variant: string) => request<{ id: string }>("POST", "models", { repo, variant }),
   installModel: (id: string) => request<void>("POST", `models/${id}`),
   cancelModel: (id: string) => request<void>("DELETE", `models/${id}`),
   memories: () => request<Memory[]>("GET", "memories"),

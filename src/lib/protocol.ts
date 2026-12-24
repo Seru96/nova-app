@@ -16,12 +16,21 @@ export interface Conversation {
   updated_at: string;
 }
 
+/** El contenido se pide aparte con `api.image`. */
+export interface MessageImage {
+  id: string;
+  width: number;
+  height: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
   role: Role;
   /** Los artefactos aparecen como `[[artifact:ID]]`. */
   content: string;
+  /** Falta en los mensajes de un Nodo Cerebro sin actualizar. */
+  images?: MessageImage[];
   run_id: string | null;
   error: string | null;
   created_at: string;
@@ -177,7 +186,7 @@ export type ServerEvent =
 
 export type ClientMessage =
   | { type: "sync" }
-  | { type: "send_chat"; conversation_id?: string; text: string; mode: ChatMode }
+  | { type: "send_chat"; conversation_id?: string; text: string; mode: ChatMode; images?: string[] }
   | { type: "cancel_run"; run_id: string }
   | { type: "answer_intervention"; intervention_id: string; answer: InterventionAnswer }
   | { type: "resolve_alert"; alert_id: string; action: AlertAction; draft?: string }
@@ -246,6 +255,7 @@ export interface Settings {
     folders: SharedFolder[];
     shell_timeout_secs: number;
     approve_all_commands: boolean;
+    auto_mode: boolean;
     mcp_servers: McpServer[];
   };
   computer: {
@@ -302,6 +312,61 @@ export interface ModelInfo {
   installed: boolean;
   active: boolean;
   downloading: boolean;
+}
+
+/** Entero en la gráfica, repartido con la RAM o solo con el procesador. */
+export type ModelFit = "gpu" | "shared" | "cpu" | "too_big";
+export type ModelSort = "trending" | "downloads" | "newest";
+
+export interface Hardware {
+  gpu_total: number;
+  gpu_free: number;
+  ram_total: number;
+  disk_free: number;
+  unified: boolean;
+}
+
+export interface FoundModel {
+  repo: string;
+  name: string;
+  author: string;
+  parameters: number | null;
+  context_length: number | null;
+  mixture: boolean;
+  vision: boolean;
+  downloads: number;
+  likes: number;
+  created_at: string | null;
+  fit: ModelFit | null;
+}
+
+export interface ModelSearch {
+  hardware: Hardware;
+  results: FoundModel[];
+  unsupported: number;
+  too_big: number;
+}
+
+export interface ModelVariant {
+  id: string;
+  name: string;
+  size_bytes: number;
+  /** Se lee del SSD según hace falta, sin ocupar memoria. */
+  on_disk_bytes: number;
+  fit: ModelFit;
+  no_space: boolean;
+  recommended: boolean;
+}
+
+export interface ModelDetails {
+  repo: string;
+  name: string;
+  vision: boolean;
+  mixture: boolean;
+  context_length: number | null;
+  hardware: Hardware;
+  problem: string | null;
+  variants: ModelVariant[];
 }
 
 export interface Memory {
