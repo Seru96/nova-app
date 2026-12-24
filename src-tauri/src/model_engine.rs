@@ -153,7 +153,7 @@ impl EngineRouter {
         }
     }
 
-    /// Motor que puede ver la pantalla.
+    /// Motor que entiende imágenes: las del chat y las capturas de pantalla.
     pub fn vision(&self) -> Result<Arc<dyn ModelEngine>> {
         let policy = self.engine_settings().policy;
         let local = self.local().filter(|engine| engine.supports_vision());
@@ -162,7 +162,8 @@ impl EngineRouter {
         match chosen {
             Some(engine) => Ok(engine),
             None => bail!(
-                "Ningún modelo disponible puede ver la pantalla. Añade el archivo mmproj del modelo local o una API."
+                "El modelo que usa Nova no entiende imágenes. En Ajustes › Modelo, instala uno con visión, añade el \
+                 archivo mmproj del que ya tienes o usa una API."
             ),
         }
     }
@@ -203,7 +204,8 @@ impl EngineRouter {
                 vision: engine.supports_vision(),
                 detail: None,
             },
-            Ok(_) => local,
+            // En modo híbrido, las imágenes pueden ir a la API aunque el local no las entienda.
+            Ok(_) => EngineStatus { vision: self.vision().is_ok(), ..local },
             Err(error) => EngineStatus {
                 state: if local.state == EngineState::Error { EngineState::Error } else { EngineState::Unconfigured },
                 engine: String::new(),

@@ -31,6 +31,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+/// Holgado para el máximo de imágenes por mensaje que prepara la app.
+const MAX_MESSAGE_BYTES: usize = 40_000_000;
 const SERVER_TOKEN: &str = "server_token";
 /// Tailscale puede conectarse después que Nova, o cambiar de red.
 const RECHECK: Duration = Duration::from_secs(20);
@@ -233,7 +235,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/snapshot", get(snapshot))
         .route("/ws", get(websocket))
         .route("/events", get(events))
-        .route("/messages", post(message))
+        // Las fotos ocupan más que cualquier otra petición.
+        .route("/messages", post(message).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
+        .route("/images/{id}", get(image))
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
         .route("/settings", get(read_settings).put(write_settings))
         .route("/secrets/{name}", put(write_secret))
@@ -287,8 +291,8 @@ async fn snapshot(State(server): App) -> Api<Json<Snapshot>> {
 
 /// La misma mensajería del WebSocket, para quien solo pueda hacer peticiones.
 async fn message(State(server): App, Json(message): Json<ClientMessage>) -> Api<Json<Value>> {
-    if let ClientMessage::SendChat { conversation_id, text, mode } = message {
-        let id = server.brain.send_chat(conversation_id, &text, mode)?;
+    if let ClientMessage::SendChat { conversation_id, text, mode, images } = message {
+        let id = server.brain.send_chat(conversation_id, &text, mode, &images)?;
         return Ok(Json(json!({ "conversation_id": id })));
     }
     server.brain.handle(message).await?;
@@ -306,6 +310,13 @@ async fn conversation(State(server): App, Path(id): Path<String>) -> Api<Json<Va
         "artifacts": store.artifacts(&id)?,
         "nodes": store.nodes_of_conversation(&id)?,
     })))
+}
+
+async fn image(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
+    let Some(jpeg) = server.brain.store.image(&id)? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Esa imagen ya no existe.".into()));
+    };
+    Ok(Json(json!({ "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(jpeg) })))
 }
 
 async fn delete_conversation(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
@@ -678,6 +689,34 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn photos_travel_through_the_api() {
+        let test = TestBrain::with_vision(&["Ruido."], true);
+        let (server, url) = start(&test).await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        // Ruido, para que no se comprima: varios megas, como una foto.
+        let noise = image::RgbImage::from_fn(1400, 1000, |_, _| image::Rgb(rand::random()));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        noise.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let photo = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        assert!(photo.len() > 4_000_000);
+        let sent = http
+            .post(format!("{url}/api/v1/messages"))
+            .bearer_auth(server.token())
+            .json(&json!({ "type": "send_chat", "text": "¿Qué ves?", "mode": "chat", "images": [photo] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.status(), 200);
+        let id = sent.json::<Value>().await.unwrap()["conversation_id"].as_str().unwrap().to_string();
+        let image = test.brain.store.messages(&id).unwrap()[0].images[0].id.clone();
+        let path = format!("{url}/api/v1/images/{image}");
+        assert_eq!(http.get(&path).send().await.unwrap().status(), 401);
+        let reply: Value = http.get(&path).bearer_auth(server.token()).send().await.unwrap().json().await.unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(reply["jpeg_base64"].as_str().unwrap()).unwrap();
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 1400);
     }
 
     #[test]

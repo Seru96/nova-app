@@ -1,6 +1,7 @@
 //! Persistencia en SQLite: conversaciones, árbol de agentes, correo revisado,
 //! alertas y memoria del usuario.
 
+use crate::attachments::Attachment;
 use crate::email::EmailMessage;
 use crate::protocol::*;
 use anyhow::{Context, Result};
@@ -27,6 +28,12 @@ CREATE TABLE IF NOT EXISTS artifacts (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   updated_at INTEGER NOT NULL, json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS images (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  jpeg BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
 CREATE TABLE IF NOT EXISTS agent_nodes (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -204,6 +211,34 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Guarda un mensaje nuevo con sus imágenes: o todo o nada.
+    pub fn save_message_with_images(&self, message: &ChatMessage, images: &[Attachment]) -> Result<()> {
+        let mut db = self.db();
+        let transaction = db.transaction()?;
+        transaction.execute(
+            "INSERT INTO messages(id, conversation_id, created_at, json) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                message.id,
+                message.conversation_id,
+                message.created_at.timestamp_millis(),
+                serde_json::to_string(message)?
+            ],
+        )?;
+        for image in images {
+            transaction.execute(
+                "INSERT INTO images(id, message_id, jpeg) VALUES (?1, ?2, ?3)",
+                params![image.info.id, message.id, image.jpeg],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// JPEG de una imagen adjunta.
+    pub fn image(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.db().query_row("SELECT jpeg FROM images WHERE id = ?1", [id], |row| row.get(0)).optional()?)
     }
 
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<ChatMessage>> {

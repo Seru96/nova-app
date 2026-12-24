@@ -16,12 +16,21 @@ export interface Conversation {
   updated_at: string;
 }
 
+/** El contenido se pide aparte con `api.image`. */
+export interface MessageImage {
+  id: string;
+  width: number;
+  height: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
   role: Role;
   /** Los artefactos aparecen como `[[artifact:ID]]`. */
   content: string;
+  /** Falta en los mensajes de un Nodo Cerebro sin actualizar. */
+  images?: MessageImage[];
   run_id: string | null;
   error: string | null;
   created_at: string;
@@ -177,7 +186,7 @@ export type ServerEvent =
 
 export type ClientMessage =
   | { type: "sync" }
-  | { type: "send_chat"; conversation_id?: string; text: string; mode: ChatMode }
+  | { type: "send_chat"; conversation_id?: string; text: string; mode: ChatMode; images?: string[] }
   | { type: "cancel_run"; run_id: string }
   | { type: "answer_intervention"; intervention_id: string; answer: InterventionAnswer }
   | { type: "resolve_alert"; alert_id: string; action: AlertAction; draft?: string }
