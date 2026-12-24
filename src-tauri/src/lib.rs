@@ -25,6 +25,7 @@ desktop_modules!(
     models,
     oauth,
     overlay,
+    placement,
     proactive_watcher,
     server,
     settings,

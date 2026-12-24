@@ -5,6 +5,7 @@
 //! uso, para no ocupar la memoria de la GPU cuando nadie lo necesita.
 
 use crate::model_engine::{GenerateRequest, LocalModel, ModelEngine, TokenSink};
+use crate::placement::Memory;
 use crate::protocol::{EngineState, EngineStatus};
 use crate::settings::{EngineSettings, Settings};
 use anyhow::{anyhow, Result};
@@ -38,6 +39,7 @@ enum Job {
 struct Shared {
     state: EngineState,
     error: Option<String>,
+    memory: Option<Memory>,
 }
 
 pub struct LocalEngine {
@@ -50,16 +52,30 @@ impl LocalEngine {
     /// `on_status` se llama cada vez que cambia el estado del modelo.
     pub fn start(settings: Arc<RwLock<Settings>>, on_status: StatusCallback) -> Result<Self> {
         let (jobs, inbox) = mpsc::channel();
-        let shared = Arc::new(Mutex::new(Shared { state: EngineState::Idle, error: None }));
+        let shared = Arc::new(Mutex::new(Shared { state: EngineState::Idle, ..Shared::default() }));
         let worker_shared = Arc::clone(&shared);
         let worker_settings = Arc::clone(&settings);
         std::thread::Builder::new().name("nova-llm".into()).spawn(move || {
-            worker::run(inbox, worker_settings, move |state, error| {
-                *worker_shared.lock().unwrap() = Shared { state, error };
-                on_status();
-            });
+            let measured = Arc::clone(&worker_shared);
+            worker::run(
+                inbox,
+                worker_settings,
+                move |memory| measured.lock().unwrap().memory = Some(memory),
+                move |state, error| {
+                    let mut shared = worker_shared.lock().unwrap();
+                    shared.state = state;
+                    shared.error = error;
+                    drop(shared);
+                    on_status();
+                },
+            );
         })?;
         Ok(Self { settings, jobs, shared })
+    }
+
+    /// Memoria del equipo, o `None` si todavía no se ha medido.
+    pub fn memory(&self) -> Option<Memory> {
+        self.shared.lock().unwrap().memory
     }
 
     fn engine_settings(&self) -> EngineSettings {
@@ -148,6 +164,7 @@ mod worker {
     pub fn run(
         inbox: mpsc::Receiver<Job>,
         _settings: Arc<RwLock<Settings>>,
+        _measured: impl Fn(Memory),
         _status: impl Fn(EngineState, Option<String>),
     ) {
         let missing = || anyhow!("Esta versión de Nova se compiló sin inferencia local.");
@@ -166,6 +183,7 @@ mod worker {
 mod worker {
     use super::*;
     use crate::model_engine::{EngineMessage, OutputFormat, CANCELLED};
+    use crate::placement::GPU_MARGIN;
     use crate::protocol::Role;
     use anyhow::{bail, Context};
     use base64::Engine;
@@ -179,11 +197,17 @@ mod worker {
         mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
     };
     use llama_cpp_2::sampling::LlamaSampler;
+    use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
+    use std::ffi::CString;
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
 
     const BATCH: usize = 512;
     const EMBED_CONTEXT: u32 = 2048;
+    /// A partir de aquí `gpu_layers` significa «todas las que quepan».
+    const ALL_LAYERS: u32 = 999;
+    /// `GGML_LOG_LEVEL_ERROR`, que `llama-cpp-2` no exporta.
+    const LOG_ERROR: i32 = 4;
 
     /// Lo que obliga a recargar el modelo si cambia.
     #[derive(Clone, PartialEq)]
@@ -191,6 +215,8 @@ mod worker {
         model: String,
         mmproj: String,
         gpu_layers: u32,
+        // El reparto entre GPU y RAM reserva sitio para el contexto.
+        context_size: u32,
     }
 
     struct Chat {
@@ -208,18 +234,18 @@ mod worker {
     pub fn run(
         inbox: mpsc::Receiver<Job>,
         settings: Arc<RwLock<Settings>>,
+        measured: impl Fn(Memory),
         status: impl Fn(EngineState, Option<String>),
     ) {
         let backend = match LlamaBackend::init() {
-            Ok(mut backend) => {
-                backend.void_logs();
-                backend
-            }
+            // Los errores de llama.cpp llegan al registro de Nova por `tracing`.
+            Ok(backend) => backend,
             Err(error) => {
                 status(EngineState::Error, Some(format!("llama.cpp no arranca: {error}")));
                 return;
             }
         };
+        measured(memory(&backend));
         let mut chat: Option<Chat> = None;
         let mut embedder: Option<Embedder> = None;
         let mut last_use = Instant::now();
@@ -272,10 +298,55 @@ mod worker {
         }
     }
 
+    fn memory(backend: &LlamaBackend) -> Memory {
+        let mut memory = Memory::default();
+        for device in list_llama_ggml_backend_devices(backend) {
+            match device.device_type {
+                LlamaBackendDeviceType::Gpu => {
+                    memory.gpu_total += device.memory_total as u64;
+                    memory.gpu_free += device.memory_free as u64;
+                    // Metal se presenta como GPU normal aunque comparta la memoria.
+                    memory.unified |= cfg!(target_os = "macos");
+                }
+                LlamaBackendDeviceType::Cpu => memory.ram_total = device.memory_total as u64,
+                _ => {}
+            }
+        }
+        memory
+    }
+
     fn load_model(backend: &LlamaBackend, path: &str, gpu_layers: u32) -> Result<LlamaModel> {
         let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
         LlamaModel::load_from_file(backend, path, &params)
             .with_context(|| format!("no se pudo cargar {path}"))
+    }
+
+    /// Con todas las capas en la GPU, llama.cpp mide antes la memoria libre. Si el
+    /// modelo no cabe, deja en RAM lo que menos se usa: los expertos de un MoE o,
+    /// si no los hay, capas enteras. Las tablas enormes, como la de n-gramas de
+    /// Qwen4, se leen del disco según hacen falta porque el archivo va mapeado.
+    fn load_chat_model(backend: &LlamaBackend, key: &ChatKey) -> Result<LlamaModel> {
+        if key.gpu_layers < ALL_LAYERS {
+            return load_model(backend, &key.model, key.gpu_layers);
+        }
+        let vision = std::fs::metadata(&key.mmproj).map_or(0, |file| file.len() as usize);
+        let mut margins = vec![GPU_MARGIN as usize + vision + vision / 2; llama_cpp_2::max_devices()];
+        let path = CString::new(key.model.as_str()).context("ruta del modelo no válida")?;
+        let mut context = context_params(key.context_size);
+        let mut params = std::pin::pin!(LlamaModelParams::default());
+        if let Err(error) =
+            params.as_mut().fit_params(&path, &mut context, &mut margins, key.context_size, None, LOG_ERROR)
+        {
+            tracing::warn!(%error, "no se pudo repartir el modelo; se intenta entero en la GPU");
+            return load_model(backend, &key.model, key.gpu_layers);
+        }
+        tracing::info!(
+            capas_gpu = params.n_gpu_layers(),
+            en_ram = params.tensor_buft_override_patterns().len(),
+            "modelo repartido"
+        );
+        LlamaModel::load_from_file(backend, &key.model, &params)
+            .with_context(|| format!("no se pudo cargar {}", key.model))
     }
 
     fn ensure_chat<'a>(
@@ -289,13 +360,14 @@ mod worker {
             model: settings.model_path.trim().to_string(),
             mmproj: if file_exists(mmproj) { mmproj.to_string() } else { String::new() },
             gpu_layers: settings.gpu_layers,
+            context_size: settings.context_size,
         };
         if chat.as_ref().is_some_and(|loaded| loaded.key != key) {
             *chat = None;
         }
         if chat.is_none() {
             status(EngineState::Loading, None);
-            let model = load_model(backend, &key.model, key.gpu_layers)?;
+            let model = load_chat_model(backend, &key)?;
             let vision = if key.mmproj.is_empty() {
                 None
             } else {
@@ -321,19 +393,22 @@ mod worker {
         (logical / 2).clamp(1, 16) as i32
     }
 
+    fn context_params(size: u32) -> LlamaContextParams {
+        LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(size))
+            .with_n_batch(BATCH as u32)
+            .with_n_threads(threads())
+            .with_n_threads_batch(threads())
+    }
+
     fn context<'a>(
         backend: &LlamaBackend,
         model: &'a LlamaModel,
         settings: &EngineSettings,
     ) -> Result<LlamaContext<'a>> {
         let size = settings.context_size.min(model.n_ctx_train().max(512));
-        let params = LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(size))
-            .with_n_batch(BATCH as u32)
-            .with_n_threads(threads())
-            .with_n_threads_batch(threads());
         model
-            .new_context(backend, params)
+            .new_context(backend, context_params(size))
             .context("no hay memoria suficiente para el contexto; reduce su tamaño o las capas en GPU")
     }
 
@@ -575,6 +650,46 @@ mod worker {
             assert_eq!(take_utf8(&mut bytes), "ñ");
             let mut broken = vec![b'a', 0xff, b'b'];
             assert_eq!(take_utf8(&mut broken), "a\u{fffd}b");
+        }
+
+        /// Con un modelo de verdad:
+        /// `NOVA_TEST_MODEL=ruta.gguf cargo test --release a_real_model -- --ignored --nocapture`
+        #[tokio::test]
+        #[ignore = "necesita un modelo descargado"]
+        async fn a_real_model_loads_and_answers() {
+            let _ = tracing_subscriber::fmt().with_env_filter("info,llama=debug,llama_cpp_2=debug").try_init();
+            let mut settings = Settings::default();
+            settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
+            settings.engine.mmproj_path = std::env::var("NOVA_TEST_MMPROJ").unwrap_or_default();
+            let engine = LocalEngine::start(Arc::new(RwLock::new(settings)), Arc::new(|| {})).unwrap();
+            for round in ["primera", "segunda"] {
+                let request = GenerateRequest {
+                    system: "Responde en español.".into(),
+                    messages: vec![EngineMessage::user("Explica en unas 150 palabras qué es una marea.")],
+                    max_tokens: 400,
+                    format: OutputFormat::Text,
+                };
+                let (sink, mut pieces) = tokio::sync::mpsc::unbounded_channel();
+                let start = Instant::now();
+                let answer = engine.generate(request, Some(sink), CancellationToken::new());
+                let count = async {
+                    let (mut first, mut count) = (None, 0);
+                    while pieces.recv().await.is_some() {
+                        first.get_or_insert_with(Instant::now);
+                        count += 1;
+                    }
+                    (first.unwrap(), count)
+                };
+                let (answer, (first, count)) = tokio::join!(answer, count);
+                let answer = answer.unwrap();
+                println!(
+                    "{round}: primer fragmento en {:.1} s, {:.1} fragmentos/s\n{answer}",
+                    (first - start).as_secs_f32(),
+                    count as f32 / first.elapsed().as_secs_f32()
+                );
+                assert!(answer.to_lowercase().contains("luna"));
+                println!("{:?}", engine.memory().unwrap());
+            }
         }
     }
 }
