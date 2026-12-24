@@ -16,8 +16,11 @@ use crate::secrets::Secrets;
 use crate::server::Server;
 use crate::settings::Settings;
 use crate::store::Store;
-use anyhow::{Context, Result};
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+use anyhow::Result;
 use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
@@ -96,6 +99,18 @@ impl Desktop {
     }
 }
 
+/// Último paso de cualquier salida. En macOS, ⌘Q o cerrar la sesión no pasan por
+/// `quit`, y llama.cpp aborta el proceso si termina con un modelo en la GPU.
+pub fn on_exit(app: &AppHandle) {
+    let Some(desktop) = app.try_state::<Desktop>() else { return };
+    let finished = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), desktop.shut_down()).await
+    });
+    if finished.is_err() {
+        tracing::warn!("Nova se cierra sin haber podido parar todo");
+    }
+}
+
 pub fn show_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else { return };
     for outcome in [window.unminimize(), window.show(), window.set_focus()] {
@@ -124,8 +139,14 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
     let line = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &watch, &halt, &line, &exit])?;
 
-    TrayIconBuilder::with_id("nova")
-        .icon(app.default_window_icon().context("falta el icono de la app")?.clone())
+    let tray = TrayIconBuilder::with_id("nova");
+    // En la barra de menús de macOS va una silueta que el sistema tiñe de claro u oscuro.
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_templated(tauri::include_image!("icons/tray-macos.png"));
+    #[cfg(not(target_os = "macos"))]
+    let tray = tray.icon(app.default_window_icon().context("falta el icono de la app")?.clone());
+
+    tray
         .tooltip("Nova")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))

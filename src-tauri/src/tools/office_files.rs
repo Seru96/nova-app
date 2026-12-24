@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 /// Lo que se guarda y lo que se enseña de un documento.
 struct Written {
@@ -258,12 +259,14 @@ impl ToolContext<'_> {
 
     async fn may_write(&self, path: &str, target: &Path, before: Option<&[u8]>, edited: bool, summary: &str) -> Result<()> {
         let Some(before) = before else { return self.writable(path, summary).await.map(|_| ()) };
-        // Lo que Nova escribió y nadie ha cambiado después se puede rehacer.
-        if self.brain.store.wrote_file(target, before)? {
-            return Ok(());
+        if self.exposed() {
+            self.state.mixed.store(true, Ordering::SeqCst);
         }
-        let allowed = self.toolbox.may_change(target) && !is_sensitive(target) && !self.tainted();
-        if allowed {
+        let guarded = is_sensitive(target) || self.is_own_data(target);
+        // Lo que Nova escribió y nadie ha cambiado después se puede rehacer.
+        let ours = self.brain.store.wrote_file(target, before)? && !self.toolbox.asks_first(target);
+        let shared = self.toolbox.may_change(target) && !target.is_symlink() && !self.tainted();
+        if !guarded && (ours || shared) {
             return Ok(());
         }
         let question = if edited {

@@ -16,6 +16,8 @@ import type {
 /** Todo lo que cuenta el Nodo Cerebro. Se modifica solo con `reduce`. */
 export interface BrainState {
   nodeName: string;
+  /** Versión del protocolo del ordenador, que puede ir por detrás del móvil. */
+  protocol: number;
   /** Aumenta con cada estado completo: señal de que hay que releer lo abierto. */
   revision: number;
   conversations: Conversation[];
@@ -36,6 +38,7 @@ export interface BrainState {
 
 export const emptyBrain: BrainState = {
   nodeName: "",
+  protocol: 0,
   revision: 0,
   conversations: [],
   messages: {},
@@ -73,6 +76,7 @@ export function reduce(state: BrainState, event: ServerEvent): BrainState {
       return {
         ...state,
         nodeName: snapshot.node_name,
+        protocol: snapshot.protocol_version,
         revision: state.revision + 1,
         conversations: snapshot.conversations,
         nodes: { ...state.nodes, ...byId(snapshot.nodes) },

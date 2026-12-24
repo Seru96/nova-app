@@ -86,6 +86,8 @@ pub struct AgentSettings {
     pub shell_timeout_secs: u64,
     /// Pide permiso también para los comandos que parecen inofensivos.
     pub approve_all_commands: bool,
+    /// Actúa sin preguntar en lo cotidiano. Las reglas están en `autonomy`.
+    pub auto_mode: bool,
     pub mcp_servers: Vec<McpServer>,
 }
 
@@ -98,6 +100,7 @@ impl Default for AgentSettings {
             folders: Vec::new(),
             shell_timeout_secs: 120,
             approve_all_commands: false,
+            auto_mode: false,
             mcp_servers: Vec::new(),
         }
     }
@@ -330,6 +333,7 @@ mod tests {
         assert_eq!(partial.engine.gpu_layers, 0);
         assert_eq!(partial.engine.context_size, 16_384);
         assert_eq!(partial.computer.mode, ComputerMode::DryRun);
+        assert!(!partial.agent.auto_mode, "apagado mientras el usuario no lo pida");
     }
 
     #[test]

@@ -29,6 +29,8 @@ interface Store {
   mode: ChatMode;
   artifactId: string | null;
   highlightedAlert: string | null;
+  /** Ajustes debe abrirse en el buscador de modelos. */
+  findingModels: boolean;
   toasts: Toast[];
 
   start: () => Promise<() => void>;
@@ -37,7 +39,7 @@ interface Store {
   openConversation: (id: string | null) => void;
   openArtifact: (id: string | null) => void;
   loadConversation: (id: string) => Promise<void>;
-  sendChat: (text: string) => Promise<boolean>;
+  sendChat: (text: string, images?: string[]) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   answer: (interventionId: string, answer: InterventionAnswer) => Promise<void>;
@@ -111,6 +113,7 @@ export const useStore = create<Store>((set, get) => {
     mode: "chat",
     artifactId: null,
     highlightedAlert: null,
+    findingModels: false,
     toasts: [],
 
     start: async () => {
@@ -178,10 +181,10 @@ export const useStore = create<Store>((set, get) => {
       });
     },
 
-    sendChat: async (text) => {
+    sendChat: async (text, images = []) => {
       const { conversationId, mode } = get();
       const reply = await get().attempt(() =>
-        api.sendChat({ type: "send_chat", text, mode, ...(conversationId && { conversation_id: conversationId }) }),
+        api.sendChat({ type: "send_chat", text, mode, images, ...(conversationId && { conversation_id: conversationId }) }),
       );
       if (!reply) return false;
       if (!conversationId && !get().conversationId) get().openConversation(reply.conversation_id);

@@ -1,6 +1,11 @@
 @import "tailwindcss";
 
+/* `data-theme` lo ponen public/theme.js y src/lib/theme.ts. Los componentes
+   usan estos colores y no necesitan saber qué tema está activo. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
+  color-scheme: light;
   --page: #faf9f5;
   --side: #f3f1ea;
   --card: #ffffff;
@@ -15,21 +20,20 @@
   --warn: #8a5a00;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #262624;
-    --side: #1f1e1d;
-    --card: #30302e;
-    --ink: #f5f3ec;
-    --soft: #b3b0a5;
-    --line: #42413d;
-    --hover: #3a3936;
-    --accent: #e08a68;
-    --accent-ink: #201713;
-    --good: #8cc498;
-    --bad: #f09488;
-    --warn: #e6b65c;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #262624;
+  --side: #1f1e1d;
+  --card: #30302e;
+  --ink: #f5f3ec;
+  --soft: #b3b0a5;
+  --line: #42413d;
+  --hover: #3a3936;
+  --accent: #e08a68;
+  --accent-ink: #201713;
+  --good: #8cc498;
+  --bad: #f09488;
+  --warn: #e6b65c;
 }
 
 @theme inline {

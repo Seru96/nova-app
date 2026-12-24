@@ -156,6 +156,7 @@ jobs:
             exit 1
           fi
       - run: npm run tauri -- ios init --ci
+      - run: npm run ios:icons
       - name: Proyecto de Xcode compilado para el simulador (sin firma)
         run: npm run tauri -- ios build --debug --target aarch64-sim --ci
 

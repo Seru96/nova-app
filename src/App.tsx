@@ -12,6 +12,7 @@ import { errorText, useStore } from "./store";
 export function App() {
   const start = useStore((state) => state.start);
   const connection = useStore((state) => state.connection?.state);
+  useSafeDrops();
 
   useEffect(() => {
     let stopped = false;
@@ -34,6 +35,19 @@ export function App() {
       <Toasts />
     </>
   );
+}
+
+/** Un archivo soltado fuera del chat sustituiría la app por ese archivo. */
+function useSafeDrops() {
+  useEffect(() => {
+    const ignore = (event: DragEvent) => event.preventDefault();
+    window.addEventListener("dragover", ignore);
+    window.addEventListener("drop", ignore);
+    return () => {
+      window.removeEventListener("dragover", ignore);
+      window.removeEventListener("drop", ignore);
+    };
+  }, []);
 }
 
 function Workspace() {
