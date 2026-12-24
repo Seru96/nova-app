@@ -481,6 +481,10 @@ async fn generate(
     let wanted = Request::read_in(brain, conversation_id, &question)?;
     let note = wanted.chat_note(brain, conversation_id)?;
     writer.expect(&wanted);
+    if wanted.needs_no_model() {
+        writer.push("Aquí lo tienes.")?;
+        return writer.deliver(&cancel).await;
+    }
     let request = GenerateRequest {
         system: format!("{PROMPT}\n\n{}\n\n{done}{note}", context_note(&memories)),
         messages,
