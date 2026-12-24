@@ -26,6 +26,7 @@ desktop_modules!(
     model_engine,
     models,
     oauth,
+    office,
     overlay,
     pictures,
     placement,

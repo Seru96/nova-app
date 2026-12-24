@@ -60,6 +60,11 @@ async-stream = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pdf-extract = "0.12"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Documentos de Word, Excel y PDF. IronCalc calcula las fórmulas sin tener Excel.
+quick-xml = "0.42"
+pulldown-cmark = { version = "0.13", default-features = false }
+calamine = "0.40"
+ironcalc_base = "0.9"
 xcap = "0.11"
 enigo = "0.6"
 device_query = "4"

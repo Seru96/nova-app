@@ -79,7 +79,7 @@ const FILES_AND_SHELL: &[Spec] = &[
     },
     Spec {
         name: "read_file",
-        usage: "{\"path\":\"archivo\",\"offset\":1,\"limit\":400}: lee un archivo de texto, PDF o Word; también mira imágenes si el modelo puede verlas.",
+        usage: "{\"path\":\"archivo\",\"offset\":1,\"limit\":400}: lee un archivo de texto, PDF, Word o Excel; también mira imágenes si el modelo puede verlas.",
     },
     Spec { name: "write_file", usage: "{\"path\":\"archivo\",\"content\":\"texto\"}: crea o sustituye un archivo." },
     Spec {

@@ -1,37 +1,63 @@
 //! Texto de los documentos del usuario que no son texto plano.
 
+use crate::office::{sheet, word};
 use anyhow::{bail, Context, Result};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 pub const MAX_DOCUMENT_BYTES: u64 = 40_000_000;
-/// Un archivo comprimido pequeño puede esconder uno enorme.
-const MAX_UNPACKED: u64 = 60_000_000;
+const DAMAGED: &str = "El documento está dañado o usa un formato que no se puede leer.";
 
-/// `None` si no es un formato que se sepa leer.
-pub async fn read(path: &Path) -> Option<Result<String>> {
-    let reader: fn(&Path) -> Result<String> = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
+type ReadText = fn(&[u8]) -> Result<String>;
+
+fn reader(name: &Path) -> Option<ReadText> {
+    Some(match name.extension()?.to_string_lossy().to_lowercase().as_str() {
         "pdf" => read_pdf,
-        "docx" => read_docx,
+        "docx" => word::read,
+        "xlsx" | "xlsm" => sheet::read,
         _ => return None,
-    };
-    let path = path.to_path_buf();
-    // Un documento roto puede hacer fallar la biblioteca: aquí no pasa nada.
-    let read = tokio::task::spawn_blocking(move || {
-        if std::fs::metadata(&path)?.len() > MAX_DOCUMENT_BYTES {
-            bail!("El documento es demasiado grande.");
-        }
-        reader(&path)
-    });
-    Some(match read.await {
-        Ok(text) => text,
-        Err(_) => Err(anyhow::anyhow!("El documento está dañado o usa un formato que no se puede leer.")),
     })
 }
 
-fn read_pdf(path: &Path) -> Result<String> {
-    let text = pdf_extract::extract_text(path).context("no se pudo leer el PDF")?;
+/// Texto del documento en Markdown, o `None` si no es un formato que se sepa
+/// leer. Los errores son frases que se pueden enseñar al usuario.
+pub async fn read(path: &Path) -> Option<Result<String>> {
+    let reader = reader(path)?;
+    let path = path.to_path_buf();
+    Some(
+        run(move || {
+            if std::fs::metadata(&path).context("No se encuentra el documento.")?.len() > MAX_DOCUMENT_BYTES {
+                bail!("El documento es demasiado grande.");
+            }
+            reader(&std::fs::read(&path).context("No se puede abrir el documento.")?)
+        })
+        .await,
+    )
+}
+
+/// Igual que [`read`], para un documento que no está en el disco. El nombre
+/// solo sirve para saber el formato.
+pub async fn read_bytes(name: &str, bytes: Vec<u8>) -> Option<Result<String>> {
+    let reader = reader(Path::new(name))?;
+    Some(run(move || reader(&bytes)).await)
+}
+
+async fn run(work: impl FnOnce() -> Result<String> + Send + 'static) -> Result<String> {
+    // Un documento roto puede hacer fallar la biblioteca: aquí no pasa nada.
+    match tokio::task::spawn_blocking(work).await {
+        Ok(text) => text,
+        Err(_) => bail!(DAMAGED),
+    }
+}
+
+fn read_pdf(bytes: &[u8]) -> Result<String> {
+    let text = match pdf_extract::extract_text_from_mem(bytes) {
+        Ok(text) => text,
+        Err(_) if bytes.windows(8).any(|part| part == b"/Encrypt") => bail!("El PDF está protegido con contraseña."),
+        Err(error) => {
+            tracing::warn!(%error, "PDF ilegible");
+            bail!(DAMAGED)
+        }
+    };
     if text.trim().is_empty() {
         bail!("El PDF no contiene texto: seguramente son páginas escaneadas.");
     }
@@ -40,44 +66,10 @@ fn read_pdf(path: &Path) -> Result<String> {
     Ok(lines.join("\n").trim().to_string())
 }
 
-fn read_docx(path: &Path) -> Result<String> {
-    let mut archive = zip::ZipArchive::new(File::open(path)?).context("no se pudo leer el documento de Word")?;
-    let mut xml = String::new();
-    archive
-        .by_name("word/document.xml")
-        .context("no es un documento de Word válido")?
-        .take(MAX_UNPACKED)
-        .read_to_string(&mut xml)?;
-    Ok(docx_text(&xml))
-}
-
-fn docx_text(xml: &str) -> String {
-    let mut text = String::new();
-    let mut inside = false;
-    for piece in xml.split('<').skip(1) {
-        let Some((tag, content)) = piece.split_once('>') else { continue };
-        match tag.split([' ', '/']).next().unwrap_or_default() {
-            "w:t" => inside = !tag.ends_with('/'),
-            "w:tab" => text.push('\t'),
-            "w:br" => text.push('\n'),
-            "" => match tag {
-                "/w:t" => inside = false,
-                "/w:p" => text.push('\n'),
-                "/w:tc" => text.push('\t'),
-                _ => {}
-            },
-            _ => {}
-        }
-        if inside {
-            text.push_str(&crate::email::decode_entities(content));
-        }
-    }
-    text.trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
 
     #[tokio::test]
@@ -88,19 +80,19 @@ mod tests {
         archive.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
         archive
             .write_all(
-                "<w:document><w:p><w:pPr><w:tabs/></w:pPr><w:r><w:t>Hola &amp; adiós</w:t></w:r></w:p>\
-                 <w:p><w:r><w:t xml:space=\"preserve\">Año </w:t><w:tab/><w:t>2026</w:t></w:r></w:p></w:document>"
+                "<w:document><w:body><w:p><w:pPr><w:tabs/></w:pPr><w:r><w:t>Hola &amp; adiós</w:t></w:r></w:p>\
+                 <w:p><w:r><w:t xml:space=\"preserve\">Año </w:t><w:tab/><w:t>2026</w:t></w:r></w:p></w:body></w:document>"
                     .as_bytes(),
             )
             .unwrap();
         archive.finish().unwrap();
-        assert_eq!(read(&path).await.unwrap().unwrap(), "Hola & adiós\nAño \t2026");
+        assert_eq!(read(&path).await.unwrap().unwrap(), "Hola & adiós\n\nAño \t2026");
     }
 
     #[tokio::test]
     async fn broken_documents_are_an_error_and_other_files_are_ignored() {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["roto.pdf", "roto.docx"] {
+        for name in ["roto.pdf", "roto.docx", "roto.xlsx"] {
             let path = folder.path().join(name);
             std::fs::write(&path, "nada").unwrap();
             assert!(read(&path).await.unwrap().is_err(), "{name}");
