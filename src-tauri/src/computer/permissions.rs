@@ -9,7 +9,7 @@ pub struct Permissions {
     pub input: bool,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 mod macos {
     use std::ffi::c_void;
 
@@ -68,11 +68,12 @@ mod macos {
     }
 }
 
-/// Estado actual. Con `prompt`, macOS muestra además su propia petición.
+/// Estado actual. Con `prompt`, macOS muestra además su propia petición. Las
+/// pruebas usan una pantalla simulada y no dependen de los permisos del equipo.
 pub fn check(prompt: bool) -> Permissions {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     return Permissions { screen: macos::screen(prompt), input: macos::input(prompt) };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), test))]
     {
         let _ = prompt;
         Permissions { screen: true, input: true }
