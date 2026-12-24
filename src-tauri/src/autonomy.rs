@@ -164,7 +164,7 @@ pub fn looks_outside(line: &str, workspace: &Path) -> bool {
 /// Un documento nuevo en una carpeta normal del usuario. Nunca un programa, ni
 /// un archivo oculto, ni nada que ya exista.
 pub fn may_create(path: &Path, home: &Path) -> bool {
-    const DOCUMENTS: &[&str] = &["txt", "md", "csv", "tsv", "json", "log", "tex", "srt"];
+    const DOCUMENTS: &[&str] = &["txt", "md", "csv", "tsv", "json", "log", "tex", "srt", "docx", "xlsx", "pdf"];
     let Ok(inside) = path.strip_prefix(home) else { return false };
     let visible = inside.components().all(|part| {
         let name = part.as_os_str().to_string_lossy().to_lowercase();
@@ -235,7 +235,7 @@ mod tests {
     fn only_new_plain_documents_are_created_outside() {
         let home = tempfile::tempdir().unwrap();
         let may = |path: &str| may_create(&home.path().join(path), home.path());
-        assert!(may("Documentos/resumen.md"));
+        assert!(may("Documentos/resumen.md") && may("Documentos/carta.docx") && may("Documentos/gastos.xlsx"));
         for path in [".config/x.json", "Library/x.txt", "AppData/x.txt", "Documentos/x.sh", "Documentos/x", "suelto.md"] {
             assert!(!may(path), "{path}");
         }
