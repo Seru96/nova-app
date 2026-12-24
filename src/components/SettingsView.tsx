@@ -1580,6 +1580,21 @@ export function SettingsView() {
     await refreshModels();
   }
 
+  async function forgetModel(path: string) {
+    const success = await attempt(async () => {
+      await api.forgetModel(path);
+      return true;
+    });
+
+    await refreshModels();
+
+    if (success) {
+      notify("info", "Modelo quitado de la lista.");
+    }
+
+    return success === true;
+  }
+
   async function deleteModel(id: string) {
     const success = await attempt(async () => {
       await api.deleteModel(id);
@@ -1837,6 +1852,8 @@ export function SettingsView() {
 
   const dirty = !sameSettings(draft, reply.settings);
   const provider = providers[engine.cloud_provider];
+  // Un ordenador con una versión anterior no manda la lista.
+  const external = reply.settings.engine.custom_models ?? [];
 
   const connected = connection?.state === "connected";
   const telegramLinked = bridge.telegram_chat_id !== null;
@@ -2009,6 +2026,49 @@ export function SettingsView() {
                     </div>
                   )}
                 </div>
+
+                {external.length > 0 && (
+                  <div className={dividerClass}>
+                    <h3 className={headingClass}>Modelos de otras carpetas</h3>
+
+                    <div className="min-w-0 divide-y divide-line">
+                      {external.map(({ path }) => (
+                        <div
+                          key={path}
+                          className="min-w-0 space-y-3 py-4 first:pt-0 last:pb-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="break-all text-sm font-semibold text-ink">
+                              {path.split(/[\\/]/).pop()}
+                            </h4>
+
+                            {path === reply.settings.engine.model_path && (
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-good">
+                                <Check size={14} />
+                                Activo
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="break-all text-xs leading-5 text-soft">
+                            {path}
+                          </p>
+
+                          <InlineConfirmation
+                            label="Quitar de la lista"
+                            question={`Nova dejará de ofrecer este modelo. Su archivo no se borra.${
+                              path === reply.settings.engine.model_path
+                                ? " Es el que estás usando: tendrás que elegir otro para seguir usando Nova sin conexión."
+                                : ""
+                            }`}
+                            confirmLabel="Quitar"
+                            onConfirm={() => forgetModel(path)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {reply.local_engine && (
                   <div className={dividerClass}>
