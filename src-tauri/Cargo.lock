@@ -3057,7 +3057,6 @@ dependencies = [
 [[package]]
 name = "llama-cpp-sys-2"
 version = "0.1.162"
-source = "git+https://github.com/utilityai/llama-cpp-rs?rev=6edb00fcd64aae49e81687e9f1b3e8634a403e38#6edb00fcd64aae49e81687e9f1b3e8634a403e38"
 dependencies = [
  "cc",
  "cmake",

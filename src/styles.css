@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source(".");
 
 /* `data-theme` lo ponen public/theme.js y src/lib/theme.ts. Los componentes
    usan estos colores y no necesitan saber qué tema está activo. */

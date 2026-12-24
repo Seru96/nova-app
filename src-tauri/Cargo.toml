@@ -111,3 +111,9 @@ codegen-units = 1
 lto = "thin"
 opt-level = 3
 strip = true
+
+# llama-cpp-rs aún trae un llama.cpp que no conoce la visión de Muse Glimmer 1.5.
+# Cuando su versión incluya `muse-glimmer-1.5`, basta con subir el `rev` de
+# arriba y quitar esto, `vendor/llama-cpp-sys-2` y el submódulo.
+[patch."https://github.com/utilityai/llama-cpp-rs"]
+llama-cpp-sys-2 = { path = "../vendor/llama-cpp-sys-2" }
