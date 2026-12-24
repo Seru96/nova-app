@@ -28,6 +28,7 @@ import type {
   Memory,
   ModelInfo,
   PairingInfo,
+  SharedFolder,
   SecretName,
   Settings,
   SettingsReply,
@@ -874,6 +875,103 @@ function ModelRow({
         <p role="alert" className="break-words text-sm text-bad">
           {progress.error}
         </p>
+      )}
+    </div>
+  );
+}
+
+function FolderEditor({
+  folders,
+  local,
+  onChange,
+}: {
+  folders: SharedFolder[];
+  /** Este dispositivo es el Nodo Cerebro: se puede usar su selector. */
+  local: boolean;
+  onChange: (folders: SharedFolder[]) => void;
+}) {
+  const attempt = useStore((state) => state.attempt);
+  const [text, setText] = useState("");
+  const add = (paths: string[]) => {
+    const fresh = paths.filter(
+      (path) => path && !folders.some((folder) => folder.path === path),
+    );
+    if (fresh.length > 0) {
+      onChange([...folders, ...fresh.map((path) => ({ path, write: false }))]);
+    }
+  };
+  const addText = () => {
+    add([text.trim()]);
+    setText("");
+  };
+
+  return (
+    <div className="min-w-0 space-y-3">
+      <Field
+        label="Tus carpetas"
+        hint="Nova las tendrá en cuenta y podrá leerlas. Para cambiar algo te pedirá permiso, salvo que lo actives aquí."
+      >
+        <div className="flex min-w-0 gap-2">
+          <input
+            value={text}
+            placeholder="~/Documents/Trabajo"
+            className={controlClass}
+            spellCheck={false}
+            autoCapitalize="none"
+            onChange={(event) => setText(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                addText();
+              }
+            }}
+          />
+          <Button disabled={!text.trim()} onClick={addText}>
+            Añadir
+          </Button>
+        </div>
+      </Field>
+      {local && (
+        <Button
+          onClick={() =>
+            attempt(async () => add(await api.pickPaths(true)))
+          }
+        >
+          Elegir carpeta…
+        </Button>
+      )}
+      {folders.length > 0 && (
+        <ul className="divide-y divide-line rounded-lg border border-line">
+          {folders.map((folder) => (
+            <li key={folder.path} className="space-y-1 p-3">
+              <div className={rowClass}>
+                <span className="min-w-0 flex-1 text-sm break-all">
+                  {folder.path}
+                </span>
+                <Button
+                  variant="ghost"
+                  aria-label={`Quitar ${folder.path}`}
+                  onClick={() =>
+                    onChange(folders.filter((other) => other !== folder))
+                  }
+                >
+                  Quitar
+                </Button>
+              </div>
+              <Toggle
+                label="Crear y cambiar archivos sin preguntar"
+                checked={folder.write}
+                onChange={(write) =>
+                  onChange(
+                    folders.map((other) =>
+                      other === folder ? { ...folder, write } : other,
+                    ),
+                  )
+                }
+              />
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -2067,6 +2165,15 @@ export function SettingsView() {
                     }
                   />
                 </Field>
+
+                <FolderEditor
+                  folders={agent.folders}
+                  local={
+                    connection?.state === "connected" &&
+                    connection.mode === "local"
+                  }
+                  onChange={(folders) => updateAgent({ folders })}
+                />
 
                 <NumberField
                   label="Tiempo límite de comandos"

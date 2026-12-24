@@ -30,8 +30,9 @@ Los de tipo «diagram» se escriben en SVG y los de tipo «html» son una págin
 la etiqueta para respuestas cortas, y no repitas fuera lo que ya está dentro. Para cambiar un artefacto anterior, \
 escríbelo entero otra vez con el mismo título.
 
-En este modo no puedes ejecutar nada en el equipo. Si hace falta actuar (archivos, comandos, correo, pantalla), dile \
-al usuario que active el modo Agente.";
+En este modo no puedes ejecutar nada en el equipo ni enseñar imágenes de internet. Si hace falta actuar (abrir \
+aplicaciones o páginas, buscar imágenes, archivos, comandos, correo, pantalla), dile al usuario que active el modo \
+Agente, que sí puede hacerlo.";
 
 /// Estimación prudente: en español salen algo más de tres letras por token.
 pub fn estimate_tokens(text: &str) -> usize {
@@ -113,7 +114,11 @@ impl ReplyWriter {
                     id,
                     conversation_id: self.message.conversation_id.clone(),
                     title,
-                    kind: ArtifactKind::parse(&kind),
+                    kind: match ArtifactKind::parse(&kind) {
+                        // Una imagen no se puede escribir como texto.
+                        ArtifactKind::Image => ArtifactKind::Document,
+                        kind => kind,
+                    },
                     language,
                     content: String::new(),
                     updated_at: Utc::now(),
@@ -169,7 +174,9 @@ pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool) 
             if !text.contains(&mark) {
                 continue;
             }
-            let shown = if expanded.contains(&artifact.id.as_str()) {
+            let shown = if artifact.kind == ArtifactKind::Image {
+                format!("[imagen enseñada al usuario: «{}»]", artifact.title)
+            } else if expanded.contains(&artifact.id.as_str()) {
                 format!("[versión anterior de «{}»]", artifact.title)
             } else {
                 expanded.push(&artifact.id);
@@ -267,8 +274,9 @@ async fn generate(
     }
     let window = engine.context_window();
     let max_tokens = MAX_REPLY_TOKENS.min((window / 3) as u32);
+    let done = crate::agent_loop::earlier_steps(brain, conversation_id, None)?;
     let budget = window
-        .saturating_sub(max_tokens as usize + estimate_tokens(PROMPT) + 600)
+        .saturating_sub(max_tokens as usize + estimate_tokens(PROMPT) + estimate_tokens(&done) + 600)
         .clamp(500, MAX_HISTORY_TOKENS);
     if attached * IMAGE_TOKENS > budget {
         bail!(
@@ -280,7 +288,7 @@ async fn generate(
     let question = messages.last().map(|message| message.text.clone()).unwrap_or_default();
     let memories = brain.recall(&question, 5).await;
     let request = GenerateRequest {
-        system: format!("{PROMPT}\n\n{}", context_note(&memories)),
+        system: format!("{PROMPT}\n\n{}\n\n{done}", context_note(&memories)),
         messages,
         max_tokens,
         format: OutputFormat::Text,
@@ -407,6 +415,7 @@ mod tests {
             store: crate::store::Store::in_memory(),
             local: Arc::new(crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap()),
             computer: crate::computer::testing::control(&Arc::default()),
+            launcher: Arc::new(crate::launcher::testing::FakeLauncher::default()),
         })
         .unwrap();
         let photo = std::fs::read(given("NOVA_TEST_IMAGE")).unwrap();

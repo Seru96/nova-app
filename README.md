@@ -87,6 +87,21 @@ verificarla, aunque Google mostrará un aviso.
   mensajes de los bots no van cifrados de extremo a extremo.
 - **ntfy:** los avisos solo llevan un texto genérico y un enlace que abre Nova.
 
+### Lo que puede hacer el agente
+
+Actívalo con **Agente**, junto al cuadro de texto.
+
+- **Abrir aplicaciones, páginas y búsquedas:** «Abre Safari y busca un Mac mini».
+  Si el archivo puede ejecutar algo, pregunta antes.
+- **Enseñar imágenes** de una dirección, de tu equipo o buscadas en
+  [Wikimedia Commons](https://commons.wikimedia.org/), que solo tiene fotos libres.
+  Se guardan reducidas con la conversación.
+- **Trabajar con tus archivos:** usa los botones de archivo y carpeta del chat o
+  escribe la ruta. Lee texto, PDF y Word (`.docx`).
+- **Carpetas fijas:** añádelas en **Ajustes → Agente → Tus carpetas**. Nova pide
+  permiso para cambiar algo, salvo que lo actives en esa carpeta. Aun así pregunta por
+  los archivos ocultos, las claves y, si ha leído internet o correo, por los que ya existen.
+
 ### Control de pantalla
 
 Viene en **Simulación**: decide y señala, pero no toca nada. **Control real** usa

@@ -34,6 +34,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
+base64 = "0.22"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -45,18 +46,20 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["process", "fs", "signal"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 keyring = "4"
 if-addrs = "0.16"
-base64 = "0.22"
 sha2 = "0.11"
 rand = "0.10"
 regex = "1"
 async-stream = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+pdf-extract = "0.12"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 xcap = "0.11"
 enigo = "0.6"
 device_query = "4"

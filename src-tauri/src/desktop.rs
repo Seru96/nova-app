@@ -6,6 +6,7 @@ use crate::client::{ConnectionMode, RemoteClient};
 use crate::computer::capture::Screen;
 use crate::computer::input::{MainThread, SystemInput};
 use crate::computer::{ComputerControl, NoOverlay, Overlay};
+use crate::launcher::SystemLauncher;
 use crate::local_engine::LocalEngine;
 use crate::mobile_bridge::Bridge;
 use crate::models::Models;
@@ -68,6 +69,7 @@ pub fn start(app: &AppHandle, secrets: Arc<Secrets>) -> Result<Desktop> {
         secrets,
         local: Arc::new(local),
         computer: ComputerControl::new(Arc::new(Screen), Arc::new(SystemInput::new(main_thread(app))), overlay),
+        launcher: Arc::new(SystemLauncher),
         data_dir,
     })?;
     // Solo se rellena aquí, así que no puede estar ocupado.

@@ -12,6 +12,7 @@ export const kindNames: Record<Artifact["kind"], string> = {
   html: "Página",
   email: "Correo",
   diagram: "Diagrama",
+  image: "Imagen",
 };
 
 const extensions: Record<string, string> = {
@@ -20,8 +21,15 @@ const extensions: Record<string, string> = {
   html: "html", svg: "svg", java: "java", go: "go", c: "c", cpp: "cpp", csharp: "cs",
 };
 
-export function fileName({ title, kind, language }: Pick<Artifact, "title" | "kind" | "language">): string {
+/** Solo se enseñan las imágenes que ha preparado Nova, nunca una dirección remota. */
+export function imageSource({ kind, content }: Pick<Artifact, "kind" | "content">): string | null {
+  return kind === "image" && /^data:image\/(png|jpeg);base64,/.test(content) ? content : null;
+}
+
+export function fileName({ title, kind, language, content = "" }: Pick<Artifact, "title" | "kind" | "language"> & { content?: string }): string {
   const base = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").trim().slice(0, 80) || "nova";
+  // La imagen guardada puede tener otro formato que la original.
+  if (kind === "image") return `${base.replace(/\.[a-z0-9]{1,5}$/i, "")}.${content.startsWith("data:image/png") ? "png" : "jpg"}`;
   if (/\.[a-z0-9]{1,5}$/i.test(base)) return base;
   const extension =
     kind === "html" ? "html" : kind === "code" || kind === "diagram" ? extensions[language?.toLowerCase() ?? ""] ?? "txt" : "md";
@@ -52,6 +60,7 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const isSvg = artifact.kind === "diagram" && /^\s*<svg[\s>]/i.test(artifact.content);
+  const image = imageSource(artifact);
   const visual = artifact.kind === "html" || isSvg;
   const showPreview = visual && !writing && !source;
 
@@ -89,9 +98,11 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
             {source ? "Ver resultado" : "Ver código"}
           </button>
         )}
-        <IconButton label={copied ? "Copiado" : "Copiar"} onClick={() => void copy()}>
-          {copied ? <Check size={18} /> : <Copy size={18} />}
-        </IconButton>
+        {artifact.kind !== "image" && (
+          <IconButton label={copied ? "Copiado" : "Copiar"} onClick={() => void copy()}>
+            {copied ? <Check size={18} /> : <Copy size={18} />}
+          </IconButton>
+        )}
         <IconButton label="Guardar archivo" onClick={() => void download()} disabled={writing}>
           <Download size={18} />
         </IconButton>
@@ -108,6 +119,10 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
       >
         {showPreview ? (
           <Preview artifact={artifact} />
+        ) : artifact.kind === "image" ? (
+          <div className="grid min-h-full place-items-center p-5">
+            {image && <img src={image} alt={artifact.title} className="max-h-full max-w-full rounded-lg" />}
+          </div>
         ) : artifact.kind === "document" || artifact.kind === "email" ? (
           <div className="mx-auto max-w-2xl px-5 py-6">
             <Markdown text={artifact.content} />

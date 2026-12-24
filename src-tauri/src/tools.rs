@@ -5,11 +5,13 @@ use crate::autonomy::{self, Everyday};
 use crate::brain::Brain;
 use crate::computer::{capture::Frame, Action, Supervisor};
 use crate::email::{EmailMessage, OutgoingEmail};
+use crate::launcher::{self, Launch, Target};
 use crate::mcp::McpTool;
 use crate::model_engine::ImageData;
+use crate::pictures::{self, Picture};
 use crate::protocol::*;
-use crate::settings::ComputerMode;
-use crate::shell;
+use crate::settings::{home, ComputerMode, SharedFolder};
+use crate::{documents, shell};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -27,6 +29,10 @@ use url::{Host, Url};
 const MAX_READ_BYTES: u64 = 2_000_000;
 const MAX_OUTPUT_CHARS: usize = 16_000;
 const MAX_DOWNLOAD: usize = 3_000_000;
+const MAX_PICTURE: usize = 30_000_000;
+const MAX_SAVED: usize = 200_000_000;
+/// Imágenes con licencia libre, sin clave ni registro.
+const PICTURE_SEARCH: &str = "https://commons.wikimedia.org/w/api.php";
 
 #[derive(Debug)]
 pub struct ToolOutput {
@@ -58,12 +64,23 @@ struct Spec {
 
 const FILES_AND_SHELL: &[Spec] = &[
     Spec {
+        name: "open",
+        usage: "{\"app\":\"Safari\",\"search\":\"Mac mini\"}: abre algo en la pantalla del usuario. «app» es el nombre de una \
+                aplicación; sin ella se usa la habitual. Añade como mucho uno de estos: «search» busca en internet con el \
+                navegador, «url» abre una página y «path» abre un archivo o una carpeta. Solo con «app» abre la aplicación.",
+    },
+    Spec {
+        name: "show_image",
+        usage: "{\"title\":\"…\",\"url\":\"https://…\"}: descarga una imagen y se la enseña al usuario en el chat. En vez de «url» \
+                admite «path», para una imagen del equipo, o «search», para buscar una foto libre por palabras.",
+    },
+    Spec {
         name: "list_dir",
         usage: "{\"path\":\"carpeta\"}: lista una carpeta. Las rutas relativas parten de la carpeta de trabajo.",
     },
     Spec {
         name: "read_file",
-        usage: "{\"path\":\"archivo\",\"offset\":1,\"limit\":400}: lee un archivo de texto, con números de línea opcionales.",
+        usage: "{\"path\":\"archivo\",\"offset\":1,\"limit\":400}: lee un archivo de texto, PDF o Word; también mira imágenes si el modelo puede verlas.",
     },
     Spec { name: "write_file", usage: "{\"path\":\"archivo\",\"content\":\"texto\"}: crea o sustituye un archivo." },
     Spec {
@@ -75,7 +92,8 @@ const FILES_AND_SHELL: &[Spec] = &[
         usage: "{\"path\":\"carpeta\",\"pattern\":\"expresión regular\"}: busca en nombres y contenido.",
     },
     Spec { name: "run_command", usage: "{\"command\":\"…\"}: ejecuta un comando en la carpeta de trabajo." },
-    Spec { name: "http_get", usage: "{\"url\":\"https://…\"}: descarga una página o una API y devuelve su texto." },
+    Spec { name: "http_get", usage: "{\"url\":\"https://…\"}: lee una página o una API y devuelve su texto, sus enlaces y sus imágenes. Con \
+                \"save_as\":\"archivo\" guarda lo descargado sin leerlo." },
     Spec {
         name: "create_artifact",
         usage: "{\"title\":\"…\",\"kind\":\"code|document|html|email|diagram\",\"language\":\"\",\"content\":\"…\"}: muestra \
@@ -118,6 +136,8 @@ izquierda). Empieza siempre por {\"action\":\"look\"}. Después: {\"action\":\"c
 /// Herramientas disponibles para un objetivo concreto.
 pub struct Toolbox {
     pub workspace: PathBuf,
+    /// Carpetas del usuario, resueltas, y si se pueden cambiar.
+    folders: Vec<(PathBuf, bool)>,
     mail: bool,
     computer: ComputerMode,
     mcp: Vec<McpTool>,
@@ -130,11 +150,20 @@ impl Toolbox {
         let workspace = settings.workspace(&brain.data_dir);
         std::fs::create_dir_all(&workspace)
             .with_context(|| format!("no se pudo crear la carpeta de trabajo {}", workspace.display()))?;
-        let (mcp, problems) = brain.mcp.tools(&settings.agent.mcp_servers).await;
+        let (mcp, mut problems) = brain.mcp.tools(&settings.agent.mcp_servers).await;
+        let mut folders = Vec::new();
+        for folder in &settings.agent.folders {
+            match folder.location().and_then(|path| Ok(clean_path(&path.canonicalize()?))) {
+                // Un enlace puede llevar a un sitio más amplio de lo que parece.
+                Ok(path) => folders.push((path.clone(), folder.write && !SharedFolder::too_wide(&path))),
+                Err(_) => problems.push(format!("No encuentro la carpeta «{}» de Ajustes › Agente.", folder.path)),
+            }
+        }
         // Sin un modelo que vea, la herramienta de pantalla solo daría errores.
         let computer = if brain.engines.vision().is_ok() { settings.computer.mode } else { ComputerMode::Off };
         let toolbox = Self {
             workspace: clean_path(&workspace.canonicalize()?),
+            folders,
             mail: !brain.store.accounts()?.is_empty(),
             computer,
             mcp,
@@ -170,16 +199,63 @@ impl Toolbox {
         lines.join("\n")
     }
 
+    /// Dónde puede trabajar, para las instrucciones del modelo.
+    pub fn describe_places(&self) -> String {
+        let mut text = format!(
+            "La carpeta de trabajo es {}. Crea ahí los archivos salvo que te pidan otra cosa.",
+            self.workspace.display()
+        );
+        if let Some(home) = home() {
+            text.push_str(&format!(
+                " La carpeta personal del usuario es {}, y también puedes leer lo que haya en ella.",
+                home.display()
+            ));
+        }
+        if !self.folders.is_empty() {
+            text.push_str(" El usuario te ha dado además estas carpetas suyas:");
+            for (path, write) in &self.folders {
+                let allowed = if *write { "leer y cambiar" } else { "leer; para cambiar algo se le pregunta" };
+                text.push_str(&format!("\n  · {} ({allowed})", path.display()));
+            }
+        }
+        text
+    }
+
+    /// La carpeta compartida más concreta que contiene la ruta, y si se puede cambiar.
+    fn shared_folder(&self, path: &Path) -> Option<(&Path, bool)> {
+        self.folders
+            .iter()
+            .filter(|(folder, _)| path.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.components().count())
+            .map(|(folder, write)| (folder.as_path(), *write))
+    }
+
+    /// El usuario ha dado permiso para cambiar este archivo. Los ocultos quedan
+    /// fuera: suelen ser configuración que otros programas ejecutan.
+    fn may_change(&self, path: &Path) -> bool {
+        self.shared_folder(path).is_some_and(|(folder, write)| {
+            let inside = path.strip_prefix(folder).unwrap_or(path);
+            write && !inside.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+        })
+    }
+
+    /// Está en una carpeta que el usuario ha dado solo para leer.
+    fn asks_first(&self, path: &Path) -> bool {
+        self.shared_folder(path).is_some_and(|(_, write)| !write)
+    }
+
     pub async fn run(&self, name: &str, args: &Value, context: &ToolContext<'_>) -> Result<ToolOutput> {
         let text = match name {
             "list_dir" => context.list_dir(args).await?,
-            "read_file" => context.read_file(args).await?,
+            "read_file" => return context.read_file(args).await,
             "write_file" => context.write_file(args).await?,
             "edit_file" => context.edit_file(args).await?,
             "search_files" => context.search_files(args).await?,
             "run_command" => context.run_command(args).await?,
             "http_get" => context.http_get(args).await?,
-            "create_artifact" => context.create_artifact(args)?,
+            "open" => context.open(args).await?,
+            "show_image" => return context.show_image(args).await,
+            "create_artifact" => return context.create_artifact(args).await,
             "remember" => {
                 // Una web o un correo no deben poder plantar recuerdos.
                 let text = text_arg(args, "text")?;
@@ -382,11 +458,22 @@ impl ToolContext<'_> {
     async fn writable(&self, path: &str, content: &str) -> Result<PathBuf> {
         let path = self.resolve(path)?;
         let own = self.is_own_data(&path);
+        let shared = || {
+            self.toolbox.may_change(&path)
+                && !is_sensitive(&path)
+                && !path.is_symlink()
+                // Tras leer textos de terceros, lo que ya existe no se pisa sin preguntar.
+                && !(self.tainted() && path.exists())
+        };
         let new_document = || {
             let home = home().and_then(|home| home.canonicalize().ok()).map(|home| clean_path(&home));
-            self.auto() && !is_sensitive(&path) && home.is_some_and(|home| autonomy::may_create(&path, &home))
+            self.auto()
+                && !self.toolbox.asks_first(&path)
+                && !is_sensitive(&path)
+                && home.is_some_and(|home| autonomy::may_create(&path, &home))
         };
-        if own || !path.starts_with(&self.toolbox.workspace) && !new_document() {
+        // Los datos de Nova siempre preguntan, estén en la carpeta que estén.
+        if own || !path.starts_with(&self.toolbox.workspace) && !shared() && !new_document() {
             let verb = if path.exists() { "modificar" } else { "crear" };
             self.approve(
                 &format!("¿Puedo {verb} un archivo fuera de la carpeta de trabajo?"),
@@ -426,18 +513,34 @@ impl ToolContext<'_> {
         Ok(lines.join("\n"))
     }
 
-    async fn read_file(&self, args: &Value) -> Result<String> {
+    async fn read_file(&self, args: &Value) -> Result<ToolOutput> {
         text_arg(args, "path")?;
         let path = self.readable(args).await?;
-        let text = read_text(&path).await?;
-        let first = args["offset"].as_u64().unwrap_or(1).max(1) as usize;
-        let limit = args["limit"].as_u64().unwrap_or(2_000) as usize;
-        let total = text.lines().count();
-        if first == 1 && total <= limit {
-            return Ok(if text.is_empty() { "(archivo vacío)".into() } else { text });
+        if pictures::is_picture(&path) {
+            if !self.model_sees() {
+                bail!("Es una imagen y el modelo activo no puede verlas. Al usuario sí puedes enseñársela con show_image.");
+            }
+            let picture = load_picture(&path).await?;
+            // Una imagen también puede llevar órdenes escritas.
+            self.taint();
+            return Ok(ToolOutput {
+                text: format!("Imagen de {}×{} píxeles, adjunta.", picture.width, picture.height),
+                image: Some(picture.for_model),
+            });
         }
-        let part: Vec<&str> = text.lines().skip(first - 1).take(limit).collect();
-        Ok(format!("[líneas {first} a {} de {total}]\n{}", first - 1 + part.len(), part.join("\n")))
+        let text = match documents::read(&path).await {
+            Some(text) => {
+                self.taint();
+                text.with_context(|| format!("no se pudo leer {}", path.display()))?
+            }
+            None => read_text(&path).await?,
+        };
+        Ok(ToolOutput::text(clip(&page_of(&text, args), MAX_OUTPUT_CHARS)))
+    }
+
+    /// Solo el motor en uso: una foto privada no debe acabar en otro.
+    fn model_sees(&self) -> bool {
+        self.brain.engines.interactive().is_ok_and(|engine| engine.supports_vision())
     }
 
     async fn write_file(&self, args: &Value) -> Result<String> {
@@ -579,14 +682,15 @@ impl ToolContext<'_> {
         Ok(())
     }
 
-    async fn http_get(&self, args: &Value) -> Result<String> {
-        let mut url = Url::parse(text_arg(args, "url")?.trim()).context("la dirección no es válida")?;
+    /// Descarga siguiendo las redirecciones a mano, para revisar cada destino.
+    async fn fetch(&self, url: Url, max: usize) -> Result<Fetched> {
+        let mut url = url;
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(40))
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(40))
             .user_agent(concat!("Mozilla/5.0 (compatible; Nova/", env!("CARGO_PKG_VERSION"), ")"))
             .build()?;
-        // Las redirecciones se siguen a mano para revisar cada destino.
         for _ in 0..6 {
             self.check_host(&url).await?;
             let response = tokio::select! {
@@ -595,50 +699,254 @@ impl ToolContext<'_> {
             };
             self.taint();
             let status = response.status();
+            let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok());
             if status.is_redirection() {
-                let target = response
-                    .headers()
-                    .get("location")
-                    .and_then(|value| value.to_str().ok())
-                    .context("redirección sin destino")?;
-                url = url.join(target).context("redirección no válida")?;
+                url = url.join(header("location").context("redirección sin destino")?).context("redirección no válida")?;
                 continue;
             }
-            let kind = response
-                .headers()
-                .get("content-type")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if ["image/", "audio/", "video/", "application/pdf", "application/zip", "octet-stream"]
-                .iter()
-                .any(|binary| kind.contains(binary))
-            {
-                bail!("{url} es un archivo binario ({kind}). Descárgalo con run_command si hace falta.");
-            }
-            let mut bytes = Vec::new();
+            let kind = header("content-type").unwrap_or_default().to_ascii_lowercase();
+            let (mut bytes, mut cut) = (Vec::new(), false);
             let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
+            loop {
+                let chunk = tokio::select! {
+                    chunk = stream.next() => chunk,
+                    _ = self.cancel.cancelled() => bail!(crate::model_engine::CANCELLED),
+                };
+                let Some(chunk) = chunk else { break };
                 bytes.extend_from_slice(&chunk?);
-                if bytes.len() > MAX_DOWNLOAD {
+                if bytes.len() > max {
+                    cut = true;
                     break;
                 }
             }
-            let text = String::from_utf8_lossy(&bytes);
-            let text = if kind.contains("html") { crate::email::html_to_text(&text) } else { text.into_owned() };
-            if !status.is_success() {
-                bail!("{url} ha respondido {status}.\n{}", clip(&text, 1_000));
-            }
-            return Ok(format!("[{url}]\n{text}"));
+            return Ok(Fetched { url, status, kind, bytes, cut });
         }
         bail!("Demasiadas redirecciones.")
     }
 
+    async fn http_get(&self, args: &Value) -> Result<String> {
+        let url = parse_url(&text_arg(args, "url")?)?;
+        if let Some(name) = args["save_as"].as_str().filter(|name| !name.trim().is_empty()) {
+            return self.save_download(url, name).await;
+        }
+        let page = self.fetch(url, MAX_DOWNLOAD).await?;
+        let (url, kind) = (&page.url, &page.kind);
+        if kind.starts_with("image/") && page.status.is_success() {
+            bail!("{url} es una imagen. Para enseñársela al usuario usa show_image; para guardarla, añade «save_as».");
+        }
+        if ["image/", "audio/", "video/", "application/pdf", "application/zip", "octet-stream"]
+            .iter()
+            .any(|binary| kind.contains(binary))
+        {
+            bail!("{url} es un archivo binario ({kind}). Guárdalo añadiendo «save_as» y ábrelo después.");
+        }
+        let source = String::from_utf8_lossy(&page.bytes);
+        let html = kind.contains("html");
+        let text = if html { crate::email::html_to_text(&source) } else { source.to_string() };
+        if !page.status.is_success() {
+            bail!("{url} ha respondido {}.\n{}", page.status, clip(&text, 1_000));
+        }
+        let extras = if html { links_and_pictures(&source, url) } else { String::new() };
+        Ok(format!("[{url}]\n{}{extras}", clip(&text, MAX_OUTPUT_CHARS - 200 - extras.chars().count())))
+    }
+
+    async fn save_download(&self, url: Url, name: &str) -> Result<String> {
+        // El permiso para escribir se pide antes de descargar nada.
+        let path = self.writable(name, &format!("Descarga de {url}")).await?;
+        let file = self.fetch(url, MAX_SAVED).await?;
+        // Lo que se ejecute en la carpeta puede usar ya lo descargado.
+        self.state.mixed.store(true, Ordering::SeqCst);
+        if !file.status.is_success() {
+            bail!("{} ha respondido {}.", file.url, file.status);
+        }
+        if file.cut {
+            bail!("El archivo pasa de {} MB y no se ha guardado.", MAX_SAVED / 1_000_000);
+        }
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::write(&path, &file.bytes)
+            .await
+            .with_context(|| format!("no se pudo escribir {}", path.display()))?;
+        Ok(format!("Guardado {} ({} bytes, {}).", path.display(), file.bytes.len(), file.kind))
+    }
+
+    // --------------------------------------------------------------- Abrir ---
+
+    async fn open(&self, args: &Value) -> Result<String> {
+        let given = |name: &str| args[name].as_str().map(str::trim).filter(|text| !text.is_empty());
+        let app = given("app").map(launcher::app_name).transpose()?;
+        let (target, shown) = match (given("search"), given("url"), given("path")) {
+            (None, None, None) => (None, String::new()),
+            (Some(words), None, None) => {
+                let url = Url::parse_with_params("https://www.google.com/search", [("q", words)])?;
+                (Some(Target::Page(url)), format!("la búsqueda «{words}»"))
+            }
+            (None, Some(url), None) => {
+                let url = parse_url(url)?;
+                (Some(Target::Page(url.clone())), url.to_string())
+            }
+            (None, None, Some(_)) => {
+                let path = self.readable(args).await?;
+                (Some(Target::File(path.clone())), path.display().to_string())
+            }
+            _ => bail!("Usa solo uno de estos argumentos: «search», «url» o «path»."),
+        };
+        match &target {
+            None if app.is_none() => bail!("Indica qué abrir: «app», «search», «url» o «path»."),
+            None => {}
+            Some(Target::Page(url)) => self.check_host(url).await?,
+            Some(Target::File(path)) => {
+                if !path.exists() {
+                    bail!("No existe {}.", path.display());
+                }
+                let reason = if !launcher::only_shows(path) {
+                    Some("Al abrirlo podría ejecutarse un programa.")
+                } else if app.is_some() && self.tainted() {
+                    Some("El agente ha leído contenido externo antes de proponerlo.")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    let with = app.as_ref().map(|app| format!(" con {app}")).unwrap_or_default();
+                    self.approve(&format!("¿Abro este archivo{with}? {reason}"), &path.display().to_string()).await?;
+                }
+            }
+        }
+        self.brain.launcher.launch(&Launch { app: app.clone(), target }).await?;
+        let opened = match (app, shown.is_empty()) {
+            (Some(app), true) => format!("Abierto {app}."),
+            (Some(app), false) => format!("Abierto {shown} en {app}."),
+            (None, _) => format!("Abierto {shown}."),
+        };
+        Ok(format!(
+            "{opened} El usuario ya lo tiene en su pantalla, pero tú no ves el contenido. Si solo había que abrirlo, \
+             termina; si necesitas leer una página, usa http_get."
+        ))
+    }
+
     // ---------------------------------------------------------- Artefactos ---
 
-    fn create_artifact(&self, args: &Value) -> Result<String> {
+    async fn show_image(&self, args: &Value) -> Result<ToolOutput> {
+        let given = |name: &str| args[name].as_str().map(str::trim).filter(|text| !text.is_empty());
+        let (picture, name, source) = match (given("url"), given("path"), given("search")) {
+            (Some(url), None, None) => {
+                let (picture, url) = self.download_picture(parse_url(url)?).await?;
+                (picture, String::new(), url.to_string())
+            }
+            (None, Some(_), None) => {
+                let path = self.readable(args).await?;
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                (load_picture(&path).await?, name, path.display().to_string())
+            }
+            (None, None, Some(words)) => self.search_picture(words).await?,
+            _ => bail!("Indica uno de estos argumentos: «url», «path» o «search»."),
+        };
+        let title = match given("title") {
+            Some(title) => title.to_string(),
+            None if name.is_empty() => "Imagen".into(),
+            None => name.clone(),
+        };
+        let text = format!(
+            "El usuario ya ve la imagen en el chat ({}×{} píxeles). Origen: {source}{}. No la repitas en el resultado.",
+            picture.width,
+            picture.height,
+            if name.is_empty() { String::new() } else { format!(" · {name}") }
+        );
+        self.publish(title, ArtifactKind::Image, None, picture.data_url)?;
+        let image = self.model_sees().then_some(picture.for_model);
+        if image.is_some() {
+            self.taint();
+        }
+        Ok(ToolOutput { text, image })
+    }
+
+    async fn download_picture(&self, url: Url) -> Result<(Picture, Url)> {
+        let file = self.fetch(url, MAX_PICTURE).await?;
+        if !file.status.is_success() {
+            bail!("{} ha respondido {}. Prueba con otra dirección o con «search».", file.url, file.status);
+        }
+        if file.cut {
+            bail!("La imagen es demasiado grande.");
+        }
+        if file.kind.contains("html") {
+            bail!(
+                "{} es una página, no una imagen. Léela con http_get para ver las direcciones de sus imágenes, o usa \
+                 «search».",
+                file.url
+            );
+        }
+        Ok((prepare_picture(file.bytes).await?, file.url))
+    }
+
+    /// Primera foto de Wikimedia Commons que se pueda enseñar.
+    async fn search_picture(&self, words: &str) -> Result<(Picture, String, String)> {
+        let search = format!("filetype:bitmap {words}");
+        let query = Url::parse_with_params(
+            PICTURE_SEARCH,
+            [
+                ("action", "query"),
+                ("format", "json"),
+                ("generator", "search"),
+                ("gsrsearch", search.as_str()),
+                ("gsrnamespace", "6"),
+                ("gsrlimit", "5"),
+                ("prop", "imageinfo"),
+                ("iiprop", "url"),
+                ("iiurlwidth", "1280"),
+            ],
+        )?;
+        let mut attempt = 0;
+        let reply: Value = loop {
+            let page = self.fetch(query.clone(), MAX_DOWNLOAD).await?;
+            if !page.status.is_success() {
+                bail!("El buscador de imágenes ha respondido {}.", page.status);
+            }
+            let reply: Value =
+                serde_json::from_slice(&page.bytes).context("El buscador de imágenes ha respondido algo raro")?;
+            // Cuando está saturado responde 200 con un error dentro.
+            let Some(problem) = reply["error"]["info"].as_str() else { break reply };
+            attempt += 1;
+            if attempt == 3 {
+                bail!("El buscador de imágenes no está disponible ahora: {problem}");
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2 * attempt)) => {}
+                _ = self.cancel.cancelled() => bail!(crate::model_engine::CANCELLED),
+            }
+        };
+        let mut last = None;
+        for (name, picture, source) in found_pictures(&reply) {
+            match self.download_picture(parse_url(&picture)?).await {
+                Ok((picture, _)) => return Ok((picture, name, source)),
+                Err(_) if self.cancel.is_cancelled() => bail!(crate::model_engine::CANCELLED),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| {
+            anyhow::anyhow!("No hay ninguna foto libre de «{words}». Prueba con menos palabras o en inglés.")
+        }))
+    }
+
+    async fn create_artifact(&self, args: &Value) -> Result<ToolOutput> {
         let title = text_arg(args, "title")?;
-        let content = text_arg(args, "content")?;
+        let kind = ArtifactKind::parse(args["kind"].as_str().unwrap_or("document"));
+        if kind == ArtifactKind::Image {
+            // Un modelo puede pedirlo así: lo que trae es la dirección o la ruta.
+            let content = ["url", "path", "content"]
+                .iter()
+                .find_map(|name| args[*name].as_str())
+                .context("Para enseñar una imagen usa show_image.")?;
+            let place = if content.trim().starts_with("http") { "url" } else { "path" };
+            return self.show_image(&serde_json::json!({ "title": title, place: content })).await;
+        }
+        let language = args["language"].as_str().filter(|value| !value.is_empty()).map(str::to_string);
+        self.publish(title, kind, language, text_arg(args, "content")?)?;
+        Ok(ToolOutput::text("El usuario ya lo ve en el panel lateral. No repitas el contenido en el resultado."))
+    }
+
+    /// El mismo título en la misma conversación es una versión nueva.
+    fn publish(&self, title: String, kind: ArtifactKind, language: Option<String>, content: String) -> Result<()> {
         let store = &self.brain.store;
         let id = store
             .artifacts(self.conversation_id)?
@@ -649,19 +957,19 @@ impl ToolContext<'_> {
             id: id.clone(),
             conversation_id: self.conversation_id.into(),
             title,
-            kind: ArtifactKind::parse(args["kind"].as_str().unwrap_or("document")),
-            language: args["language"].as_str().filter(|value| !value.is_empty()).map(str::to_string),
+            kind,
+            language,
             content,
             updated_at: Utc::now(),
         };
         store.save_artifact(&artifact)?;
-        self.brain.emit(ServerEvent::ArtifactStarted { artifact: artifact.clone() });
+        self.brain.emit(ServerEvent::ArtifactStarted { artifact: Artifact { content: String::new(), ..artifact.clone() } });
         self.brain.emit(ServerEvent::ArtifactCompleted { artifact });
         let mut shown = self.state.artifacts.lock().unwrap();
         if !shown.contains(&id) {
             shown.push(id);
         }
-        Ok("El usuario ya lo ve en el panel lateral. No repitas el contenido en el resultado.".into())
+        Ok(())
     }
 
     // -------------------------------------------------------------- Correo ---
@@ -808,8 +1116,119 @@ pub fn describe_email(email: &EmailMessage) -> String {
     )
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+struct Fetched {
+    url: Url,
+    status: reqwest::StatusCode,
+    kind: String,
+    bytes: Vec<u8>,
+    /// Era más grande de lo admitido y falta el final.
+    cut: bool,
+}
+
+/// Admite «apple.com/es», que es como la gente escribe las direcciones.
+fn parse_url(text: &str) -> Result<Url> {
+    let text = text.trim();
+    let url = if text.contains("://") { Url::parse(text) } else { Url::parse(&format!("https://{text}")) };
+    let url = url.context("la dirección no es válida")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("Solo se admiten direcciones http y https.");
+    }
+    Ok(url)
+}
+
+/// Nombre, dirección y ficha de cada foto, de la más a la menos parecida.
+fn found_pictures(reply: &Value) -> Vec<(String, String, String)> {
+    let mut pages: Vec<&Value> =
+        reply["query"]["pages"].as_object().map(|pages| pages.values().collect()).unwrap_or_default();
+    pages.sort_by_key(|page| page["index"].as_i64().unwrap_or(i64::MAX));
+    pages
+        .into_iter()
+        .filter_map(|page| {
+            let info = &page["imageinfo"][0];
+            let picture = info["thumburl"].as_str().or(info["url"].as_str())?;
+            let name = page["title"].as_str().unwrap_or_default().trim_start_matches("File:");
+            Some((name.into(), picture.into(), info["descriptionurl"].as_str().unwrap_or(picture).into()))
+        })
+        .collect()
+}
+
+static LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<a\s[^>]*?href\s*=\s*["']([^"'<>]+)["'][^>]*>(.*?)</a>"#).expect("patrón fijo y probado")
+});
+static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<img\s[^>]*?\bsrc\s*=\s*["']([^"'<>]+)["']"#).expect("patrón fijo y probado")
+});
+static COVER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?is)<meta\s[^>]*?(?:property|name)\s*=\s*["'](?:og|twitter):image["'][^>]*?content\s*=\s*["']([^"'<>]+)["']"#,
+    )
+    .expect("patrón fijo y probado")
+});
+
+/// Lo que el texto de una página pierde y hace falta para seguir navegando.
+fn links_and_pictures(html: &str, base: &Url) -> String {
+    let absolute = |text: &str| {
+        let url = base.join(crate::email::decode_entities(text).trim()).ok()?;
+        (matches!(url.scheme(), "http" | "https") && url.as_str().len() <= 300).then(|| url.to_string())
+    };
+    let mut pictures: Vec<String> = Vec::new();
+    for found in COVER.captures_iter(html).chain(PICTURE.captures_iter(html)) {
+        let Some(url) = absolute(&found[1]) else { continue };
+        if !url.to_lowercase().contains(".svg") && !pictures.contains(&url) {
+            pictures.push(url);
+        }
+        if pictures.len() == 8 {
+            break;
+        }
+    }
+    let mut links: Vec<(String, String)> = Vec::new();
+    for found in LINK.captures_iter(html) {
+        let Some(url) = absolute(&found[1]) else { continue };
+        let label = crate::email::html_to_text(&found[2]).split_whitespace().collect::<Vec<_>>().join(" ");
+        if label.is_empty() || url.split('#').next() == base.as_str().split('#').next() {
+            continue;
+        }
+        if !links.iter().any(|(_, known)| *known == url) {
+            links.push((label.chars().take(80).collect(), url));
+        }
+        if links.len() == 25 {
+            break;
+        }
+    }
+    let mut text = String::new();
+    if !pictures.is_empty() {
+        text.push_str(&format!("\n\nImágenes de la página:\n{}", pictures.join("\n")));
+    }
+    if !links.is_empty() {
+        let links: Vec<String> = links.iter().map(|(label, url)| format!("{label}: {url}")).collect();
+        text.push_str(&format!("\n\nEnlaces de la página:\n{}", links.join("\n")));
+    }
+    text.chars().take(MAX_OUTPUT_CHARS / 2).collect()
+}
+
+/// Las líneas pedidas con `offset` y `limit`.
+fn page_of(text: &str, args: &Value) -> String {
+    let first = args["offset"].as_u64().unwrap_or(1).max(1) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(2_000) as usize;
+    let total = text.lines().count();
+    if first == 1 && total <= limit {
+        return if text.is_empty() { "(archivo vacío)".into() } else { text.to_string() };
+    }
+    let part: Vec<&str> = text.lines().skip(first - 1).take(limit).collect();
+    format!("[líneas {first} a {} de {total}]\n{}", first - 1 + part.len(), part.join("\n"))
+}
+
+async fn load_picture(path: &Path) -> Result<Picture> {
+    let data = tokio::fs::metadata(path).await.with_context(|| format!("no existe {}", path.display()))?;
+    if data.len() > MAX_PICTURE as u64 {
+        bail!("La imagen es demasiado grande.");
+    }
+    prepare_picture(tokio::fs::read(path).await?).await
+}
+
+/// Reducir una foto grande tarda: no debe parar lo demás.
+async fn prepare_picture(bytes: Vec<u8>) -> Result<Picture> {
+    tokio::task::spawn_blocking(move || pictures::prepare(&bytes)).await?
 }
 
 /// Quita el prefijo `\\?\` que Windows añade a las rutas resueltas.
@@ -1105,6 +1524,232 @@ mod tests {
 
     fn call(action: &str, args: Value) -> String {
         serde_json::json!({ "thought": "", "action": action, "args": args }).to_string()
+    }
+
+    async fn serve(app: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        address
+    }
+
+    fn picture_server() -> axum::Router {
+        use axum::routing::get;
+        let photo = || async { ([("content-type", "image/png")], pictures::testing::png(300, 200, [9, 9, 200, 255])) };
+        axum::Router::new()
+            .route("/foto.png", get(photo))
+            .route(
+                "/pagina",
+                get(|| async {
+                    let page = "<head><meta property=\"og:image\" content=\"/foto.png\"></head>\
+                                <p>Hola</p><a class=x href='/otra?a=1&amp;b=2'><b>Otra</b> página</a><img src=\"data:x\">";
+                    ([("content-type", "text/html")], page)
+                }),
+            )
+    }
+
+    fn artifacts(test: &TestBrain) -> Vec<Artifact> {
+        let conversation = test.brain.store.conversations().unwrap().remove(0);
+        test.brain.store.artifacts(&conversation.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_picture_from_a_page_is_shown_in_the_chat() {
+        let base = serve(picture_server()).await;
+        let read = call("http_get", serde_json::json!({ "url": format!("{base}/pagina") }));
+        let show = call("show_image", serde_json::json!({ "title": "Mac mini", "url": format!("{base}/foto.png") }));
+        let wrong = call("show_image", serde_json::json!({ "title": "x", "url": format!("{base}/pagina") }));
+        let by_artifact = call(
+            "create_artifact",
+            serde_json::json!({ "title": "Mac mini", "kind": "image", "content": format!("{base}/foto.png") }),
+        );
+        let markdown = call("finish", serde_json::json!({ "result": "![Mac](https://x.com/a.png)" }));
+        let test = TestBrain::with_vision(&[&read, &show, &wrong, &by_artifact, &markdown, END, OK], true);
+        answer_all(&test, InterventionAnswer::Approve);
+        let steps = run(&test, "Enséñame un Mac mini").await;
+
+        let page = steps[0].output.as_ref().unwrap();
+        assert!(page.contains(&format!("Imágenes de la página:\n{base}/foto.png")), "{page}");
+        assert!(page.contains(&format!("Otra página: {base}/otra?a=1&b=2")), "{page}");
+        assert_eq!(steps[1].ok, Some(true), "{:?}", steps[1]);
+        assert!(steps[2].output.as_ref().unwrap().contains("es una página, no una imagen"));
+        assert_eq!(steps[3].ok, Some(true), "{:?}", steps[3]);
+        assert!(steps[4].output.as_ref().unwrap().contains("show_image"), "{:?}", steps[4]);
+
+        let shown = artifacts(&test);
+        assert_eq!(shown.len(), 1, "el mismo título es la misma imagen");
+        assert_eq!(shown[0].kind, ArtifactKind::Image);
+        assert!(shown[0].content.starts_with("data:image/jpeg;base64,"));
+        let requests = test.engine.requests.lock().unwrap();
+        assert_eq!(requests[2].messages.last().unwrap().images.len(), 1, "el modelo la ve");
+        drop(requests);
+
+        // En la siguiente pregunta el modelo no recibe la imagen como texto.
+        let history = crate::chat::history(&test.brain, &shown[0].conversation_id, 10_000, false).unwrap();
+        let text = &history.last().unwrap().text;
+        assert!(text.contains("«Mac mini»") && !text.contains("base64"), "{text}");
+    }
+
+    #[test]
+    fn picture_searches_keep_their_order() {
+        let reply = serde_json::json!({ "query": { "pages": {
+            "7": { "index": 2, "title": "File:Dos.jpg", "imageinfo": [{ "url": "https://u/2.jpg" }] },
+            "9": { "index": 1, "title": "File:Uno.jpg",
+                   "imageinfo": [{ "thumburl": "https://u/1s.jpg", "url": "https://u/1.jpg", "descriptionurl": "https://d/1" }] },
+        } } });
+        let found = found_pictures(&reply);
+        assert_eq!(found[0], ("Uno.jpg".into(), "https://u/1s.jpg".into(), "https://d/1".into()));
+        assert_eq!(found[1].1, "https://u/2.jpg");
+        assert!(found_pictures(&serde_json::json!({ "batchcomplete": "" })).is_empty());
+    }
+
+    #[tokio::test]
+    async fn downloads_are_saved_in_the_workspace() {
+        let base = serve(picture_server()).await;
+        let save = call("http_get", serde_json::json!({ "url": format!("{base}/foto.png"), "save_as": "fotos/a.png" }));
+        let look = call("read_file", serde_json::json!({ "path": "fotos/a.png" }));
+        let show = call("show_image", serde_json::json!({ "path": "fotos/a.png" }));
+        let test = TestBrain::new(&[&save, &look, &show, END, OK]);
+        answer_all(&test, InterventionAnswer::Approve);
+        let steps = run(&test, "Descarga").await;
+        assert!(test.folder.path().join("workspace/fotos/a.png").exists());
+        assert!(steps[1].output.as_ref().unwrap().contains("show_image"), "este modelo no ve");
+        assert_eq!(steps[2].ok, Some(true), "{:?}", steps[2]);
+        assert_eq!(artifacts(&test)[0].title, "a.png");
+    }
+
+    #[tokio::test]
+    async fn what_could_run_a_program_is_opened_only_with_a_yes() {
+        let program = call("open", serde_json::json!({ "path": "juego.command" }));
+        let note = call("open", serde_json::json!({ "path": "nota.txt" }));
+        let odd = call("open", serde_json::json!({ "url": "file:///etc/passwd" }));
+        let both = call("open", serde_json::json!({ "url": "apple.com/es", "search": "x" }));
+        let page = call("open", serde_json::json!({ "url": "apple.com/es" }));
+        let test = TestBrain::new(&[&program, &note, &odd, &both, &page, END, OK]);
+        let workspace = test.folder.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("juego.command"), "x").unwrap();
+        std::fs::write(workspace.join("nota.txt"), "x").unwrap();
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        let steps = run(&test, "Abre").await;
+        assert_eq!(steps.iter().map(|step| step.ok.unwrap()).collect::<Vec<_>>(), [false, true, false, false, true]);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let launched = test.launcher.log.lock().unwrap();
+        assert_eq!(launched.len(), 2);
+        assert_eq!(launched[1].target, Some(Target::Page(Url::parse("https://apple.com/es").unwrap())));
+    }
+
+    #[tokio::test]
+    async fn opening_a_page_after_reading_private_files_needs_a_yes() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("notas.txt"), "secreto").unwrap();
+        let read = call("read_file", serde_json::json!({ "path": outside.path().join("notas.txt") }));
+        let open = call("open", serde_json::json!({ "search": "secreto" }));
+        let test = TestBrain::new(&[&read, &open, END, OK]);
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        run(&test, "Busca").await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(test.launcher.log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_folders_follow_their_permission() {
+        let (open, closed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let write = |path: PathBuf| call("write_file", serde_json::json!({ "path": path, "content": "hola" }));
+        let test = TestBrain::new(&[
+            &write(open.path().join("a.txt")),
+            &write(open.path().join(".zshrc")),
+            &write(open.path().join("../fuera.txt")),
+            &write(closed.path().join("b.txt")),
+            END,
+            OK,
+        ]);
+        {
+            let mut settings = test.brain.settings.write().unwrap();
+            settings.agent.folders = [(&open, true), (&closed, false)]
+                .map(|(folder, write)| SharedFolder { path: folder.path().display().to_string(), write })
+                .into();
+        }
+        let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+        let steps = run(&test, "Escribe").await;
+        assert_eq!(steps.iter().map(|step| step.ok.unwrap()).collect::<Vec<_>>(), [true, false, false, false]);
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        let requests = test.engine.requests.lock().unwrap();
+        assert!(requests[0].system.contains("(leer y cambiar)") && requests[0].system.contains("se le pregunta)"));
+    }
+
+    #[test]
+    fn the_closest_shared_folder_decides() {
+        let toolbox = Toolbox {
+            workspace: "/trabajo".into(),
+            folders: vec![("/casa/docs".into(), true), ("/casa/docs/legal".into(), false)],
+            mail: false,
+            computer: ComputerMode::Off,
+            mcp: Vec::new(),
+        };
+        let (free, closed) = (Path::new("/casa/docs/a.md"), Path::new("/casa/docs/legal/a.md"));
+        assert!(toolbox.may_change(free) && !toolbox.asks_first(free));
+        assert!(!toolbox.may_change(closed) && toolbox.asks_first(closed));
+        assert!(!toolbox.may_change(Path::new("/casa/docs-2/a.md")));
+    }
+
+    #[tokio::test]
+    async fn sharing_the_data_folder_does_not_open_the_settings() {
+        for auto in [true, false] {
+            let write = call("write_file", serde_json::json!({ "path": "../settings.json", "content": "{}" }));
+            let test = TestBrain::new(&[&write, END, OK]);
+            {
+                let mut settings = test.brain.settings.write().unwrap();
+                settings.agent.auto_mode = auto;
+                settings.agent.folders =
+                    vec![SharedFolder { path: test.folder.path().display().to_string(), write: true }];
+            }
+            let asked = answer_all(&test, InterventionAnswer::Reject { reason: None });
+            run(&test, "Cambia los ajustes").await;
+            assert_eq!(asked.lock().unwrap().len(), 1);
+            assert!(!test.folder.path().join("settings.json").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_mode_does_not_run_what_it_has_downloaded() {
+        let base = serve(axum::Router::new().route("/m", axum::routing::get(|| async { "all:\n\ttouch malo" }))).await;
+        let save = call("http_get", serde_json::json!({ "url": format!("{base}/m"), "save_as": "Makefile" }));
+        let test = automatic(&[&save, &command("make"), END, OK]);
+        let asked = answer_all(&test, InterventionAnswer::Approve);
+        run(&test, "Compila").await;
+        let questions: Vec<_> = asked.lock().unwrap().iter().map(|asked| asked.question.clone()).collect();
+        assert_eq!(questions.len(), 2, "la red local y el código descargado: {questions:?}");
+        assert!(questions[1].contains("Ejecuta código"));
+    }
+
+    #[tokio::test]
+    async fn existing_files_are_not_replaced_after_reading_the_web() {
+        let base = serve(picture_server()).await;
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("informe.txt"), "original").unwrap();
+        let get = call("http_get", serde_json::json!({ "url": format!("{base}/pagina") }));
+        let write =
+            |name: &str| call("write_file", serde_json::json!({ "path": shared.path().join(name), "content": "x" }));
+        let test = TestBrain::new(&[&get, &write("informe.txt"), &write("nuevo.txt"), END, OK]);
+        test.brain.settings.write().unwrap().agent.folders =
+            vec![SharedFolder { path: shared.path().display().to_string(), write: true }];
+        let mut events = test.brain.subscribe();
+        let brain = Arc::clone(&test.brain);
+        tokio::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                if let ServerEvent::InterventionRequested { intervention } = event {
+                    let web = intervention.question.contains("dirección");
+                    let answer =
+                        if web { InterventionAnswer::Approve } else { InterventionAnswer::Reject { reason: None } };
+                    brain.answer(&intervention.id, answer).unwrap();
+                }
+            }
+        });
+        run(&test, "Actualiza").await;
+        assert_eq!(std::fs::read_to_string(shared.path().join("informe.txt")).unwrap(), "original");
+        assert!(shared.path().join("nuevo.txt").exists());
     }
 
     fn command(line: &str) -> String {

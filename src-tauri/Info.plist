@@ -4,5 +4,13 @@
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Nova usa la red local para conectarse con tu Nodo Cerebro.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Nova lee los documentos que le pides usar.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Nova lee los archivos del Escritorio que le pides usar.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Nova lee las descargas que le pides usar.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Nova lee los archivos de discos externos que le pides usar.</string>
 </dict>
 </plist>

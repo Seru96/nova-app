@@ -1,4 +1,4 @@
-import { ArrowUp, FileText, ImagePlus, LoaderCircle, OctagonX, Square, X } from "lucide-react";
+import { ArrowUp, File, FileText, Folder, ImagePlus, LoaderCircle, OctagonX, Square, X } from "lucide-react";
 import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { answerer, deviceOfRun, isDeviceRun } from "../lib/device";
@@ -7,7 +7,7 @@ import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
-import { kindNames } from "./Artifact";
+import { imageSource, kindNames } from "./Artifact";
 import { Answering } from "./DeviceModel";
 import { MessageImages } from "./Images";
 import { InterventionCard } from "./Interventions";
@@ -147,6 +147,17 @@ function ArtifactLink({ id }: { id: string }) {
   const writing = useStore((state) => state.brain.writing.includes(id));
   const openArtifact = useStore((state) => state.openArtifact);
   if (!artifact) return null;
+  const image = imageSource(artifact);
+  if (image) {
+    return (
+      <figure className="w-fit max-w-full space-y-1.5">
+        <button type="button" aria-label={`Ampliar ${artifact.title}`} onClick={() => openArtifact(id)} className="block max-w-full">
+          <img src={image} alt={artifact.title} className="max-h-96 max-w-full rounded-xl border border-line" />
+        </button>
+        <figcaption className="text-sm text-soft">{artifact.title}</figcaption>
+      </figure>
+    );
+  }
   return (
     <button
       type="button"
@@ -184,6 +195,13 @@ function Screen({ frame }: { frame: ComputerFrame }) {
       </figcaption>
     </figure>
   );
+}
+
+/** Las rutas van escritas en el mensaje: el agente las lee con sus herramientas. */
+export function withPaths(text: string, paths: string[]): string {
+  if (paths.length === 0) return text;
+  const intro = text || "Mira lo que te doy y dime qué contiene.";
+  return `${intro}\n\nArchivos y carpetas que te doy:\n${paths.map((path) => `- ${path}`).join("\n")}`;
 }
 
 function useAttachments() {
@@ -243,6 +261,10 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
+  const attempt = useStore((state) => state.attempt);
+  // Desde otro dispositivo, el selector enseñaría los archivos equivocados.
+  const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
+  const [paths, setPaths] = useState<string[]>([]);
   // Hasta que llega el estado del Nodo Cerebro no se sabe si hay modelo.
   const noModel = useStore((state) => !onDevice && state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
   const downloading = useStore((state) => Object.values(state.brain.downloads).some((item) => !item.done));
@@ -260,15 +282,25 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
 
   const send = async () => {
     const message = text.trim();
-    if ((!message && attachments.length === 0) || preparing > 0 || sending || runId || noModel) return;
+    if ((!message && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || runId || noModel) return;
     if (cannotAttach) return;
     setSending(true);
-    if (await sendChat(message, attachments.map((item) => item.base64))) {
+    if (await sendChat(withPaths(message, paths), attachments.map((item) => item.base64))) {
       setText("");
+      setPaths([]);
       onSent(attachments);
     }
     setSending(false);
   };
+
+  const pick = (folders: boolean) =>
+    attempt(async () => {
+      const chosen = await api.pickPaths(folders);
+      if (chosen.length === 0) return;
+      setPaths((known) => [...new Set([...known, ...chosen])]);
+      // Solo el agente puede leer archivos.
+      setMode("agent");
+    });
 
   return (
     <form
@@ -292,6 +324,18 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
       )}
       <Answering />
       <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
+        {paths.length > 0 && (
+          <ul aria-label="Archivos y carpetas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
+            {paths.map((path) => (
+              <li key={path} title={path} className="flex max-w-full items-center rounded-lg border border-line pl-3 text-sm">
+                <span className="truncate">{path.split(/[\\/]/).filter(Boolean).at(-1) ?? path}</span>
+                <IconButton label={`Quitar ${path}`} onClick={() => setPaths(paths.filter((other) => other !== path))}>
+                  <X size={16} />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        )}
         {(attachments.length > 0 || preparing > 0) && (
           <ul aria-label="Imágenes adjuntas" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
             {attachments.map((item) => (
@@ -372,6 +416,16 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
           <IconButton label="Adjuntar imágenes" disabled={attachments.length + preparing >= MAX_IMAGES} onClick={() => picker.current?.click()}>
             <ImagePlus size={20} aria-hidden />
           </IconButton>
+          {here && (
+            <>
+              <IconButton label="Dar archivos del ordenador" onClick={() => void pick(false)}>
+                <File size={18} aria-hidden />
+              </IconButton>
+              <IconButton label="Dar una carpeta del ordenador" onClick={() => void pick(true)}>
+                <Folder size={18} aria-hidden />
+              </IconButton>
+            </>
+          )}
           <div role="radiogroup" aria-label="Modo" className="mr-auto flex rounded-lg bg-side p-0.5">
             {(["chat", "agent"] as const).map((option) => (
               <button
@@ -395,7 +449,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             <button
               type="submit"
               aria-label="Enviar"
-              disabled={(!text.trim() && attachments.length === 0) || preparing > 0 || sending || noModel || cannotAttach}
+              disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || cannotAttach}
               className="grid size-10 place-items-center rounded-lg bg-accent text-accent-ink disabled:opacity-40"
             >
               {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}

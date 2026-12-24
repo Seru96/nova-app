@@ -21,8 +21,10 @@ desktop_modules!(
     cloud_engines,
     computer,
     desktop,
+    documents,
     downloads,
     email,
+    launcher,
     llama_support,
     local_engine,
     mcp,
@@ -32,6 +34,7 @@ desktop_modules!(
     models,
     oauth,
     overlay,
+    pictures,
     placement,
     proactive_watcher,
     server,
@@ -414,6 +417,36 @@ fn is_external(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
 }
 
+/// Deja elegir archivos o carpetas de este equipo y devuelve sus rutas.
+#[tauri::command]
+async fn pick_paths(app: AppHandle, folders: bool) -> CommandResult<Vec<String>> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let (send, chosen) = tokio::sync::oneshot::channel();
+        let answer = move |paths: Option<Vec<tauri_plugin_dialog::FilePath>>| {
+            // Si la ventana ya no espera, no hay a quién dárselas.
+            let _ = send.send(paths.unwrap_or_default());
+        };
+        let mut dialog = app.dialog().file();
+        if let Some(window) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        if folders {
+            dialog.set_title("Elige las carpetas para Nova").pick_folders(answer);
+        } else {
+            dialog.set_title("Elige los archivos para Nova").pick_files(answer);
+        }
+        let paths = chosen.await.map_err(shown)?;
+        paths.into_iter().map(|path| Ok(path.into_path().map_err(shown)?.display().to_string())).collect()
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, folders);
+        Err("Los archivos se eligen en el Nodo Cerebro.".into())
+    }
+}
+
 /// Guarda un artefacto en Descargas o, en iOS, en la carpeta de Nova de la app Archivos.
 #[tauri::command]
 fn save_artifact(app: AppHandle, name: String, content: String) -> CommandResult<String> {
@@ -421,8 +454,17 @@ fn save_artifact(app: AppHandle, name: String, content: String) -> CommandResult
     let folder = app.path().document_dir();
     #[cfg(not(target_os = "ios"))]
     let folder = app.path().download_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
-    let path = write_new(&folder.map_err(shown)?, &name, content.as_bytes()).map_err(shown)?;
+    let path = write_new(&folder.map_err(shown)?, &name, &artifact_bytes(&content).map_err(shown)?).map_err(shown)?;
     Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// Las imágenes viajan como dirección `data:`; lo demás es el propio texto.
+fn artifact_bytes(content: &str) -> anyhow::Result<Vec<u8>> {
+    use base64::Engine;
+    match content.strip_prefix("data:image/").and_then(|rest| rest.split_once(";base64,")) {
+        Some((_, data)) => Ok(base64::engine::general_purpose::STANDARD.decode(data)?),
+        None => Ok(content.as_bytes().to_vec()),
+    }
 }
 
 /// Nunca pisa un archivo: si el nombre existe, añade un número.
@@ -550,6 +592,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .plugin(tauri_plugin_dialog::init())
         .on_window_event(desktop::on_window_event);
 
     #[cfg(target_os = "ios")]
@@ -585,6 +628,7 @@ pub fn run() {
             set_autostart,
             set_theme,
             open_external,
+            pick_paths,
             preview_page,
             save_artifact,
         ])
@@ -616,6 +660,12 @@ mod tests {
         for url in ["file:///etc/passwd", "javascript:alert(1)", "nova://alert/1", "ms-settings:", "C:\\Windows"] {
             assert!(!is_external(url), "{url}");
         }
+    }
+
+    #[test]
+    fn pictures_are_saved_as_pictures() {
+        assert_eq!(artifact_bytes("data:image/png;base64,aG9sYQ==").unwrap(), b"hola");
+        assert_eq!(artifact_bytes("data: 3 de mayo").unwrap(), b"data: 3 de mayo");
     }
 
     #[test]

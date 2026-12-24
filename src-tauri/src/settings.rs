@@ -81,6 +81,8 @@ pub struct AgentSettings {
     pub max_steps: u32,
     /// Carpeta donde el agente escribe sin pedir permiso.
     pub workspace: String,
+    /// Carpetas propias que el usuario pone a disposición del agente.
+    pub folders: Vec<SharedFolder>,
     pub shell_timeout_secs: u64,
     /// Pide permiso también para los comandos que parecen inofensivos.
     pub approve_all_commands: bool,
@@ -95,12 +97,45 @@ impl Default for AgentSettings {
             max_depth: 3,
             max_steps: 30,
             workspace: String::new(),
+            folders: Vec::new(),
             shell_timeout_secs: 120,
             approve_all_commands: false,
             auto_mode: false,
             mcp_servers: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SharedFolder {
+    pub path: String,
+    /// Puede crear y cambiar archivos dentro sin preguntar cada vez.
+    pub write: bool,
+}
+
+impl SharedFolder {
+    /// Ruta absoluta, con `~` ya resuelto.
+    pub fn location(&self) -> Result<PathBuf> {
+        let text = self.path.trim();
+        let path = match text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+            Some(rest) => home().context("no sé cuál es la carpeta personal")?.join(rest),
+            None => PathBuf::from(text),
+        };
+        if !path.is_absolute() {
+            bail!("Escribe la ruta completa de la carpeta «{text}».");
+        }
+        Ok(path)
+    }
+
+    /// `true` si es la carpeta personal entera o algo que la contiene.
+    pub fn too_wide(path: &Path) -> bool {
+        path.parent().is_none() || home().is_some_and(|home| home.starts_with(path))
+    }
+}
+
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -259,6 +294,12 @@ impl Settings {
                 bail!("La URL de {label} debe empezar por http:// o https://.");
             }
         }
+        for folder in &self.agent.folders {
+            let path = folder.location()?;
+            if folder.write && SharedFolder::too_wide(&path) {
+                bail!("«{}» es demasiado amplia para dejar que Nova la cambie. Elige una carpeta concreta.", folder.path);
+            }
+        }
         for server in &self.agent.mcp_servers {
             if server.name.is_empty()
                 || !server.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -293,6 +334,20 @@ mod tests {
         assert_eq!(partial.engine.context_size, 16_384);
         assert_eq!(partial.computer.mode, ComputerMode::DryRun);
         assert!(!partial.agent.auto_mode, "apagado mientras el usuario no lo pida");
+    }
+
+    #[test]
+    fn shared_folders_are_whole_paths_and_not_everything() {
+        let check = |path: &str, write| {
+            let mut settings = Settings::default();
+            settings.agent.folders = vec![SharedFolder { path: path.into(), write }];
+            settings.validate()
+        };
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        assert!(check("~/Documents/Trabajo", true).is_ok());
+        assert!(check("Documents", false).is_err());
+        assert!(check(root, true).is_err() && check(root, false).is_ok());
+        assert!(check(&home().unwrap().display().to_string(), true).is_err());
     }
 
     #[test]
