@@ -298,6 +298,29 @@ impl Brain {
         Ok(())
     }
 
+    /// Recibe lo que el móvil habló sin conexión. Repetirlo no duplica nada.
+    pub fn import_conversation(&self, conversation: Conversation, messages: &[ChatMessage]) -> Result<()> {
+        let valid = |message: &ChatMessage| {
+            message.conversation_id == conversation.id
+                && message.role != Role::System
+                && is_device_run(message.run_id.as_deref())
+        };
+        if !messages.iter().all(valid) {
+            bail!("Esos mensajes no son de una conversación hecha en el móvil.");
+        }
+        let merged = match self.store.conversation(&conversation.id)? {
+            Some(known) => Conversation { updated_at: known.updated_at.max(conversation.updated_at), ..known },
+            None => conversation,
+        };
+        self.store.save_conversation(&merged)?;
+        for message in messages {
+            self.store.save_message(message)?;
+            self.emit(ServerEvent::MessageCompleted { message: message.clone() });
+        }
+        self.emit(ServerEvent::ConversationUpserted { conversation: merged });
+        Ok(())
+    }
+
     // ----------------------------------------------------- Intervenciones ---
 
     /// Pregunta al usuario y espera, en el PC, el móvil o Telegram.

@@ -1,0 +1,53 @@
+import type { AnswerMode, ConnectionState, DeviceState } from "./protocol";
+import { type BrainState, emptyBrain } from "./state";
+
+/** Quién contesta al próximo mensaje. En el escritorio, siempre el Nodo Cerebro. */
+export function answerer(connection: ConnectionState | null, device: DeviceState | null): "computer" | "device" {
+  if (!device || device.mode === "computer") return "computer";
+  if (device.mode === "device") return "device";
+  return connection?.state === "connected" || !device.status.available ? "computer" : "device";
+}
+
+/** Respuestas del modelo del iPhone o el iPad, también las que ya están en el ordenador. */
+export function isDeviceRun(runId: string | null): runId is string {
+  return runId?.startsWith("device-") ?? false;
+}
+
+export function deviceOfRun(runId: string): string {
+  return runId.startsWith("device-ipad-") ? "iPad" : "iPhone";
+}
+
+/** La petición no llegó a salir: se puede contestar aquí sin riesgo de que el ordenador también lo haga. */
+export function neverSent(error: unknown): boolean {
+  return typeof error === "string" && error.startsWith("Sin conexión con el Nodo Cerebro");
+}
+
+/** Sin ordenador solo queda lo que vive en este dispositivo. */
+export function onlyDevice(brain: BrainState): BrainState {
+  const conversations = brain.conversations.filter((conversation) => conversation.on_device);
+  return {
+    ...emptyBrain,
+    conversations,
+    messages: Object.fromEntries(conversations.map(({ id }) => [id, brain.messages[id] ?? []])),
+    activeRuns: brain.activeRuns.filter(isDeviceRun),
+  };
+}
+
+export const answerModes: { value: AnswerMode; label: string; description: (device: string) => string }[] = [
+  {
+    value: "auto",
+    label: "Automático",
+    description: (device) => `Contesta tu ordenador. Si se pierde la conexión, sigue el ${device} y luego le pasa la conversación.`,
+  },
+  {
+    value: "device",
+    label: "Solo este dispositivo",
+    description: (device) =>
+      `Todo se queda en el ${device}, sin conectarse al ordenador. Una conversación solo pasa a él si la sigues allí más adelante.`,
+  },
+  {
+    value: "computer",
+    label: "Solo el ordenador",
+    description: () => "Sin conexión, Nova espera a que vuelva.",
+  },
+];

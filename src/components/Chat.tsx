@@ -2,12 +2,14 @@ import { ArrowUp, File as FileIcon, FileSpreadsheet, FileText, Folder, LoaderCir
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
+import { answerer, deviceOfRun, isDeviceRun } from "../lib/device";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, segments, type TreeNode } from "../lib/state";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { imageSource, kindNames } from "./Artifact";
 import { FileCard, MessageImages } from "./Attachments";
+import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { Button, IconButton } from "./ui";
@@ -32,7 +34,16 @@ export function Chat() {
     [nodes, conversationId],
   );
   const waiting = interventions.filter((item) => item.conversation_id === conversationId);
-  const running = messages.findLast((message) => message.run_id && activeRuns.includes(message.run_id))?.run_id ?? null;
+  const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
+  const away = useStore(
+    (state) =>
+      state.device !== null &&
+      state.connection?.state !== "connected" &&
+      !state.brain.conversations.some((item) => item.id === conversationId && item.on_device),
+  );
+  // Lo que el ordenador dejó a medias no impide seguir con este dispositivo.
+  const blocks = (runId: string) => activeRuns.includes(runId) && (!onDevice || isDeviceRun(runId));
+  const running = messages.findLast((message) => message.run_id && blocks(message.run_id))?.run_id ?? null;
 
   useEffect(() => {
     following.current = true;
@@ -74,7 +85,7 @@ export function Chat() {
       >
         {messages.length === 0 ? (
           <div className="mx-auto flex h-full max-w-3xl flex-col justify-center px-5">
-            <h1 className="font-serif text-3xl">{conversationId ? "Cargando la conversación…" : "¿En qué trabajamos?"}</h1>
+            <h1 className="font-serif text-3xl">{!conversationId ? "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
@@ -125,6 +136,9 @@ function Message({ message, live, tree }: { message: ChatMessage; live: boolean;
         </p>
       )}
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
+      {isDeviceRun(message.run_id) && !live && (
+        <p className="text-xs text-soft">Contestado por el modelo de Apple en el {deviceOfRun(message.run_id)}</p>
+      )}
     </article>
   );
 }
@@ -251,14 +265,20 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const images = attachments.filter((item) => item.kind === "image");
   const files = attachments.filter((item) => item.kind === "file");
   const tooHeavy = files.reduce((sum, item) => sum + item.size, 0) > MAX_FILES_BYTES;
-  const problem =
-    (images.length > 0 && protocol < 2) || (files.length > 0 && protocol < 3)
-      ? "El Nova de tu ordenador es una versión anterior y no admite estos adjuntos. Actualízalo para enviarlos."
-      : tooHeavy
-        ? `Los archivos de un mensaje pueden ocupar hasta ${MAX_FILES_BYTES / 1_000_000} MB en total. Quita alguno.`
-        : null;
   const picker = useRef<HTMLInputElement>(null);
-  const mode = useStore((state) => state.mode);
+  const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
+  const wanted = useStore((state) => state.mode);
+  // El modo Agente necesita el ordenador; al volver la conexión se recupera.
+  const mode = onDevice ? "chat" : wanted;
+  // El modelo del iPhone y el iPad solo lee texto.
+  const problem =
+    attachments.length > 0 && onDevice
+      ? "El modelo de este dispositivo no puede leer adjuntos. Quítalos o espera a conectarte a tu ordenador."
+      : (images.length > 0 && protocol < 2) || (files.length > 0 && protocol < 3)
+        ? "El Nova de tu ordenador es una versión anterior y no admite estos adjuntos. Actualízalo para enviarlos."
+        : tooHeavy
+          ? `Los archivos de un mensaje pueden ocupar hasta ${MAX_FILES_BYTES / 1_000_000} MB en total. Quita alguno.`
+          : null;
   const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
@@ -267,7 +287,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const here = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
   const [paths, setPaths] = useState<string[]>([]);
   // Hasta que llega el estado del Nodo Cerebro no se sabe si hay modelo.
-  const noModel = useStore((state) => state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
+  const noModel = useStore((state) => !onDevice && state.brain.nodeName !== "" && state.brain.engine.state === "unconfigured");
   const downloading = useStore((state) => Object.values(state.brain.downloads).some((item) => !item.done));
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -325,7 +345,8 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
           </Button>
         </div>
       )}
-      <div className="mx-auto mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
+      <Answering />
+      <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         {(attachments.length > 0 || preparing > 0) && (
           <ul aria-label="Adjuntos" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
             {attachments.map((item) => (
@@ -427,8 +448,9 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
                 type="button"
                 role="radio"
                 aria-checked={mode === option}
+                disabled={onDevice && option === "agent"}
                 onClick={() => setMode(option)}
-                className={`min-h-9 rounded-md px-3 text-sm ${mode === option ? "bg-card font-medium" : "text-soft"}`}
+                className={`min-h-9 rounded-md px-3 text-sm disabled:opacity-40 ${mode === option ? "bg-card font-medium" : "text-soft"}`}
               >
                 {option === "chat" ? "Chat" : "Agente"}
               </button>

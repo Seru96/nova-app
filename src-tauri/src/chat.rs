@@ -44,19 +44,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count() / 3 + 1
 }
 
-/// Un turno sin texto no lo admiten todas las API: se explica lo que hay.
-pub fn text_or_note(text: &str, images: &[MessageImage], files: &[MessageFile]) -> String {
-    if !text.trim().is_empty() || (images.is_empty() && files.is_empty()) {
-        return text.into();
-    }
-    let mut parts: Vec<String> = files.iter().map(|file| format!("«{}»", file.name)).collect();
-    match images.len() {
-        0 => {}
-        1 => parts.push("una imagen".into()),
-        many => parts.push(format!("{many} imágenes")),
-    }
-    format!("[El usuario envía {} sin texto]", parts.join(", "))
-}
+pub use crate::protocol::{text_or_note, title_from};
 
 pub fn file_block(name: &str, content: &str) -> String {
     format!("<archivo nombre=\"{}\">\n{}\n</archivo>\n\n", name.replace('"', "'"), content.trim_end())
@@ -101,15 +89,6 @@ pub fn check_size(brain: &Brain, conversation_id: Option<&str>, text: &str, atta
          Ajustes › Modelo.",
         engine.name()
     )
-}
-
-pub fn title_from(text: &str) -> String {
-    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("Conversación").trim();
-    let mut title: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        title.push('…');
-    }
-    title
 }
 
 /// Construye la respuesta según llega y la reparte entre chat y artefactos.

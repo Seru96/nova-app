@@ -2,6 +2,9 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/device-model/.tauri/
+src-tauri/device-model/ios/.build/
+src-tauri/device-model/ios/Package.resolved
 *.gguf
 *.log
 .DS_Store

@@ -245,6 +245,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
         .route("/artifacts/{id}/file", get(artifact_file))
         .route("/artifacts/{id}/open", post(open_artifact))
+        .route("/conversations/{id}/import", post(import_conversation))
         .route("/settings", get(read_settings).put(write_settings))
         .route("/secrets/{name}", put(write_secret))
         .route("/accounts/{id}", delete(delete_account))
@@ -372,6 +373,24 @@ async fn open_artifact(State(server): App, Path(id): Path<String>) -> Api<Json<V
         return Err(ApiError(StatusCode::NOT_FOUND, format!("El archivo ya no está en {}.", path.display())));
     }
     server.brain.launcher.launch(&Launch { app: None, target: Some(Target::File(path)) }).await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct Imported {
+    conversation: Conversation,
+    messages: Vec<ChatMessage>,
+}
+
+async fn import_conversation(
+    State(server): App,
+    Path(id): Path<String>,
+    Json(imported): Json<Imported>,
+) -> Api<Json<Value>> {
+    if imported.conversation.id != id {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "La conversación no coincide.".into()));
+    }
+    server.brain.import_conversation(imported.conversation, &imported.messages)?;
     Ok(Json(json!({})))
 }
 
@@ -768,6 +787,34 @@ mod tests {
             http.get(format!("{url}/api/v1/settings")).bearer_auth(server.token()).send().await.unwrap();
         let text = settings.text().await.unwrap();
         assert!(text.contains("\"claude_api_key\":true") && !text.contains("clave-secreta"));
+    }
+
+    #[tokio::test]
+    async fn chats_held_on_the_phone_are_added_once_to_the_original() {
+        let test = TestBrain::new(&[]);
+        let (server, url) = start(&test).await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let conversation = Conversation { id: "c".into(), title: "Original".into(), updated_at: chrono::Utc::now() };
+        test.brain.store.save_conversation(&conversation).unwrap();
+        let import = |path: &str, run_id: &str| {
+            let message = json!({
+                "id": "m", "conversation_id": "c", "role": "user", "content": "hola", "run_id": run_id, "error": null,
+                "created_at": "2026-12-24T10:00:00Z",
+            });
+            http.post(format!("{url}/api/v1/conversations/{path}/import"))
+                .bearer_auth(server.token())
+                .json(&json!({
+                    "conversation": { "id": "c", "title": "Otro", "updated_at": "2026-12-24T10:00:00Z", "on_device": true },
+                    "messages": [message],
+                }))
+                .send()
+        };
+        assert_eq!(import("c", "device-iphone-1").await.unwrap().status(), 200);
+        assert_eq!(import("c", "device-iphone-1").await.unwrap().status(), 200);
+        assert_eq!(import("c", "otra").await.unwrap().status(), 400);
+        assert_eq!(import("d", "device-iphone-1").await.unwrap().status(), 400);
+        assert_eq!(test.brain.store.messages("c").unwrap().len(), 1);
+        assert_eq!(test.brain.store.conversation("c").unwrap().unwrap().title, "Original");
     }
 
     #[tokio::test]
