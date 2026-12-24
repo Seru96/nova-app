@@ -16,6 +16,7 @@ import { FileCard, MessageImages } from "./Attachments";
 import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
+import { ModelPicker } from "./ModelPicker";
 import { Button, IconButton } from "./ui";
 
 const NO_MESSAGES: ChatMessage[] = [];
@@ -300,9 +301,6 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const tooHeavy = files.reduce((sum, item) => sum + item.size, 0) > MAX_FILES_BYTES;
   const picker = useRef<HTMLInputElement>(null);
   const onDevice = useStore((state) => answerer(state.connection, state.device) === "device");
-  const wanted = useStore((state) => state.mode);
-  // El modo Agente necesita el ordenador; al volver la conexión se recupera.
-  const mode = onDevice ? "chat" : wanted;
   // El modelo del iPhone y el iPad solo lee texto.
   const problem =
     attachments.length > 0 && onDevice
@@ -312,7 +310,6 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
         : tooHeavy
           ? `Los archivos de un mensaje pueden ocupar hasta ${MAX_FILES_BYTES / 1_000_000} MB en total. Quita alguno.`
           : null;
-  const setMode = useStore((state) => state.setMode);
   const sendChat = useStore((state) => state.sendChat);
   const cancelRun = useStore((state) => state.cancelRun);
   const attempt = useStore((state) => state.attempt);
@@ -340,6 +337,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
       withPaths(message, paths),
       images.map((item) => item.base64),
       files.map(({ name, base64 }) => ({ name, base64 })),
+      paths.length > 0 ? "agent" : "chat",
     );
     if (sent) {
       setText("");
@@ -354,8 +352,6 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
       const chosen = await api.pickPaths(folders);
       if (chosen.length === 0) return;
       setPaths((known) => [...new Set([...known, ...chosen])]);
-      // Solo el agente puede leer archivos.
-      setMode("agent");
     });
 
   return (
@@ -436,7 +432,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
           rows={1}
           value={text}
           aria-label="Mensaje"
-          placeholder={mode === "agent" ? "Dale un objetivo a Nova" : "Escribe a Nova"}
+          placeholder="Escribe a Nova"
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {
             const files = [...event.clipboardData.files];
@@ -474,21 +470,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             onAttach={() => picker.current?.click()}
             onPick={(folders) => void pick(folders)}
           />
-          <div role="radiogroup" aria-label="Modo" className="mr-auto flex rounded-lg bg-side p-0.5">
-            {(["chat", "agent"] as const).map((option) => (
-              <button
-                key={option}
-                type="button"
-                role="radio"
-                aria-checked={mode === option}
-                disabled={onDevice && option === "agent"}
-                onClick={() => setMode(option)}
-                className={`min-h-9 rounded-md px-3 text-sm disabled:opacity-40 ${mode === option ? "bg-card font-medium" : "text-soft"}`}
-              >
-                {option === "chat" ? "Chat" : "Agente"}
-              </button>
-            ))}
-          </div>
+          <ModelPicker />
           {runId ? (
             <Button variant="secondary" icon={<Square size={14} fill="currentColor" aria-hidden />} onClick={() => cancelRun(runId)}>
               Parar

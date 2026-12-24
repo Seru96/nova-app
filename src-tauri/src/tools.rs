@@ -8,6 +8,7 @@ use crate::email::{EmailMessage, OutgoingEmail};
 use crate::launcher::{self, Launch, Target};
 use crate::mcp::McpTool;
 use crate::model_engine::ImageData;
+use crate::office::Format;
 use crate::pictures::{self, Picture};
 use crate::protocol::*;
 use crate::settings::{home, ComputerMode, SharedFolder};
@@ -985,6 +986,15 @@ impl ToolContext<'_> {
 
     async fn create_artifact(&self, args: &Value) -> Result<ToolOutput> {
         let title = text_arg(args, "title")?;
+        // Pedir «word» o titularlo «x.docx» es querer el archivo.
+        let asked = args["kind"].as_str().and_then(wanted_format);
+        let named = title.rsplit_once('.').and_then(|(_, extension)| Format::parse(extension));
+        if let Some(format) = asked.or(named).filter(|format| *format != Format::Sheet) {
+            let path = if named.is_some() { title } else { format!("{title}.{}", format.extension()) };
+            let path = path.replace(['/', '\\', ':'], "-");
+            let args = serde_json::json!({ "path": path, "content": text_arg(args, "content")? });
+            return Ok(ToolOutput::text(self.create_document(&args).await?));
+        }
         let kind = ArtifactKind::parse(args["kind"].as_str().unwrap_or("document"));
         if kind == ArtifactKind::Image {
             // Un modelo puede pedirlo así: lo que trae es la dirección o la ruta.
@@ -1198,6 +1208,14 @@ pub fn describe_email(email: &EmailMessage) -> String {
     )
 }
 
+/// Los tipos que un modelo se inventa para `create_artifact`.
+fn wanted_format(kind: &str) -> Option<Format> {
+    match kind.trim().to_lowercase().as_str() {
+        "word" => Some(Format::Word),
+        other => Format::parse(other),
+    }
+}
+
 struct Fetched {
     url: Url,
     status: reqwest::StatusCode,
@@ -1314,7 +1332,7 @@ async fn prepare_picture(bytes: Vec<u8>) -> Result<Picture> {
 }
 
 /// Quita el prefijo `\\?\` que Windows añade a las rutas resueltas.
-fn clean_path(path: &Path) -> PathBuf {
+pub fn clean_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),

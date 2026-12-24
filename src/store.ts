@@ -35,7 +35,6 @@ interface Store {
   brain: BrainState;
   view: View;
   conversationId: string | null;
-  mode: ChatMode;
   artifactId: string | null;
   highlightedAlert: string | null;
   /** Ajustes debe abrirse en el buscador de modelos. */
@@ -44,12 +43,11 @@ interface Store {
 
   start: () => Promise<() => void>;
   setView: (view: View) => void;
-  setMode: (mode: ChatMode) => void;
   openConversation: (id: string | null) => void;
   openArtifact: (id: string | null) => void;
   loadConversation: (id: string, fromDevice?: boolean) => Promise<void>;
   setAnswerMode: (mode: AnswerMode) => Promise<void>;
-  sendChat: (text: string, images?: string[], files?: FileUpload[]) => Promise<boolean>;
+  sendChat: (text: string, images?: string[], files?: FileUpload[], mode?: ChatMode) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   answer: (interventionId: string, answer: InterventionAnswer) => Promise<void>;
@@ -170,7 +168,6 @@ export const useStore = create<Store>((set, get) => {
     brain: emptyBrain,
     view: "chat",
     conversationId: null,
-    mode: "chat",
     artifactId: null,
     highlightedAlert: null,
     findingModels: false,
@@ -189,7 +186,7 @@ export const useStore = create<Store>((set, get) => {
         if (connection.state === "disconnected") {
           flush();
           set(({ brain: before, conversationId, view, device }) => {
-            const brain = onlyDevice(before);
+            const brain = onlyDevice(before, device?.mode === "device" ? conversationId : null);
             const open = brain.conversations.some((item) => item.id === conversationId);
             return {
               brain,
@@ -225,7 +222,6 @@ export const useStore = create<Store>((set, get) => {
     },
 
     setView: (view) => set({ view }),
-    setMode: (mode) => set({ mode }),
     openArtifact: (artifactId) => set({ artifactId }),
     openConversation: (id) => {
       set({ conversationId: id, artifactId: null, view: "chat" });
@@ -273,8 +269,8 @@ export const useStore = create<Store>((set, get) => {
       });
     },
 
-    sendChat: async (text, images = [], files = []) => {
-      const { conversationId, mode, device, connection, brain } = get();
+    sendChat: async (text, images = [], files = [], mode: ChatMode = "chat") => {
+      const { conversationId, device, connection, brain } = get();
       if (answerer(connection, device) === "device") return sendToDevice(text);
       let offline = false;
       const reply = await get().attempt(async () => {

@@ -11,6 +11,7 @@ import type {
   DeviceState,
   EmailProvider,
   Memory,
+  ModelChoice,
   ModelDetails,
   ModelInfo,
   ModelSearch,
@@ -76,6 +77,8 @@ export const api = {
   saveSecret: (name: SecretName, value: string) => request<void>("PUT", `secrets/${name}`, { value }),
   connectAccount: (provider: EmailProvider) => request<void>("POST", `accounts/${provider}/connect`),
   deleteAccount: (id: string) => request<void>("DELETE", `accounts/${id}`),
+  modelChoices: () => request<ModelChoice[]>("GET", "models/choices"),
+  chooseModel: (id: string) => request<ModelChoice[]>("POST", "models/choices", { id }),
   models: () => request<ModelInfo[]>("GET", "models"),
   searchModels: (text: string, sort: ModelSort) =>
     request<ModelSearch>("GET", `models/search?${new URLSearchParams({ text, sort })}`),

@@ -30,6 +30,8 @@ enum Job {
         settings: EngineSettings,
         reply: oneshot::Sender<Result<Vec<f32>>>,
     },
+    /// Carga el modelo que digan los ajustes cuando le llegue el turno.
+    Load,
     Unload {
         reply: oneshot::Sender<()>,
     },
@@ -174,6 +176,11 @@ impl LocalModel for LocalEngine {
         self.shared.lock().unwrap().memory
     }
 
+    fn preload(&self) {
+        // Si el hilo ya no existe, el error saldrá al preguntar.
+        let _ = self.jobs.send(Job::Load);
+    }
+
     fn status(&self) -> EngineStatus {
         let vision_problem = self.vision_problem();
         let shared = self.shared.lock().unwrap();
@@ -205,6 +212,7 @@ mod worker {
                 Job::Generate { reply, .. } => drop(reply.send(Err(missing()))),
                 Job::Embed { reply, .. } => drop(reply.send(Err(missing()))),
                 Job::Unload { reply } => drop(reply.send(())),
+                Job::Load => {}
             }
         }
     }
@@ -312,6 +320,13 @@ mod worker {
                     embedder = None;
                     status(EngineState::Idle, None);
                     let _ = reply.send(());
+                }
+                Job::Load => {
+                    let now = settings.read().unwrap().engine.clone();
+                    match ensure_chat(&backend, &mut chat, &now, &status) {
+                        Ok(_) => status(EngineState::Ready, None),
+                        Err(error) => status(EngineState::Error, Some(format!("{error:#}"))),
+                    }
                 }
                 Job::Embed { text, settings, reply } => {
                     let _ = reply.send(embed(&backend, &mut embedder, &settings, &text));

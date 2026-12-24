@@ -22,13 +22,14 @@ export function neverSent(error: unknown): boolean {
   return typeof error === "string" && error.startsWith("Sin conexión con el Nodo Cerebro");
 }
 
-/** Sin ordenador solo queda lo que vive en este dispositivo. */
-export function onlyDevice(brain: BrainState): BrainState {
-  const conversations = brain.conversations.filter((conversation) => conversation.on_device);
+/** Sin ordenador solo queda lo que vive en este dispositivo y, si se sigue aquí, la conversación `keep`. */
+export function onlyDevice(brain: BrainState, keep?: string | null): BrainState {
+  const conversations = brain.conversations.filter((conversation) => conversation.on_device || conversation.id === keep);
   return {
     ...emptyBrain,
     conversations,
     messages: Object.fromEntries(conversations.map(({ id }) => [id, brain.messages[id] ?? []])),
+    artifacts: Object.fromEntries(Object.entries(brain.artifacts).filter(([, item]) => item.conversation_id === keep)),
     activeRuns: brain.activeRuns.filter(isDeviceRun),
   };
 }

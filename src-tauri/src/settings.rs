@@ -36,13 +36,26 @@ pub enum CloudProvider {
     Gemini,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomModel {
+    pub path: String,
+    /// Su propio proyector de visión, o vacío.
+    pub mmproj: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineSettings {
     pub policy: EnginePolicy,
+    /// La política que había antes de elegir la nube: se recupera al volver a un
+    /// modelo del equipo, para no perder un «Solo local».
+    pub local_policy: EnginePolicy,
     pub model_path: String,
     /// Proyector de visión (`mmproj-*.gguf`) del modelo local.
     pub mmproj_path: String,
+    /// Modelos que el usuario ha usado por su ruta, fuera de la carpeta de Nova.
+    pub custom_models: Vec<CustomModel>,
     pub embedding_model_path: String,
     pub context_size: u32,
     /// Capas en la GPU. 999 equivale a todas; 0 fuerza la CPU.
@@ -59,8 +72,10 @@ impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             policy: EnginePolicy::Hybrid,
+            local_policy: EnginePolicy::Hybrid,
             model_path: String::new(),
             mmproj_path: String::new(),
+            custom_models: Vec::new(),
             embedding_model_path: String::new(),
             context_size: 16_384,
             gpu_layers: 999,

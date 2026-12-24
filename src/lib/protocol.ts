@@ -271,6 +271,8 @@ export interface Settings {
   node_name: string;
   engine: {
     policy: "local" | "hybrid" | "cloud";
+    local_policy: Settings["engine"]["policy"];
+    custom_models: { path: string; mmproj: string }[];
     model_path: string;
     mmproj_path: string;
     embedding_model_path: string;
@@ -336,6 +338,14 @@ export interface SettingsReply {
   platform: string;
   public_url: string | null;
   local_engine: boolean;
+}
+
+export interface ModelChoice {
+  id: string;
+  name: string;
+  place: "local" | "cloud";
+  provider: string | null;
+  active: boolean;
 }
 
 export interface ModelInfo {
