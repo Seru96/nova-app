@@ -74,11 +74,9 @@ impl Memory {
 mod tests {
     use super::*;
 
-    const PC: Memory =
-        Memory { gpu_total: 8 * GB, gpu_free: 7 * GB, ram_total: 32 * GB, unified: false };
+    const PC: Memory = Memory { gpu_total: 8 * GB, gpu_free: 7 * GB, ram_total: 32 * GB, unified: false };
     /// Qwen4-35B-A3B UD-IQ4_XS: comprobado en un equipo como `PC`.
-    const QWEN4: ModelSize =
-        ModelSize { weights: 32_036_540_704, on_disk: 11_520_258_240, vision: 899_283_200 };
+    const QWEN4: ModelSize = ModelSize { weights: 32_036_540_704, on_disk: 11_520_258_240, vision: 899_283_200 };
 
     #[test]
     fn a_model_goes_where_it_fits() {

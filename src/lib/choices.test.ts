@@ -62,7 +62,7 @@ it.each(["apple", "chatgpt", "claude", "openai", "gemini"] as const)("marca solo
 });
 
 it("ofrece los modelos guardados en el dispositivo que se pueden usar", () => {
-  const model = { size_bytes: 2 ** 31, room: "fits" as const, context: 8192, problem: null, warning: null, away: false };
+  const model = { size_bytes: 2 ** 31, room: "fits" as const, context: 8192, problem: null, warning: null, away: false, own: false };
   const local: DeviceState = {
     ...device, mode: "device",
     status: { ...device.status, model: "Dos" },
@@ -72,6 +72,7 @@ it("ofrece los modelos guardados en el dispositivo que se pueden usar", () => {
       account: { email: null, enabled: false, paused: false, models: [] },
       local: {
         room: 2 ** 32,
+        pending: [],
         sources: [
           { id: "nova", name: "Nova", file: false, problem: null, models: [
             { ...model, id: "nova:Uno.gguf", name: "Uno" },

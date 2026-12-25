@@ -6,9 +6,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use futures_util::future::{select, Either};
 use futures_util::{pin_mut, StreamExt};
-use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE,
-};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -45,10 +43,7 @@ struct DownloadPaths {
 
 impl DownloadPaths {
     fn new(destination: &Path) -> Self {
-        Self {
-            part: append_suffix(destination, ".part"),
-            etag: append_suffix(destination, ".part.etag"),
-        }
+        Self { part: append_suffix(destination, ".part"), etag: append_suffix(destination, ".part.etag") }
     }
 
     async fn clear(&self) -> Result<()> {
@@ -97,19 +92,13 @@ where
     F: Fn(Progress),
 {
     fn new(callback: F) -> Self {
-        Self {
-            callback,
-            last_report: None,
-        }
+        Self { callback, last_report: None }
     }
 
     fn report(&mut self, received: u64, total: Option<u64>) {
         let now = Instant::now();
 
-        if self
-            .last_report
-            .is_some_and(|last| now.duration_since(last) < PROGRESS_INTERVAL)
-        {
+        if self.last_report.is_some_and(|last| now.duration_since(last) < PROGRESS_INTERVAL) {
             return;
         }
 
@@ -141,15 +130,9 @@ pub fn file_name(url: &str) -> Result<String> {
         "El nombre del modelo contiene caracteres no permitidos"
     );
 
-    let raw_segment = raw_url
-        .rsplit('/')
-        .next()
-        .context("La URL no contiene un nombre de archivo")?;
+    let raw_segment = raw_url.rsplit('/').next().context("La URL no contiene un nombre de archivo")?;
 
-    ensure!(
-        !raw_segment.is_empty(),
-        "La URL no contiene un nombre de archivo"
-    );
+    ensure!(!raw_segment.is_empty(), "La URL no contiene un nombre de archivo");
 
     let segment = parsed
         .path_segments()
@@ -212,10 +195,7 @@ pub async fn checked(
 
     match fs::metadata(destination).await {
         Ok(metadata) => {
-            ensure!(
-                metadata.is_file(),
-                "La ruta de destino existe y no es un archivo"
-            );
+            ensure!(metadata.is_file(), "La ruta de destino existe y no es un archivo");
 
             if let Some(expected) = sha {
                 verify(destination, expected, cancel).await?;
@@ -231,9 +211,7 @@ pub async fn checked(
 
     if let Some(parent) = destination.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .await
-                .context("No se pudo crear la carpeta de descarga")?;
+            fs::create_dir_all(parent).await.context("No se pudo crear la carpeta de descarga")?;
         }
     }
 
@@ -254,9 +232,7 @@ pub async fn checked(
             AttemptOutcome::Complete { received, total } => {
                 check_cancelled(cancel)?;
 
-                let metadata = fs::metadata(&paths.part)
-                    .await
-                    .context("No se pudo comprobar el modelo descargado")?;
+                let metadata = fs::metadata(&paths.part).await.context("No se pudo comprobar el modelo descargado")?;
 
                 ensure!(
                     metadata.len() == received,
@@ -264,10 +240,7 @@ pub async fn checked(
                 );
 
                 if let Some(total) = total {
-                    ensure!(
-                        received == total,
-                        "El modelo descargado tiene un tamaño incorrecto"
-                    );
+                    ensure!(received == total, "El modelo descargado tiene un tamaño incorrecto");
                 }
 
                 if let Some(expected) = sha {
@@ -279,9 +252,7 @@ pub async fn checked(
 
                 check_cancelled(cancel)?;
 
-                fs::rename(&paths.part, destination)
-                    .await
-                    .context("No se pudo guardar el modelo descargado")?;
+                fs::rename(&paths.part, destination).await.context("No se pudo guardar el modelo descargado")?;
 
                 // El modelo ya está guardado aunque falle la limpieza auxiliar.
                 let _ = remove_if_exists(&paths.etag).await;
@@ -291,10 +262,7 @@ pub async fn checked(
                 return Ok(());
             }
             AttemptOutcome::RangeRejected => {
-                ensure!(
-                    !range_rejected,
-                    "El servidor ha rechazado el intervalo de descarga dos veces"
-                );
+                ensure!(!range_rejected, "El servidor ha rechazado el intervalo de descarga dos veces");
 
                 range_rejected = true;
 
@@ -337,10 +305,7 @@ async fn download_attempt<F>(
 where
     F: Fn(Progress) + Send + Sync,
 {
-    let mut request = http
-        .get(url.clone())
-        .header(ACCEPT_ENCODING, "identity")
-        .timeout(REQUEST_TIMEOUT);
+    let mut request = http.get(url.clone()).header(ACCEPT_ENCODING, "identity").timeout(REQUEST_TIMEOUT);
 
     if resume.received > 0 {
         request = request.header(RANGE, format!("bytes={}-", resume.received));
@@ -398,10 +363,7 @@ where
         }
         StatusCode::OK | StatusCode::PARTIAL_CONTENT => {}
         _ => {
-            bail!(
-                "El servidor devolvió una respuesta inesperada ({})",
-                status.as_u16()
-            );
+            bail!("El servidor devolvió una respuesta inesperada ({})", status.as_u16());
         }
     }
 
@@ -413,19 +375,16 @@ where
         let range = parse_content_range(response.headers())?;
 
         ensure!(
-                range.start == resume.received,
-                "El servidor devolvió un intervalo incorrecto: se esperaba el byte {} y se recibió el {}",
-                resume.received,
-                range.start
-            );
+            range.start == resume.received,
+            "El servidor devolvió un intervalo incorrecto: se esperaba el byte {} y se recibió el {}",
+            resume.received,
+            range.start
+        );
 
         let range_length = range.length()?;
 
         if let Some(length) = content_length {
-            ensure!(
-                length == range_length,
-                "Content-Length no coincide con Content-Range"
-            );
+            ensure!(length == range_length, "Content-Length no coincide con Content-Range");
         }
 
         if resume.received > 0 {
@@ -443,20 +402,11 @@ where
             }
         }
 
-        let expected_end = range
-            .end
-            .checked_add(1)
-            .context("El intervalo de descarga está fuera de rango")?;
+        let expected_end = range.end.checked_add(1).context("El intervalo de descarga está fuera de rango")?;
 
         let etag = response_etag.or_else(|| resume.etag.clone());
 
-        (
-            range.start,
-            range.total,
-            Some(expected_end),
-            range.start > 0,
-            etag,
-        )
+        (range.start, range.total, Some(expected_end), range.start > 0, etag)
     } else {
         // Un 200 tras If-Range sustituye por completo el parcial anterior.
         (0, content_length, content_length, false, response_etag)
@@ -477,16 +427,9 @@ where
             .await
             .context("No se pudo abrir el modelo parcial para reanudarlo")?;
 
-        let actual_size = file
-            .metadata()
-            .await
-            .context("No se pudo comprobar el tamaño del modelo parcial")?
-            .len();
+        let actual_size = file.metadata().await.context("No se pudo comprobar el tamaño del modelo parcial")?.len();
 
-        ensure!(
-            actual_size == start,
-            "El modelo parcial ha cambiado durante la descarga"
-        );
+        ensure!(actual_size == start, "El modelo parcial ha cambiado durante la descarga");
 
         file
     } else {
@@ -516,16 +459,11 @@ where
         magic.copy_from_slice(GGUF_MAGIC);
         magic_len = GGUF_MAGIC.len();
     } else if gguf && start > 0 {
-        let mut existing = File::open(&paths.part)
-            .await
-            .context("No se pudo leer la cabecera del modelo parcial")?;
+        let mut existing = File::open(&paths.part).await.context("No se pudo leer la cabecera del modelo parcial")?;
 
         magic_len = start as usize;
 
-        existing
-            .read_exact(&mut magic[..magic_len])
-            .await
-            .context("No se pudo leer la cabecera del modelo parcial")?;
+        existing.read_exact(&mut magic[..magic_len]).await.context("No se pudo leer la cabecera del modelo parcial")?;
     }
 
     let mut last_data = Instant::now();
@@ -587,36 +525,28 @@ where
             }
         }
 
-        let next_received = received
-            .checked_add(chunk.len() as u64)
-            .context("El tamaño del modelo está fuera de rango")?;
+        let next_received =
+            received.checked_add(chunk.len() as u64).context("El tamaño del modelo está fuera de rango")?;
 
-        if expected_end.is_some_and(|end| next_received > end)
-            || total.is_some_and(|total| next_received > total)
-        {
+        if expected_end.is_some_and(|end| next_received > end) || total.is_some_and(|total| next_received > total) {
             drop(file);
             paths.clear().await?;
 
             bail!("El servidor envió más datos de los anunciados");
         }
 
-        file.write_all(&chunk)
-            .await
-            .context("No se pudo escribir el modelo en disco")?;
+        file.write_all(&chunk).await.context("No se pudo escribir el modelo en disco")?;
 
         received = next_received;
 
         progress.report(received, total);
     }
 
-    file.flush()
-        .await
-        .context("No se pudo vaciar el archivo parcial del modelo")?;
+    file.flush().await.context("No se pudo vaciar el archivo parcial del modelo")?;
 
     check_cancelled(cancel)?;
 
-    if expected_end.is_some_and(|end| received < end) || total.is_some_and(|total| received < total)
-    {
+    if expected_end.is_some_and(|end| received < end) || total.is_some_and(|total| received < total) {
         return Ok(AttemptOutcome::Retry {
             received,
             reason: "La conexión terminó antes de recibir el modelo completo".to_owned(),
@@ -631,26 +561,14 @@ where
     }
 
     if let Some(total) = total {
-        ensure!(
-            received == total,
-            "El tamaño recibido no coincide con el tamaño anunciado"
-        );
+        ensure!(received == total, "El tamaño recibido no coincide con el tamaño anunciado");
     }
 
-    let actual_size = file
-        .metadata()
-        .await
-        .context("No se pudo comprobar el archivo parcial")?
-        .len();
+    let actual_size = file.metadata().await.context("No se pudo comprobar el archivo parcial")?.len();
 
-    ensure!(
-        actual_size == received,
-        "El tamaño escrito en disco no coincide con el tamaño recibido"
-    );
+    ensure!(actual_size == received, "El tamaño escrito en disco no coincide con el tamaño recibido");
 
-    file.sync_all()
-        .await
-        .context("No se pudo sincronizar el modelo con el disco")?;
+    file.sync_all().await.context("No se pudo sincronizar el modelo con el disco")?;
 
     drop(file);
 
@@ -665,30 +583,21 @@ async fn load_resume_state(paths: &DownloadPaths, gguf: bool) -> Result<ResumeSt
         Err(error) if error.kind() == ErrorKind::NotFound => {
             remove_if_exists(&paths.etag).await?;
 
-            return Ok(ResumeState {
-                received: 0,
-                etag: None,
-            });
+            return Ok(ResumeState { received: 0, etag: None });
         }
         Err(error) => {
             return Err(error).context("No se pudo consultar el archivo parcial");
         }
     };
 
-    ensure!(
-        metadata.file_type().is_file(),
-        "La ruta del modelo parcial no es un archivo normal"
-    );
+    ensure!(metadata.file_type().is_file(), "La ruta del modelo parcial no es un archivo normal");
 
     let size = metadata.len();
 
     if size == 0 {
         remove_if_exists(&paths.etag).await?;
 
-        return Ok(ResumeState {
-            received: 0,
-            etag: None,
-        });
+        return Ok(ResumeState { received: 0, etag: None });
     }
 
     let etag = read_etag(&paths.etag).await?;
@@ -697,25 +606,16 @@ async fn load_resume_state(paths: &DownloadPaths, gguf: bool) -> Result<ResumeSt
         // Sin un validador fuerte no es seguro añadir datos al parcial.
         paths.clear().await?;
 
-        return Ok(ResumeState {
-            received: 0,
-            etag: None,
-        });
+        return Ok(ResumeState { received: 0, etag: None });
     }
 
     if gguf && !has_valid_magic_prefix(&paths.part, size).await? {
         paths.clear().await?;
 
-        return Ok(ResumeState {
-            received: 0,
-            etag: None,
-        });
+        return Ok(ResumeState { received: 0, etag: None });
     }
 
-    Ok(ResumeState {
-        received: size,
-        etag,
-    })
+    Ok(ResumeState { received: size, etag })
 }
 
 async fn has_valid_magic_prefix(path: &Path, size: u64) -> Result<bool> {
@@ -725,23 +625,17 @@ async fn has_valid_magic_prefix(path: &Path, size: u64) -> Result<bool> {
         return Ok(false);
     }
 
-    let mut file = File::open(path)
-        .await
-        .context("No se pudo abrir la cabecera del modelo")?;
+    let mut file = File::open(path).await.context("No se pudo abrir la cabecera del modelo")?;
 
     let mut header = [0u8; 4];
 
-    file.read_exact(&mut header[..count])
-        .await
-        .context("No se pudo comprobar la cabecera del modelo")?;
+    file.read_exact(&mut header[..count]).await.context("No se pudo comprobar la cabecera del modelo")?;
 
     Ok(header[..count] == GGUF_MAGIC[..count])
 }
 
 async fn has_gguf_header(path: &Path) -> Result<bool> {
-    let mut file = File::open(path)
-        .await
-        .context("No se pudo abrir el modelo descargado")?;
+    let mut file = File::open(path).await.context("No se pudo abrir el modelo descargado")?;
 
     let mut header = [0u8; 4];
 
@@ -753,9 +647,7 @@ async fn has_gguf_header(path: &Path) -> Result<bool> {
 }
 
 async fn flush_partial(file: &mut File) -> Result<()> {
-    file.flush()
-        .await
-        .context("No se pudo guardar el progreso de la descarga")
+    file.flush().await.context("No se pudo guardar el progreso de la descarga")
 }
 
 fn strong_etag(headers: &HeaderMap) -> Option<HeaderValue> {
@@ -779,9 +671,7 @@ fn is_strong_etag(value: &HeaderValue) -> bool {
         return false;
     }
 
-    bytes[1..bytes.len() - 1]
-        .iter()
-        .all(|&byte| byte == 0x21 || (0x23..=0x7e).contains(&byte) || byte >= 0x80)
+    bytes[1..bytes.len() - 1].iter().all(|&byte| byte == 0x21 || (0x23..=0x7e).contains(&byte) || byte >= 0x80)
 }
 
 async fn read_etag(path: &Path) -> Result<Option<HeaderValue>> {
@@ -795,18 +685,13 @@ async fn read_etag(path: &Path) -> Result<Option<HeaderValue>> {
         }
     };
 
-    ensure!(
-        metadata.file_type().is_file(),
-        "La ruta del ETag no es un archivo normal"
-    );
+    ensure!(metadata.file_type().is_file(), "La ruta del ETag no es un archivo normal");
 
     if metadata.len() == 0 || metadata.len() > MAX_ETAG_BYTES {
         return Ok(None);
     }
 
-    let mut bytes = fs::read(path)
-        .await
-        .context("No se pudo leer el ETag del modelo")?;
+    let mut bytes = fs::read(path).await.context("No se pudo leer el ETag del modelo")?;
 
     while matches!(bytes.last(), Some(b'\r' | b'\n')) {
         bytes.pop();
@@ -820,10 +705,7 @@ async fn read_etag(path: &Path) -> Result<Option<HeaderValue>> {
 }
 
 async fn save_etag(path: &Path, etag: &HeaderValue) -> Result<()> {
-    ensure!(
-        is_strong_etag(etag),
-        "El servidor devolvió un ETag fuerte inválido"
-    );
+    ensure!(is_strong_etag(etag), "El servidor devolvió un ETag fuerte inválido");
 
     // Se evita seguir enlaces simbólicos al crear el archivo auxiliar.
     remove_if_exists(path).await?;
@@ -835,13 +717,9 @@ async fn save_etag(path: &Path, etag: &HeaderValue) -> Result<()> {
         .await
         .context("No se pudo crear el archivo ETag del modelo")?;
 
-    file.write_all(etag.as_bytes())
-        .await
-        .context("No se pudo guardar el ETag del modelo")?;
+    file.write_all(etag.as_bytes()).await.context("No se pudo guardar el ETag del modelo")?;
 
-    file.flush()
-        .await
-        .context("No se pudo vaciar el archivo ETag del modelo")?;
+    file.flush().await.context("No se pudo vaciar el archivo ETag del modelo")?;
 
     Ok(())
 }
@@ -851,19 +729,11 @@ fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>> {
         return Ok(None);
     };
 
-    let value = value
-        .to_str()
-        .context("Content-Length contiene caracteres inválidos")?
-        .trim();
+    let value = value.to_str().context("Content-Length contiene caracteres inválidos")?.trim();
 
-    ensure!(
-        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
-        "Content-Length no es válido"
-    );
+    ensure!(!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()), "Content-Length no es válido");
 
-    let length = value
-        .parse::<u64>()
-        .context("Content-Length está fuera de rango")?;
+    let length = value.parse::<u64>().context("Content-Length está fuera de rango")?;
 
     Ok(Some(length))
 }
@@ -876,41 +746,25 @@ fn parse_content_range(headers: &HeaderMap) -> Result<ContentRange> {
         .context("Content-Range contiene caracteres inválidos")?
         .trim();
 
-    let (unit, range) = raw
-        .split_once(' ')
-        .context("Content-Range no tiene un formato válido")?;
+    let (unit, range) = raw.split_once(' ').context("Content-Range no tiene un formato válido")?;
 
-    ensure!(
-        unit.eq_ignore_ascii_case("bytes"),
-        "Content-Range utiliza una unidad desconocida"
-    );
+    ensure!(unit.eq_ignore_ascii_case("bytes"), "Content-Range utiliza una unidad desconocida");
 
-    let (range, total) = range
-        .trim()
-        .split_once('/')
-        .context("Falta el tamaño total en Content-Range")?;
+    let (range, total) = range.trim().split_once('/').context("Falta el tamaño total en Content-Range")?;
 
-    let (start, end) = range
-        .split_once('-')
-        .context("Falta el intervalo de bytes en Content-Range")?;
+    let (start, end) = range.split_once('-').context("Falta el intervalo de bytes en Content-Range")?;
 
     let start = parse_range_number(start)?;
     let end = parse_range_number(end)?;
 
-    ensure!(
-        end >= start,
-        "Content-Range contiene un intervalo invertido"
-    );
+    ensure!(end >= start, "Content-Range contiene un intervalo invertido");
 
     let total = if total == "*" {
         None
     } else {
         let total = parse_range_number(total)?;
 
-        ensure!(
-            end < total,
-            "Content-Range supera el tamaño total del modelo"
-        );
+        ensure!(end < total, "Content-Range supera el tamaño total del modelo");
 
         Some(total)
     };
@@ -924,30 +778,20 @@ fn parse_range_number(value: &str) -> Result<u64> {
         "Content-Range contiene un número inválido"
     );
 
-    value
-        .parse::<u64>()
-        .context("Content-Range contiene un número fuera de rango")
+    value.parse::<u64>().context("Content-Range contiene un número fuera de rango")
 }
 
 fn validate_download_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).context("La URL de descarga no es válida")?;
 
-    ensure!(
-        url.username().is_empty() && url.password().is_none(),
-        "La URL de descarga no puede contener credenciales"
-    );
+    ensure!(url.username().is_empty() && url.password().is_none(), "La URL de descarga no puede contener credenciales");
 
-    let host = url
-        .host()
-        .context("La URL de descarga no contiene un servidor")?;
+    let host = url.host().context("La URL de descarga no contiene un servidor")?;
 
     let loopback = match host {
         Host::Ipv4(address) => address.is_loopback(),
         Host::Ipv6(address) => {
-            address.is_loopback()
-                || address
-                    .to_ipv4_mapped()
-                    .is_some_and(|address| address.is_loopback())
+            address.is_loopback() || address.to_ipv4_mapped().is_some_and(|address| address.is_loopback())
         }
         Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
     };
@@ -961,22 +805,14 @@ fn validate_download_url(raw: &str) -> Result<Url> {
 }
 
 fn validate_file_name(name: &str) -> Result<()> {
-    ensure!(
-        !name.is_empty() && name != "." && name != "..",
-        "El nombre del modelo no es válido"
-    );
+    ensure!(!name.is_empty() && name != "." && name != "..", "El nombre del modelo no es válido");
 
     ensure!(
-        !name
-            .chars()
-            .any(|ch| { matches!(ch, '/' | '\\' | ':') || ch.is_control() }),
+        !name.chars().any(|ch| { matches!(ch, '/' | '\\' | ':') || ch.is_control() }),
         "El nombre del modelo contiene caracteres no permitidos"
     );
 
-    ensure!(
-        name.to_ascii_lowercase().ends_with(".gguf"),
-        "El archivo debe tener la extensión .gguf"
-    );
+    ensure!(name.to_ascii_lowercase().ends_with(".gguf"), "El archivo debe tener la extensión .gguf");
 
     Ok(())
 }
@@ -988,16 +824,13 @@ fn percent_decode(segment: &str) -> Result<String> {
 
     while index < input.len() {
         if input[index] == b'%' {
-            ensure!(
-                index + 2 < input.len(),
-                "El nombre del modelo contiene una secuencia URL incompleta"
-            );
+            ensure!(index + 2 < input.len(), "El nombre del modelo contiene una secuencia URL incompleta");
 
-            let high = hex_digit(input[index + 1])
-                .context("El nombre del modelo contiene una secuencia URL inválida")?;
+            let high =
+                hex_digit(input[index + 1]).context("El nombre del modelo contiene una secuencia URL inválida")?;
 
-            let low = hex_digit(input[index + 2])
-                .context("El nombre del modelo contiene una secuencia URL inválida")?;
+            let low =
+                hex_digit(input[index + 2]).context("El nombre del modelo contiene una secuencia URL inválida")?;
 
             decoded.push((high << 4) | low);
             index += 3;
@@ -1200,10 +1033,7 @@ mod tests {
             let path = std::env::temp_dir().join(format!(
                 "gguf-download-test-{}-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
                 sequence
             ));
 
@@ -1224,11 +1054,7 @@ mod tests {
     }
 
     fn test_client() -> Client {
-        Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap()
+        Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap()
     }
 
     fn test_model() -> Vec<u8> {
@@ -1244,18 +1070,11 @@ mod tests {
     }
 
     fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
+        headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_owned)
     }
 
     fn request_start(range: Option<&str>) -> Option<usize> {
-        range?
-            .strip_prefix("bytes=")?
-            .strip_suffix('-')?
-            .parse::<usize>()
-            .ok()
+        range?.strip_prefix("bytes=")?.strip_suffix('-')?.parse::<usize>().ok()
     }
 
     fn full_response(model: Vec<u8>, etag: Option<&str>) -> Response {
@@ -1283,10 +1102,7 @@ mod tests {
             .status(StatusCode::PARTIAL_CONTENT)
             .header("ETag", etag)
             .header("Content-Length", remaining.len().to_string())
-            .header(
-                "Content-Range",
-                format!("bytes {start}-{end}/{}", model.len()),
-            )
+            .header("Content-Range", format!("bytes {start}-{end}/{}", model.len()))
             .body(Body::from(remaining))
             .unwrap()
     }
@@ -1297,17 +1113,12 @@ mod tests {
 
         let first = Bytes::copy_from_slice(&model[..half]);
 
-        let chunks = stream::once(async move { Ok::<Bytes, std::io::Error>(first) }).chain(
-            stream::once(async {
-                // Se deja salir el primer fragmento antes de cortar la conexión.
-                time::sleep(Duration::from_millis(10)).await;
+        let chunks = stream::once(async move { Ok::<Bytes, std::io::Error>(first) }).chain(stream::once(async {
+            // Se deja salir el primer fragmento antes de cortar la conexión.
+            time::sleep(Duration::from_millis(10)).await;
 
-                Err::<Bytes, std::io::Error>(std::io::Error::new(
-                    ErrorKind::ConnectionReset,
-                    "Interrupción simulada",
-                ))
-            }),
-        );
+            Err::<Bytes, std::io::Error>(std::io::Error::new(ErrorKind::ConnectionReset, "Interrupción simulada"))
+        }));
 
         Response::builder()
             .status(StatusCode::OK)
@@ -1332,10 +1143,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn mock_redirect(
-        State(state): State<SharedState>,
-        AxumPath(name): AxumPath<String>,
-    ) -> Response {
+    async fn mock_redirect(State(state): State<SharedState>, AxumPath(name): AxumPath<String>) -> Response {
         let mut state = state.lock().unwrap();
 
         state.redirect_calls += 1;
@@ -1377,9 +1185,7 @@ mod tests {
             Scenario::Complete => full_response(model, Some(ETAG_V1)),
 
             Scenario::Resume => match start {
-                Some(start) if request.if_range.as_deref() == Some(ETAG_V1) => {
-                    partial_response(&model, start, ETAG_V1)
-                }
+                Some(start) if request.if_range.as_deref() == Some(ETAG_V1) => partial_response(&model, start, ETAG_V1),
                 _ => StatusCode::BAD_REQUEST.into_response(),
             },
 
@@ -1404,10 +1210,7 @@ mod tests {
                 }
             }
 
-            Scenario::InvalidGguf => full_response(
-                b"<html>Esto no es un modelo GGUF</html>".to_vec(),
-                Some(ETAG_V1),
-            ),
+            Scenario::InvalidGguf => full_response(b"<html>Esto no es un modelo GGUF</html>".to_vec(), Some(ETAG_V1)),
 
             Scenario::NotFound => StatusCode::NOT_FOUND.into_response(),
 
@@ -1499,15 +1302,9 @@ mod tests {
         let reports = Arc::new(Mutex::new(Vec::<Progress>::new()));
         let captured = reports.clone();
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            move |progress| {
-                captured.lock().unwrap().push(progress);
-            },
-        )
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), move |progress| {
+            captured.lock().unwrap().push(progress);
+        })
         .await
         .unwrap();
 
@@ -1528,10 +1325,7 @@ mod tests {
 
         assert_eq!(
             reports.last().copied(),
-            Some(Progress {
-                received: model.len() as u64,
-                total: Some(model.len() as u64),
-            })
+            Some(Progress { received: model.len() as u64, total: Some(model.len() as u64) })
         );
     }
 
@@ -1564,13 +1358,9 @@ mod tests {
         let reports = Arc::new(Mutex::new(Vec::<Progress>::new()));
         let captured = reports.clone();
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            move |progress| captured.lock().unwrap().push(progress),
-        )
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), move |progress| {
+            captured.lock().unwrap().push(progress)
+        })
         .await
         .unwrap();
 
@@ -1580,10 +1370,7 @@ mod tests {
 
         assert_eq!(
             reports.lock().unwrap().as_slice(),
-            [Progress {
-                received: original.len() as u64,
-                total: Some(original.len() as u64),
-            }]
+            [Progress { received: original.len() as u64, total: Some(original.len() as u64) }]
         );
     }
 
@@ -1598,15 +1385,7 @@ mod tests {
 
         write_partial(&destination, &model[..partial_size], Some(ETAG_V1)).await;
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &model).await;
 
@@ -1625,15 +1404,7 @@ mod tests {
 
         let model = server.model();
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &model).await;
 
@@ -1643,10 +1414,7 @@ mod tests {
         assert!(requests[0].range.is_none());
         assert!(requests[0].if_range.is_none());
 
-        assert_eq!(
-            requests[1].range,
-            Some(format!("bytes={}-", model.len() / 2))
-        );
+        assert_eq!(requests[1].range, Some(format!("bytes={}-", model.len() / 2)));
 
         assert_eq!(requests[1].if_range.as_deref(), Some(ETAG_V1));
     }
@@ -1663,15 +1431,7 @@ mod tests {
 
         write_partial(&destination, &old_model[..20_000], Some(ETAG_V1)).await;
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &server.model()).await;
 
@@ -1684,12 +1444,7 @@ mod tests {
 
     #[tokio::test]
     async fn partial_without_strong_etag_restarts_from_zero() {
-        for etag in [
-            None,
-            Some("W/\"modelo-v1\""),
-            Some("sin-comillas"),
-            Some(""),
-        ] {
+        for etag in [None, Some("W/\"modelo-v1\""), Some("sin-comillas"), Some("")] {
             let server = MockServer::start(Scenario::Complete).await;
             let directory = TestDirectory::new().await;
             let destination = directory.destination();
@@ -1698,15 +1453,7 @@ mod tests {
 
             write_partial(&destination, &model[..8192], etag).await;
 
-            download(
-                &test_client(),
-                &server.url(),
-                &destination,
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .unwrap();
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
             assert_downloaded(&destination, &model).await;
 
@@ -1725,15 +1472,7 @@ mod tests {
             let directory = TestDirectory::new().await;
             let destination = directory.destination();
 
-            download(
-                &test_client(),
-                &server.url(),
-                &destination,
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .unwrap();
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
             assert_downloaded(&destination, &server.model()).await;
             assert_eq!(server.requests().len(), 1);
@@ -1747,15 +1486,8 @@ mod tests {
         let destination = directory.destination();
         let paths = DownloadPaths::new(&destination);
 
-        let error = download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error =
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap_err();
 
         assert_eq!(error.to_string(), INVALID_GGUF);
         assert!(!destination.exists());
@@ -1770,15 +1502,8 @@ mod tests {
         let directory = TestDirectory::new().await;
         let destination = directory.destination();
 
-        let error = download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error =
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap_err();
 
         assert!(error.to_string().contains("404"));
         assert!(error.to_string().contains("No se ha encontrado"));
@@ -1788,23 +1513,14 @@ mod tests {
 
     #[tokio::test]
     async fn unauthorized_and_forbidden_are_not_retried() {
-        for (scenario, status) in [
-            (Scenario::Unauthorized, "401"),
-            (Scenario::Forbidden, "403"),
-        ] {
+        for (scenario, status) in [(Scenario::Unauthorized, "401"), (Scenario::Forbidden, "403")] {
             let server = MockServer::start(scenario).await;
             let directory = TestDirectory::new().await;
             let destination = directory.destination();
 
-            let error = download(
-                &test_client(),
-                &server.url(),
-                &destination,
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .unwrap_err();
+            let error = download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {})
+                .await
+                .unwrap_err();
 
             assert!(error.to_string().contains(status));
             assert_eq!(server.requests().len(), 1);
@@ -1822,17 +1538,11 @@ mod tests {
         let cancel = CancellationToken::new();
         let trigger = cancel.clone();
 
-        let error = download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &cancel,
-            move |progress| {
-                if progress.received >= 4096 {
-                    trigger.cancel();
-                }
-            },
-        )
+        let error = download(&test_client(), &server.url(), &destination, &cancel, move |progress| {
+            if progress.received >= 4096 {
+                trigger.cancel();
+            }
+        })
         .await
         .unwrap_err();
 
@@ -1848,15 +1558,7 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&paths.etag).await.unwrap(), ETAG_V1);
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &server.model()).await;
 
@@ -1876,9 +1578,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
 
-        let error = download(&test_client(), &server.url(), &destination, &cancel, |_| {})
-            .await
-            .unwrap_err();
+        let error = download(&test_client(), &server.url(), &destination, &cancel, |_| {}).await.unwrap_err();
 
         assert_eq!(error.to_string(), "Cancelado");
         assert!(server.requests().is_empty());
@@ -1895,15 +1595,7 @@ mod tests {
 
         write_partial(&destination, &model[..2048], Some(ETAG_V1)).await;
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &model).await;
 
@@ -1922,15 +1614,8 @@ mod tests {
         let directory = TestDirectory::new().await;
         let destination = directory.destination();
 
-        let error = download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error =
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap_err();
 
         assert!(error.to_string().contains("intervalo"));
         assert_eq!(server.requests().len(), 2);
@@ -1948,15 +1633,8 @@ mod tests {
 
         write_partial(&destination, &model[..4096], Some(ETAG_V1)).await;
 
-        let error = download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error =
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap_err();
 
         assert!(error.to_string().contains("intervalo incorrecto"));
 
@@ -1972,15 +1650,7 @@ mod tests {
         let directory = TestDirectory::new().await;
         let destination = directory.destination();
 
-        download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &server.model()).await;
         assert_eq!(server.requests().len(), 3);
@@ -1992,22 +1662,12 @@ mod tests {
         let directory = TestDirectory::new().await;
         let destination = directory.destination();
 
-        let error = download(
-            &test_client(),
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error =
+            download(&test_client(), &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap_err();
 
         assert!(error.to_string().contains("reintentos"));
 
-        assert_eq!(
-            server.requests().len(),
-            MAX_RETRIES_WITHOUT_PROGRESS as usize + 1
-        );
+        assert_eq!(server.requests().len(), MAX_RETRIES_WITHOUT_PROGRESS as usize + 1);
 
         assert!(!destination.exists());
     }
@@ -2018,21 +1678,9 @@ mod tests {
         let directory = TestDirectory::new().await;
         let destination = directory.destination();
 
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(10))
-            .build()
-            .unwrap();
+        let client = Client::builder().no_proxy().timeout(Duration::from_millis(10)).build().unwrap();
 
-        download(
-            &client,
-            &server.url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&client, &server.url(), &destination, &CancellationToken::new(), |_| {}).await.unwrap();
 
         assert_downloaded(&destination, &server.model()).await;
         assert_eq!(server.requests().len(), 1);
@@ -2044,15 +1692,9 @@ mod tests {
         let directory = TestDirectory::new().await;
         let destination = directory.destination();
 
-        download(
-            &test_client(),
-            &server.redirect_url(),
-            &destination,
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        download(&test_client(), &server.redirect_url(), &destination, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
 
         assert_downloaded(&destination, &server.model()).await;
 
@@ -2067,32 +1709,17 @@ mod tests {
     #[test]
     fn file_name_decodes_utf8_and_ignores_url_parameters() {
         assert_eq!(
-            file_name(
-                "https://example.com/models/Mi%20modelo%20%F0%9F%A6%80.gguf?download=true#archivo"
-            )
-            .unwrap(),
+            file_name("https://example.com/models/Mi%20modelo%20%F0%9F%A6%80.gguf?download=true#archivo").unwrap(),
             "Mi modelo 🦀.gguf"
         );
 
-        assert_eq!(
-            file_name("https://example.com/Modelo%2BQ4_K_M.gguf").unwrap(),
-            "Modelo+Q4_K_M.gguf"
-        );
+        assert_eq!(file_name("https://example.com/Modelo%2BQ4_K_M.gguf").unwrap(), "Modelo+Q4_K_M.gguf");
 
-        assert_eq!(
-            file_name("https://example.com/Modelo+Q4.gguf").unwrap(),
-            "Modelo+Q4.gguf"
-        );
+        assert_eq!(file_name("https://example.com/Modelo+Q4.gguf").unwrap(), "Modelo+Q4.gguf");
 
-        assert_eq!(
-            file_name("https://example.com/modelo%2Egguf").unwrap(),
-            "modelo.gguf"
-        );
+        assert_eq!(file_name("https://example.com/modelo%2Egguf").unwrap(), "modelo.gguf");
 
-        assert_eq!(
-            file_name("https://example.com/modelo.GGUF").unwrap(),
-            "modelo.GGUF"
-        );
+        assert_eq!(file_name("https://example.com/modelo.GGUF").unwrap(), "modelo.GGUF");
     }
 
     #[test]
@@ -2165,16 +1792,7 @@ mod tests {
             assert!(is_strong_etag(&header), "{value}");
         }
 
-        for value in [
-            "W/\"abc\"",
-            "w/\"abc\"",
-            "abc",
-            "\"sin-cierre",
-            "sin-apertura\"",
-            "\"a b\"",
-            "\"a\"b\"",
-            "",
-        ] {
+        for value in ["W/\"abc\"", "w/\"abc\"", "abc", "\"sin-cierre", "sin-apertura\"", "\"a b\"", "\"a\"b\"", ""] {
             let header = HeaderValue::from_str(value).unwrap();
 
             assert!(!is_strong_etag(&header), "{value}");
@@ -2185,21 +1803,11 @@ mod tests {
     fn content_range_is_parsed_and_validated() {
         let mut headers = HeaderMap::new();
 
-        headers.insert(
-            CONTENT_RANGE,
-            HeaderValue::from_static("bytes 100-199/1000"),
-        );
+        headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 100-199/1000"));
 
         let range = parse_content_range(&headers).unwrap();
 
-        assert_eq!(
-            range,
-            ContentRange {
-                start: 100,
-                end: 199,
-                total: Some(1000),
-            }
-        );
+        assert_eq!(range, ContentRange { start: 100, end: 199, total: Some(1000) });
 
         assert_eq!(range.length().unwrap(), 100);
 
@@ -2248,20 +1856,8 @@ mod tests {
 
         assert_eq!(reports.len(), 2);
 
-        assert_eq!(
-            reports[0],
-            Progress {
-                received: 1,
-                total: Some(100),
-            }
-        );
+        assert_eq!(reports[0], Progress { received: 1, total: Some(100) });
 
-        assert_eq!(
-            reports[1],
-            Progress {
-                received: 100,
-                total: Some(100),
-            }
-        );
+        assert_eq!(reports[1], Progress { received: 100, total: Some(100) });
     }
 }

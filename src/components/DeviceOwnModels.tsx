@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { formatGigabytes } from "../lib/models";
 import type { DeviceCloudState, LocalModel, LocalModels } from "../lib/protocol";
 import { useStore } from "../store";
 import { Check } from "./icons";
+import { ModelSearch, phonePlace } from "./ModelSearch";
 import { InlineConfirmation } from "./SettingsFields";
 import { Button, Section, Spinner } from "./ui";
 
@@ -14,11 +15,21 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
   const answering = useStore((state) => state.brain.activeRuns.some((id) => id.startsWith("device-")));
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const downloads = useStore((state) => state.brain.downloads);
   const { device } = cloud.apple;
+  const place = useMemo(() => phonePlace(device), [device]);
   const blocked = busy || answering;
 
   // Al volver de otra app ya la actualiza `wake`, en la tienda.
   useEffect(() => void attempt(refreshDevice), [attempt, refreshDevice]);
+
+  // Al terminar o pararse una descarga cambia la lista.
+  const finished = local.pending.filter((item) => item.active && downloads[item.id]?.done).map((item) => item.id).join("\n");
+  const seen = useRef("");
+  useEffect(() => {
+    if (finished && finished !== seen.current) void attempt(refreshDevice);
+    seen.current = finished;
+  }, [finished, attempt, refreshDevice]);
 
   async function change(action: () => Promise<unknown>) {
     setBusy(true);
@@ -76,7 +87,7 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
   return (
     <Section
       title={`Modelos en este ${device}`}
-      hint={`Elige cualquier modelo GGUF que tengas en Archivos y funcionará dentro del ${device}, sin internet y sin tu ordenador. Nova lo usa donde está: no lo copia, no lo cambia ni lo borra.`}
+      hint={`Elige cualquier modelo GGUF que tengas en Archivos y funcionará dentro del ${device}, sin internet y sin tu ordenador. Nova lo usa donde está: no lo copia, no lo cambia ni lo borra. También puedes descargar otros desde aquí.`}
     >
       <p className="text-sm text-soft">
         {local.room > 0
@@ -88,6 +99,33 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
         <Button variant="ghost" disabled={blocked} onClick={addFile}>Añadir un archivo…</Button>
         <Button variant="ghost" disabled={busy} onClick={() => change(async () => {})}>Actualizar</Button>
       </div>
+      <ModelSearch place={place} onInstalled={refreshDevice} />
+      {local.pending.map((item) => {
+        const progress = downloads[item.id];
+        const live = item.active && progress && !progress.done ? progress.received : item.received;
+        const received = Math.min(live, item.size_bytes);
+        return (
+          <div key={item.id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
+            <p className="text-sm font-medium break-all">{item.name}</p>
+            <progress className="block h-2 w-full accent-accent" aria-label={`Descarga de ${item.name}`}
+              max={item.size_bytes} value={received} />
+            <p className="text-xs text-soft">
+              {formatGigabytes(received)} de {formatGigabytes(item.size_bytes)}
+              {item.active ? ` · ${Math.floor((received / item.size_bytes) * 100)} %. Deja Nova abierta.` : " · A medias"}
+            </p>
+            {!item.active && progress?.error && <p role="alert" className="text-sm break-words text-bad">{progress.error}</p>}
+            {item.active ? (
+              <Button onClick={() => attempt(() => api.devicePauseModel(item.id))}>Pausar</Button>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={busy} onClick={() => change(() => api.deviceResumeModel(item.id))}>Continuar</Button>
+                <InlineConfirmation label="Descartar" question="Se borrará lo que se ha descargado." confirmLabel="Borrar"
+                  disabled={busy} onConfirm={() => change(() => api.deviceDeleteModel(item.id))} />
+              </div>
+            )}
+          </div>
+        );
+      })}
       {local.sources.map((source) => (
         <div key={source.id} className="min-w-0 space-y-3 rounded-lg border border-line p-3">
           <p className="text-sm break-all">{source.name}</p>
@@ -95,7 +133,7 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
           {!source.problem && !source.models.length && (
             <p className="text-sm text-soft">
               {source.id === "nova"
-                ? "Los modelos GGUF que pongas en esta carpeta de Archivos aparecen aquí solos."
+                ? "Los modelos GGUF que pongas en esta carpeta de Archivos aparecen aquí solos. También los que descargues con el buscador."
                 : "Aún no hay modelos GGUF en esta carpeta."}
             </p>
           )}
@@ -111,6 +149,12 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
                     </p>
                   </div>
                   {action(model)}
+                  {model.own && (
+                    <InlineConfirmation label="Borrar"
+                      question={`Se borrará del ${device} y se liberarán ${formatGigabytes(model.size_bytes)}. Para recuperarlo habrá que descargarlo otra vez.`}
+                      confirmLabel="Borrar archivo" disabled={blocked}
+                      onConfirm={() => change(() => api.deviceDeleteModel(model.id))} />
+                  )}
                 </li>
               ))}
             </ul>

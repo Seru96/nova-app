@@ -200,6 +200,15 @@ impl DeviceChat {
             .context("no se pudo guardar en este dispositivo")
     }
 
+    /// Para avisar a la interfaz desde una tarea que sigue por su cuenta.
+    pub fn on_event(&self) -> Arc<dyn Fn(ServerEvent) + Send + Sync> {
+        let sink = Arc::clone(&self.sink);
+        Arc::new(move |event| match serde_json::to_value(event) {
+            Ok(event) => sink.event(event),
+            Err(error) => tracing::error!(%error, "evento sin enviar"),
+        })
+    }
+
     fn emit(&self, event: ServerEvent) {
         match serde_json::to_value(event) {
             Ok(event) => self.sink.event(event),

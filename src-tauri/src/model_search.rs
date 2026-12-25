@@ -35,9 +35,45 @@ pub struct Hardware {
     pub memory: Memory,
     /// Espacio libre donde se guardan los modelos.
     pub disk_free: u64,
+    /// Un iPhone o un iPad: solo texto, con el archivo entero en la memoria.
+    /// `memory.ram_total` es entonces lo que iOS deja ocupar a Nova.
+    #[serde(skip)]
+    pub phone: bool,
+}
+
+impl Hardware {
+    fn fit(&self, model: ModelSize) -> Fit {
+        if !self.phone {
+            return self.memory.fit(model);
+        }
+        // La conversación más corta y los cálculos. Lo exacto se mide con el archivo delante.
+        let needed = model.weights + GB + GB / 4;
+        if needed <= self.memory.ram_total {
+            Fit::Gpu
+        } else {
+            Fit::TooBig
+        }
+    }
+}
+
+/// Bloquea: consulta el disco.
+#[cfg(target_os = "ios")]
+pub fn disk_free(folder: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return 0 };
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: la ruta acaba en cero y `info` tiene el tamaño que espera la función.
+    let info = unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return 0;
+        }
+        info.assume_init()
+    };
+    u64::from(info.f_bavail) * info.f_frsize as u64
 }
 
 /// Bloquea: consulta los discos.
+#[cfg(not(target_os = "ios"))]
 pub fn disk_free(folder: &Path) -> u64 {
     // La carpeta puede no existir aún: vale el disco del que colgará.
     sysinfo::Disks::new_with_refreshed_list()
@@ -151,7 +187,9 @@ fn describe(model: HubModel, hardware: &Hardware) -> Option<Found> {
     let task = model.pipeline_tag.as_deref();
     let chats = matches!(
         task,
-        None | Some("text-generation" | "image-text-to-text" | "any-to-any" | "conversational" | "text2text-generation")
+        None | Some(
+            "text-generation" | "image-text-to-text" | "any-to-any" | "conversational" | "text2text-generation"
+        )
     );
     if restricted || !chats || !llama_support::can_chat(&architecture) {
         return None;
@@ -159,7 +197,7 @@ fn describe(model: HubModel, hardware: &Hardware) -> Option<Found> {
     let (author, name) = model.id.split_once('/')?;
     let mixture = is_mixture(name, &architecture);
     let parameters = gguf.total.filter(|total| is_plausible(*total, name));
-    let fit = parameters.and_then(|total| estimate(total, &architecture, hardware.memory));
+    let fit = parameters.and_then(|total| estimate(total, &architecture, hardware));
     Some(Found {
         name: display_name(name),
         author: author.to_string(),
@@ -190,11 +228,12 @@ fn is_plausible(total: u64, name: &str) -> bool {
 
 /// Con lo único que da la búsqueda: el número de parámetros. `None` si hay que
 /// abrir el modelo para saberlo.
-fn estimate(parameters: u64, architecture: &str, memory: Memory) -> Option<Fit> {
-    let fit = |hundredths: u64| memory.fit(ModelSize { weights: parameters / 100 * hundredths, ..ModelSize::default() });
+fn estimate(parameters: u64, architecture: &str, hardware: &Hardware) -> Option<Fit> {
+    let fit =
+        |hundredths: u64| hardware.fit(ModelSize { weights: parameters / 100 * hundredths, ..ModelSize::default() });
     // Bytes por parámetro: 0,6 con 4 bits y 0,35 con lo mínimo aceptable.
     match fit(60) {
-        Fit::TooBig if llama_support::DISK_TABLES.contains(&architecture) => None,
+        Fit::TooBig if !hardware.phone && llama_support::DISK_TABLES.contains(&architecture) => None,
         Fit::TooBig => Some(fit(35)),
         fit => Some(fit),
     }
@@ -323,6 +362,9 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
     url.set_query(Some("recursive=true"));
     let tree: Vec<TreeEntry> = get_json(http, url).await?;
     let (groups, mut projector) = group_files(tree);
+    if hardware.phone {
+        projector = None;
+    }
     // Todas las versiones comparten vocabulario y arquitectura. Se lee una de 4
     // bits, la más habitual, porque también da el peso de la tabla del disco.
     let sample = groups
@@ -360,13 +402,13 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
             let weights = total(&files);
             let size_bytes = weights + extra;
             // Con más bits la tabla puede pesar más: así la estimación es prudente.
-            let on_disk = if table > LAZY_TABLE { table.min(weights) } else { 0 };
+            let on_disk = if table > LAZY_TABLE && !hardware.phone { table.min(weights) } else { 0 };
             Variant {
                 id: files[0].path.clone(),
                 name,
                 size_bytes,
                 on_disk_bytes: on_disk,
-                fit: hardware.memory.fit(ModelSize { weights, on_disk, vision: extra }),
+                fit: hardware.fit(ModelSize { weights, on_disk, vision: extra }),
                 no_space: size_bytes + GB > hardware.disk_free,
                 recommended: false,
                 files,
@@ -412,7 +454,8 @@ fn group_files(tree: Vec<TreeEntry>) -> (BTreeMap<String, Vec<RemoteFile>>, Opti
             continue;
         }
         // Matrices de cuantización y borradores: no son el modelo.
-        if ["imatrix", "draft", "mtp-", "-mtp.", "dflash", "eagle", "lora"].iter().any(|word| file_name.contains(word)) {
+        if ["imatrix", "draft", "mtp-", "-mtp.", "dflash", "eagle", "lora"].iter().any(|word| file_name.contains(word))
+        {
             continue;
         }
         let stem = &file.path[..file.path.len() - ".gguf".len()];
@@ -622,9 +665,7 @@ pub mod testing {
                 file("Q8_0/Chat-4B-Q8_0-00001-of-00002.gguf", 1000),
                 file("Chat-4B-F16-00001-of-00002.gguf", 1000),
             ]))),
-            "Visor-4B-GGUF" => {
-                Ok(Json(json!([file("Visor-4B-Q4_K_M.gguf", 3 * gb), file("mmproj-F16.gguf", 4 * gb)])))
-            }
+            "Visor-4B-GGUF" => Ok(Json(json!([file("Visor-4B-Q4_K_M.gguf", 3 * gb), file("mmproj-F16.gguf", 4 * gb)]))),
             "Raro-GGUF" => Ok(Json(json!([file("Raro-Q4_K_M.gguf", 1000)]))),
             "Mezcla-60B-A3B-GGUF" => Ok(Json(json!([
                 file("Mezcla-60B-A3B-UD-Q8_K_XL.gguf", 60 * gb),
@@ -661,6 +702,7 @@ mod tests {
     const PC: Hardware = Hardware {
         memory: Memory { gpu_total: 8 * GB, gpu_free: 7 * GB, ram_total: 32 * GB, unified: false },
         disk_free: 100 * GB,
+        phone: false,
     };
 
     fn http() -> Client {
@@ -762,7 +804,7 @@ mod tests {
 
     #[test]
     fn estimates_only_reject_what_surely_does_not_fit() {
-        let fit = |billions: u64, architecture: &str| estimate(billions * 1_000_000_000, architecture, PC.memory);
+        let fit = |billions: u64, architecture: &str| estimate(billions * 1_000_000_000, architecture, &PC);
         assert_eq!(fit(4, "llama"), Some(Fit::Gpu));
         assert_eq!(fit(30, "llama"), Some(Fit::Shared));
         assert_eq!(fit(70, "llama"), Some(Fit::Shared));

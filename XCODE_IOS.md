@@ -152,9 +152,12 @@ siempre dentro del dispositivo. Nova no usa Siri ni los servidores de Apple.
 En **Ajustes → Modelos en este iPhone** (o iPad) puedes:
 
 - copiar archivos GGUF en **Archivos → En mi iPhone → Nova → Modelos**;
-- elegir una carpeta tuya de Archivos, o un solo archivo.
+- elegir una carpeta tuya de Archivos, o un solo archivo;
+- buscar un modelo en Hugging Face y descargarlo con Nova abierta. Una descarga
+  a medias se puede continuar otro día.
 
-Nova los usa donde están: no los copia, no los mueve ni los borra. Los que caben
+Tus archivos se usan donde están: Nova no los copia, no los mueve ni los borra.
+Solo borra, si se lo pides, los que ha descargado ella. Los que caben
 aparecen en el selector del chat; los demás explican por qué no. Todo ocurre
 dentro del dispositivo.
 

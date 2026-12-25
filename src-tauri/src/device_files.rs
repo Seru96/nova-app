@@ -24,7 +24,7 @@ struct FilesApp(AppHandle);
 
 pub fn open(app: &AppHandle, data_dir: &Path) -> Result<Arc<LocalModels>> {
     let (shelf, runner) = (Arc::new(FilesApp(app.clone())), Arc::new(Llama::start(left)?));
-    Ok(Arc::new(LocalModels::new(shelf, runner, data_dir.join("device-models.json"))))
+    Ok(Arc::new(LocalModels::new(shelf, runner, data_dir.join("device-models.json"))?))
 }
 
 impl FilesApp {
