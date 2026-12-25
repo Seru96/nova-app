@@ -536,6 +536,11 @@ impl DeviceChat {
     /// Lo que se le pide al modelo de imágenes, que entiende mejor el inglés.
     async fn picture_prompt(&self, request: DeviceRequest) -> String {
         let (run_id, asked) = (request.id.clone(), request.prompt.clone());
+        // También entiende el español: cargar un modelo propio solo compensa si hay que mirar lo anterior.
+        let engine = self.state().saved.selection.engine;
+        if engine == Engine::Local && request.history.is_empty() {
+            return asked;
+        }
         if !self.model.status().await.is_ok_and(|status| status.available) || self.stopped() {
             return asked;
         }
