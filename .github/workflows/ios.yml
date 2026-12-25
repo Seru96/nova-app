@@ -44,7 +44,7 @@ jobs:
         working-directory: src-tauri
         run: |
           TREE="$(cargo tree --target aarch64-apple-ios --edges normal --prefix none)"
-          if echo "$TREE" | grep -E '^(llama-cpp|axum|rusqlite|enigo|xcap|device_query) '; then
+          if echo "$TREE" | grep -E '^(axum|rusqlite|enigo|xcap|device_query) '; then
             echo "::error::Una dependencia de escritorio ha llegado a iOS"
             exit 1
           fi
@@ -52,3 +52,5 @@ jobs:
       - run: npm run ios:icons
       - name: Proyecto de Xcode compilado para iPhone y iPad (sin firma)
         run: npm run tauri -- ios build --debug --target aarch64 --no-sign --ci
+      - name: Tamaño de la app
+        run: find src-tauri/gen/apple/build -name '*.app' -maxdepth 6 -exec du -sh {} + -o -name '*.ipa' -exec du -sh {} + || true

@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "ios")]
 mod apple_model;
+#[cfg(target_os = "ios")]
+mod device_llama;
 pub mod chatgpt;
 pub mod client;
 pub mod cloud_engines;
@@ -804,6 +806,8 @@ pub fn run() {
             wake_connection,
             brain_request,
             brain_send,
+            #[cfg(target_os = "ios")]
+            device_llama::device_llama_probe,
             device_state,
             device_cloud_state,
             device_cloud_set_key,

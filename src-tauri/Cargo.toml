@@ -100,6 +100,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 tauri-plugin-device-model = { path = "device-model" }
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["protected"] }
+# La misma revisión que en el escritorio. Metal va incluido en iOS sin pedirlo.
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", default-features = false, features = ["common"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIInterface", "UIResponder", "UIView", "UIWindow"] }
 
 [dev-dependencies]
