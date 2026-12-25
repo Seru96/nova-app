@@ -1,6 +1,6 @@
 // Adaptado de DeskDive (MIT), 2320d68f77058261735b6211170a01c660d8c362.
 use super::*;
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_application_services::{AXError, AXUIElement as Ax, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize, Type};
 use std::ptr::NonNull;
@@ -28,6 +28,32 @@ pub(super) fn activate(id: Id) -> Result<()> {
 /// En Mac lo dice el propio elemento, al leerlo.
 pub(super) fn window_at(_: i32, _: i32) -> Option<Id> {
     None
+}
+/// Si el punto cae en una ventana de Nova o protegida, cuando el elemento no se deja leer.
+/// La lista va de delante atrás y no incluye la flecha de Nova, que no se puede capturar.
+pub(super) fn covered(x: i32, y: i32) -> Result<bool> {
+    for w in xcap::Window::all()? {
+        // Una ventana puede cerrarse mientras se recorre la lista.
+        let (Ok(pid), Ok(left), Ok(top), Ok(width), Ok(height)) = (w.pid(), w.x(), w.y(), w.width(), w.height()) else {
+            continue;
+        };
+        if !(Area { x: left, y: top, width, height }).contains(x, y) {
+            continue;
+        }
+        if pid == std::process::id()
+            || is_password_manager(&w.app_name().unwrap_or_default())
+            || is_password_manager(&w.title().unwrap_or_default())
+        {
+            return Ok(true);
+        }
+        // El Dock y otros accesorios ponen ventanas transparentes encima de todo.
+        let regular = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
+            .is_some_and(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
+        if regular {
+            break;
+        }
+    }
+    Ok(false)
 }
 pub(super) fn describe(_: Id) -> Result<(String, Area)> {
     bail!(AGAIN)

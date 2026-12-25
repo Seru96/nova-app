@@ -827,6 +827,8 @@ pub mod testing {
         pub mouse: Mutex<(i32, i32)>,
         pub controls: Mutex<elements::Elements>,
         pub secure: AtomicBool,
+        /// Como si el programa no contestara al leer un punto o el foco.
+        pub unreadable: AtomicBool,
         /// Como si macOS no diera permiso para ver la pantalla.
         pub denied: AtomicBool,
         pub(super) shade: Mutex<u8>,
@@ -869,9 +871,15 @@ pub mod testing {
             Ok(self.controls.lock().unwrap().clone())
         }
         fn at(&self, _: i32, _: i32) -> Result<Option<elements::Element>> {
+            if self.unreadable.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
             Ok(self.controls.lock().unwrap().items.first().cloned())
         }
         fn focused(&self) -> Result<Option<elements::Element>> {
+            if self.unreadable.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
             Ok(self.controls.lock().unwrap().items.first().cloned())
         }
         fn secure(&self) -> bool {

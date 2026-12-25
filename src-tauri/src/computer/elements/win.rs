@@ -29,6 +29,10 @@ pub(super) fn activate(id: Id) -> Result<()> {
 pub(super) fn window_at(x: i32, y: i32) -> Option<Id> {
     identity(unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }).ok()
 }
+/// Aquí ya lo ha comprobado `gate` con `window_at`.
+pub(super) fn covered(_: i32, _: i32) -> Result<bool> {
+    Ok(false)
+}
 /// Título y sitio de las ventanas que no salen en la lista, como los menús.
 pub(super) fn describe(id: Id) -> Result<(String, Area)> {
     let hwnd = HWND(id.1 as *mut _);

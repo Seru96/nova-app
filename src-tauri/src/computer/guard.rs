@@ -52,6 +52,12 @@ impl Request {
     }
 }
 
+/// Intro y espacio pulsan el control que tiene el foco.
+fn presses(action: &Action) -> bool {
+    matches!(action, Action::KeyCombo { keys, .. }
+        if matches!(safety::normalize_keys(keys).split('+').next_back(), Some("enter" | "space")))
+}
+
 fn judge(action: &Action, actual: Option<&Element>) -> Verdict {
     let original = safety::judge(action);
     let Some(e) = actual else { return original };
@@ -74,11 +80,7 @@ fn judge(action: &Action, actual: Option<&Element>) -> Verdict {
         Action::Click { .. } | Action::DoubleClick { .. } | Action::RightClick { .. } | Action::Drag { .. } => {
             safety::judge_target(name)
         }
-        Action::KeyCombo { keys, .. }
-            if matches!(safety::normalize_keys(keys).split('+').next_back(), Some("enter" | "space")) =>
-        {
-            safety::judge_target(name)
-        }
+        Action::KeyCombo { .. } if presses(action) => safety::judge_target(name),
         _ => Verdict::Allow,
     };
     match (&original, &actual) {
@@ -143,7 +145,25 @@ impl ComputerControl {
         }
         let end = if let Action::Drag { to_x, to_y, .. } = action { Some(area.to_screen(*to_x, *to_y)) } else { None };
         let destination = if end.is_some() { check(src, end, action)? } else { None };
+        if let (None, Some((x, y)), Action::TypeText { .. }) = (&actual, point, action) {
+            // Ahora no se deja leer, pero en la última lista era una contraseña.
+            if s.last.id == id && s.last.items.iter().any(|e| e.password && e.area.contains(x, y)) {
+                bail!("Nova no escribe contraseñas.")
+            }
+        }
         let mut decision = judge(action, actual.as_ref());
+        // Con visión decide lo que se ve en la captura. Sin ella nadie ha visto qué hay ahí.
+        if !s.vision && (actual.is_none() || (end.is_some() && destination.is_none())) {
+            match action {
+                Action::Move { .. } | Action::Scroll { .. } => {}
+                Action::KeyCombo { .. } if !presses(action) => {}
+                Action::KeyCombo { .. } if decision == Verdict::Allow => {
+                    decision = Verdict::Confirm("No puedo leer qué control se pulsaría")
+                }
+                Action::KeyCombo { .. } => {}
+                _ => bail!("No puedo leer qué hay ahí. Vuelve a mirar con «look»."),
+            }
+        }
         if let Verdict::Confirm(reason) = judge(action, destination.as_ref()) {
             decision = Verdict::Confirm(reason)
         }

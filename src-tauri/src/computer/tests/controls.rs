@@ -148,17 +148,12 @@ fn list_active_window() -> Result<()> {
     use elements::ElementSource;
     let start = std::time::Instant::now();
     let list = elements::Native.list(true)?;
-    println!(
-        "{} — {} · {:?} · {} elementos · incompleta={}",
-        list.app,
-        list.window,
-        start.elapsed(),
-        list.items.len(),
-        list.incomplete
-    );
-    for (i, e) in list.items.iter().enumerate() {
-        println!("{} {e:?}", i + 1)
+    // Sin nombres ni textos: es la pantalla de una persona.
+    let mut roles = std::collections::BTreeMap::new();
+    for e in &list.items {
+        *roles.entry(format!("{:?}", e.role)).or_insert(0) += 1;
     }
+    println!("{} controles en {:?} · incompleta={} · {roles:?}", list.items.len(), start.elapsed(), list.incomplete);
     Ok(())
 }
 
@@ -175,4 +170,30 @@ async fn unreadable_controls_work_as_before() {
     assert_eq!(j.asked.lock().unwrap().len(), 1);
     step(Action::TypeText { text: "hola".into(), target: "Buscar".into() }).await.unwrap();
     assert_eq!(d.log.lock().unwrap().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_controls_do_not_hide_what_is_known() {
+    let d = Arc::new(FakeDesktop::default());
+    let control = control(&d);
+    let (settings, run, j) = (settings(ComputerMode::Live), CancellationToken::new(), judge(false));
+    let step = |args, vision| {
+        let request = Request::parse(&args, vision, 16384).unwrap();
+        let (control, settings, run, j) = (&control, &settings, &run, &j);
+        async move { control.run_request(request, settings, "r", run, j).await }
+    };
+    d.controls.lock().unwrap().items.push(elements::Element { password: true, ..button("") });
+    step(json!({"action":"look"}), true).await.unwrap();
+    d.unreadable.store(true, Ordering::Relaxed);
+    // La lista ya decía que ahí hay una contraseña.
+    let write = json!({"action":"type_text","target":"Buscar","text":"hola","x":150,"y":280});
+    assert!(step(write, true).await.unwrap_err().to_string().contains("contraseñas"));
+    // Sin visión no se pulsa a ciegas, aunque el modelo diga que es inofensivo.
+    let click = json!({"action":"click","target":"Aceptar","x":150,"y":280});
+    assert!(step(click.clone(), false).await.unwrap_err().to_string().contains("No puedo leer"));
+    assert!(step(json!({"action":"key_combo","keys":"enter","target":"Aceptar"}), false).await.is_err());
+    assert_eq!(j.asked.lock().unwrap().len(), 1);
+    assert!(d.log.lock().unwrap().is_empty());
+    step(click, true).await.unwrap();
+    assert_eq!(d.log.lock().unwrap().len(), 1);
 }

@@ -63,9 +63,11 @@ impl Read {
                 (w.app_name()?, w.title()?)
             }
             None => {
+                // Un menú no sale en la lista, pero su programa sí.
+                let app = windows.iter().find(|w| w.pid().ok() == Some(target.0)).and_then(|w| w.app_name().ok());
                 let (title, bounds) = platform::describe(target)?;
                 self.bounds = bounds;
-                (String::new(), title)
+                (app.unwrap_or_default(), title)
             }
         };
         if is_password_manager(&app) || is_password_manager(&title) {
@@ -79,6 +81,7 @@ impl Read {
 
 pub struct Native;
 /// Un punto o el foco que no se dejan leer salen vacíos: decide lo que ya decidía antes.
+/// Lo que sí se sabe, que la ventana es de Nova o está protegida, se respeta igual.
 fn query(query: Query) -> Result<Elements> {
     static LIST: AtomicBool = AtomicBool::new(false);
     static POINT: AtomicBool = AtomicBool::new(false);
@@ -89,7 +92,12 @@ fn query(query: Query) -> Result<Elements> {
     let mut read = Read { query, end, output: output.clone(), bounds: Area { x: 0, y: 0, width: 0, height: 0 } };
     let id = read.gate()?;
     let copy = || output.lock().unwrap().clone();
-    let unread = || Elements { items: Vec::new(), ..copy() };
+    let unread = || {
+        if matches!(query, Query::At(x, y) if platform::covered(x, y)?) {
+            bail!("Nova no puede actuar sobre su propia ventana ni sobre una protegida.")
+        }
+        Ok(Elements { items: Vec::new(), ..copy() })
+    };
     if matches!(query, Query::Foreground) {
         return Ok(copy());
     }
@@ -97,7 +105,7 @@ fn query(query: Query) -> Result<Elements> {
         if list {
             bail!("Accesibilidad ocupada. Vuelve a mirar.")
         }
-        return Ok(unread());
+        return unread();
     }
     struct Slot(&'static AtomicBool);
     impl Drop for Slot {
@@ -119,7 +127,8 @@ fn query(query: Query) -> Result<Elements> {
     let mut out = copy();
     let complete = matches!(result, Ok(Ok(()))) && !out.incomplete;
     if !list {
-        return Ok(if complete { out } else { unread() });
+        let forbidden = out.items.iter().any(|e| e.own || e.password);
+        return if complete || forbidden { Ok(out) } else { unread() };
     }
     if let (Ok(Err(error)), true) = (result, out.items.is_empty()) {
         return Err(error);
