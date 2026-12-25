@@ -22,7 +22,17 @@ const RULES: &[Rule] = &[
         stems: &[
             "comprar", "compra ahora", "pagar", "pago", "pedido", "suscrib", "contratar", "donar",
             "transfer", "buy", "purchase", "checkout", "pay", "order", "subscribe", "donate",
-            "apple pay", "google pay", "bizum", "paypal",
+            "apple pay", "google pay", "bizum", "paypal", "finalizar compra", "finalizar la compra",
+            "completar compra", "completar la compra", "reservar", "book now", "prueba grat", "free trial",
+            "start trial",
+        ],
+    },
+    Rule {
+        reason: "Inicia sesión con tu cuenta",
+        stems: &[
+            "iniciar sesion", "inicia sesion", "log in", "login", "sign in", "continuar con google",
+            "continuar con apple", "continuar con facebook", "continuar con microsoft", "continue with google",
+            "continue with apple", "continue with facebook", "continue with microsoft",
         ],
     },
     Rule {
@@ -207,7 +217,7 @@ mod tests {
     fn sensitive_buttons_need_a_yes() {
         for target in [
             "botón Enviar", "Comprar ya", "Vaciar la papelera", "Pay now", "Delete file", "Sí, eliminar",
-            "Publicar entrada", "Realizar pedido", "Instalar",
+            "Publicar entrada", "Realizar pedido", "Instalar", "Finalizar compra", "Iniciar sesión", "Continuar con Google",
         ] {
             assert!(matches!(click(target), Verdict::Confirm(_)), "{target}");
         }

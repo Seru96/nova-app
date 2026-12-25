@@ -187,3 +187,26 @@ async fn long_pages_are_read_in_parts() {
     assert!((0..400).all(|n| all.contains(&format!("número {n} "))) && parts < 8, "{parts}");
     assert!(t.step(json!({"action":"more"})).await.unwrap_err().to_string().contains("No hay más"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn signing_in_always_asks() {
+    let t = Trial::new(ComputerMode::Live, false, "https://tienda.example/cuenta");
+    t.change(|items| {
+        items[2] = Element { password: true, role: Role::Field, name: String::new(), ..items[2].clone() };
+        items[4].name = "Continuar".into();
+        items[5] = Element { role: Role::Link, name: "Seguir".into(), ..items[5].clone() };
+    });
+    t.step(json!({"action":"look"})).await.unwrap();
+    // El navegador puede haber rellenado la contraseña: basta un botón, un enlace o Intro.
+    for args in [
+        json!({"action":"click","element":4}),
+        json!({"action":"click","element":5}),
+        json!({"action":"key_combo","keys":"enter","target":"Continuar"}),
+    ] {
+        assert!(t.step(args).await.is_err());
+    }
+    let asked = t.judge.asked.lock().unwrap().clone();
+    assert!(asked.len() == 3 && asked.iter().all(|text| text.contains("iniciar sesión")), "{asked:?}");
+    assert!(t.step(json!({"action":"type_text","element":2,"text":"x"})).await.is_err());
+    assert!(t.log().is_empty());
+}

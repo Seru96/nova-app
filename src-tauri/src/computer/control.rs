@@ -55,14 +55,15 @@ fn spot(source: &dyn ElementSource, e: &Element, screen: Area) -> Result<Option<
 }
 
 /// Las reglas de siempre, más lo que se sabe por ser una web.
-fn judge(action: &Action, e: &Element, pays: bool) -> Verdict {
+fn judge(action: &Action, e: &Element, caution: Option<&'static str>) -> Verdict {
     let verdict = guard::judge(action, Some(e));
     if !matches!(verdict, Verdict::Allow) || !matches!(action, Action::Click { .. } | Action::DoubleClick { .. }) {
         return verdict;
     }
-    match e.role {
-        Role::Button | Role::Other if pays => Verdict::Confirm("Estás en una página de pago"),
-        Role::Button | Role::Other if e.name.is_empty() => Verdict::Confirm("Ese botón no dice para qué sirve"),
+    match (e.role, caution) {
+        // Muchas webs hacen sus botones con enlaces.
+        (Role::Button | Role::Link | Role::Other, Some(reason)) => Verdict::Confirm(reason),
+        (Role::Button | Role::Other, None) if e.name.is_empty() => Verdict::Confirm("Ese botón no dice para qué sirve"),
         _ => Verdict::Allow,
     }
 }
@@ -86,7 +87,7 @@ impl ComputerControl {
         supervisor: &dyn Supervisor,
     ) -> Result<Action> {
         let page = s.page.as_ref().context(AGAIN)?;
-        let (id, pays) = (page.id, page.pays());
+        let (id, caution) = (page.id, page.caution());
         let known = page
             .control(n)
             .with_context(|| format!("No hay ningún [{n}] en la página. Usa un número de la última lista."))?
@@ -110,7 +111,7 @@ impl ComputerControl {
         if matches!(action, Action::TypeText { .. }) && !e.role.writable() {
             bail!("[{n}] {label} no es un campo de texto.");
         }
-        let verdict = judge(&action, &e, pays);
+        let verdict = judge(&action, &e, caution);
         if let Verdict::Deny(reason) = verdict {
             bail!("{reason}.");
         }

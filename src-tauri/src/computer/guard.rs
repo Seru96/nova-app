@@ -179,8 +179,10 @@ impl ComputerControl {
             decision = Verdict::Confirm(reason)
         }
         let commits = presses(action) || matches!(action, Action::Click { .. } | Action::DoubleClick { .. });
-        if decision == Verdict::Allow && commits && s.page.as_ref().is_some_and(|page| page.pays()) {
-            decision = Verdict::Confirm("Estás en una página de pago");
+        if let (Verdict::Allow, true, Some(reason)) =
+            (&decision, commits, s.page.as_ref().and_then(|page| page.caution()))
+        {
+            decision = Verdict::Confirm(reason);
         }
         if let Verdict::Confirm(reason) = decision {
             if !Grant::take(&mut s.grant, action, id, actual.as_ref(), destination.as_ref()) {
