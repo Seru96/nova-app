@@ -31,7 +31,7 @@ recibe la conversación sin adjuntos. Las claves se guardan en el llavero.
 En **Ajustes → Modelos en este iPhone** elige un archivo GGUF o una carpeta de la
 app Archivos. Nova dice cuáles caben en la memoria y los ejecuta dentro del
 dispositivo, sin internet y sin el ordenador. No los copia ni los borra. También
-busca y descarga otros. Solo
+sugiere modelos ligeros, y busca y descarga otros con un filtro por tamaño. Solo
 admite texto y se para al salir de la app. Más en [XCODE_IOS.md](XCODE_IOS.md).
 
 ## Instalar

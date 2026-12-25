@@ -21,6 +21,7 @@ import type {
   ModelFolder,
   ModelDetails,
   ModelInfo,
+  ModelRange,
   ModelSearch,
   ModelSort,
   PairingInfo,
@@ -96,7 +97,8 @@ export const api = {
   deviceImagesInstall: () => invoke<void>("device_images_install"),
   deviceImagesPause: () => invoke<void>("device_images_pause"),
   deviceImagesDelete: () => invoke<void>("device_images_delete"),
-  deviceSearchModels: (text: string, sort: ModelSort) => invoke<ModelSearch>("device_models_search", { text, sort }),
+  deviceSearchModels: (text: string, sort: ModelSort, range: ModelRange) =>
+    invoke<ModelSearch>("device_models_search", { text, sort, range }),
   deviceModelDetails: (repo: string) => invoke<ModelDetails>("device_models_details", { repo }),
   deviceInstallModel: (repo: string, variant: string) => invoke<void>("device_models_install", { repo, variant }),
   deviceResumeModel: (id: string) => invoke<void>("device_models_resume", { id }),
@@ -152,8 +154,11 @@ export const api = {
   pauseImages: () => request<void>("DELETE", "images/local"),
   deleteImages: () => request<void>("DELETE", "images/local/files"),
   models: () => request<ModelInfo[]>("GET", "models"),
-  searchModels: (text: string, sort: ModelSort) =>
-    request<ModelSearch>("GET", `models/search?${new URLSearchParams({ text, sort })}`),
+  searchModels: (text: string, sort: ModelSort, range: ModelRange) => {
+    const query = new URLSearchParams({ text, sort });
+    for (const [name, value] of Object.entries(range)) query.set(name, String(value));
+    return request<ModelSearch>("GET", `models/search?${query}`);
+  },
   modelDetails: (repo: string) => request<ModelDetails>("GET", `models/details?${new URLSearchParams({ repo })}`),
   installFoundModel: (repo: string, variant: string) => request<{ id: string }>("POST", "models", { repo, variant }),
   installModel: (id: string) => request<void>("POST", `models/${id}`),

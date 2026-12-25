@@ -2,7 +2,7 @@
 
 use crate::brain::Brain;
 use crate::downloads;
-use crate::model_search::{self, Details, Hardware, SearchReply, Sort, Variant, HUB};
+use crate::model_search::{self, Details, Hardware, Range, SearchReply, Sort, Variant, HUB};
 use crate::model_files::Headers;
 use crate::protocol::*;
 use anyhow::{bail, Context, Result};
@@ -241,8 +241,8 @@ impl Models {
         Ok(Hardware { memory, disk_free, phone: false })
     }
 
-    pub async fn search(&self, text: &str, sort: Sort) -> Result<SearchReply> {
-        model_search::search(&self.brain.http, &self.hub, text, sort, self.hardware().await?).await
+    pub async fn search(&self, text: &str, sort: Sort, range: Range) -> Result<SearchReply> {
+        model_search::search(&self.brain.http, &self.hub, text, sort, range, self.hardware().await?).await
     }
 
     pub async fn details(&self, repo: &str) -> Result<Details> {

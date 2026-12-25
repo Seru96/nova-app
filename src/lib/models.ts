@@ -1,4 +1,4 @@
-import type { ModelFit } from "./protocol";
+import type { ModelFit, ModelRange } from "./protocol";
 
 const oneDecimal = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
 const whole = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 });
@@ -7,6 +7,31 @@ export function formatGigabytes(bytes: number): string {
   const gigabytes = bytes / 1024 ** 3;
   return `${(gigabytes < 20 ? oneDecimal : whole).format(gigabytes)} GB`;
 }
+
+/** Lo que ocupa un modelo con 4 bits por parámetro, la versión más habitual. */
+export function usualSize(parameters: number): number {
+  return parameters * 0.6;
+}
+
+export interface SizeFilter {
+  label: string;
+  range: ModelRange;
+}
+
+const billion = 1e9;
+
+function sizeFilters(light: number, medium: number): SizeFilter[] {
+  const size = (billions: number) => formatGigabytes(usualSize(billions * billion));
+  return [
+    { label: "Cualquier tamaño", range: {} },
+    { label: `Ligeros: hasta ${size(light)}`, range: { max: light * billion } },
+    { label: `Medianos: de ${size(light)} a ${size(medium)}`, range: { min: light * billion, max: medium * billion } },
+    { label: `Grandes: más de ${size(medium)}`, range: { min: medium * billion } },
+  ];
+}
+
+export const phoneSizes = sizeFilters(2, 5);
+export const computerSizes = sizeFilters(8, 30);
 
 export function parameterText(count: number): string {
   // En español, «billion» son mil millones.

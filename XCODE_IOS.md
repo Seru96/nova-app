@@ -156,7 +156,9 @@ En **Ajustes → Modelos en este iPhone** (o iPad) puedes:
 
 - copiar archivos GGUF en **Archivos → En mi iPhone → Nova → Modelos**;
 - elegir una carpeta tuya de Archivos, o un solo archivo;
-- buscar un modelo en Hugging Face y descargarlo con Nova abierta. Una descarga
+- descargar uno de los **Ligeros para empezar** (de 0,5 a 2,7 GB) con un toque;
+- buscar un modelo en Hugging Face, filtrar por tamaño y descargarlo con Nova
+  abierta. Solo salen los que caben en el dispositivo. Una descarga
   a medias se puede continuar otro día.
 
 Tus archivos se usan donde están: Nova no los copia, no los mueve ni los borra.

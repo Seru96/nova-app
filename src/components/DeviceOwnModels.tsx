@@ -99,7 +99,23 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
         <Button variant="ghost" disabled={blocked} onClick={addFile}>Añadir un archivo…</Button>
         <Button variant="ghost" disabled={busy} onClick={() => change(async () => {})}>Actualizar</Button>
       </div>
-      <ModelSearch place={place} onInstalled={refreshDevice} />
+      {local.light.length > 0 && (
+        <div className="min-w-0 rounded-lg border border-line p-3">
+          <h3 className="text-sm font-semibold text-ink">Ligeros para empezar</h3>
+          <ul className="divide-y divide-line">
+            {local.light.map((model) => (
+              <li key={model.repo} className="flex min-w-0 items-center gap-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">{model.name}</p>
+                  <p className="text-xs leading-5 text-soft">{formatGigabytes(model.size_bytes)} · {model.description}</p>
+                </div>
+                <Button aria-label={`Descargar ${model.name}`} disabled={busy}
+                  onClick={() => change(() => api.deviceInstallModel(model.repo, model.variant))}>Descargar</Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {local.pending.map((item) => {
         const progress = downloads[item.id];
         const live = item.active && progress && !progress.done ? progress.received : item.received;
@@ -126,6 +142,7 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
           </div>
         );
       })}
+      <ModelSearch place={place} onInstalled={refreshDevice} />
       {local.sources.map((source) => (
         <div key={source.id} className="min-w-0 space-y-3 rounded-lg border border-line p-3">
           <p className="text-sm break-all">{source.name}</p>
