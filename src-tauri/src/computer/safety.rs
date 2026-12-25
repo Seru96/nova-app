@@ -58,6 +58,16 @@ const CARD_TERMS: &[&str] = &[
     "debit card", "security code", "iban",
 ];
 
+/// Lo que Nova no pregunta: ni el modelo ni el historial deben tener esos datos.
+pub fn asks_secret(question: &str) -> bool {
+    const SECRETS: &[&str] = &[
+        "numero de tarjeta", "numero de la tarjeta", "numero de tu tarjeta", "datos de la tarjeta", "datos de tu tarjeta",
+        "card number", "card details", "cvv", "cvc", "tu contrasena", "your password",
+    ];
+    let question = fold(question);
+    SECRETS.iter().any(|term| has_word(&question, term))
+}
+
 /// Un campo para los datos de una tarjeta o de una cuenta.
 pub(super) fn is_card(name: &str) -> bool {
     let name = fold(name);
@@ -235,5 +245,7 @@ mod tests {
         assert!(matches!(typing("x", "campo Contraseña"), Verdict::Deny(_)));
         assert!(matches!(typing("hola\n", "chat"), Verdict::Confirm(_)));
         assert_eq!(typing("hola", "opinión"), Verdict::Allow);
+        assert!(asks_secret("¿Cuál es tu número de tarjeta para pagar?") && asks_secret("¿Cuál es tu contraseña?"));
+        assert!(!asks_secret("¿Cuál es tu código postal?") && !asks_secret("¿Pagas con tarjeta de crédito?"));
     }
 }

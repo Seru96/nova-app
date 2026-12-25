@@ -866,6 +866,12 @@ impl Executor {
         match decision.action.as_str() {
             "ask_user" => {
                 let question = text_arg(&decision.args, "question")?;
+                if crate::computer::safety::asks_secret(&question) {
+                    bail!(
+                        "Nova no pide contraseñas ni datos de tarjetas. Si solo falta eso, termina con finish y di al \
+                         usuario que siga él desde ahí."
+                    );
+                }
                 let options = decision.args["options"]
                     .as_array()
                     .into_iter()

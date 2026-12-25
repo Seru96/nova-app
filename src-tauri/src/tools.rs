@@ -21,7 +21,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -179,7 +179,7 @@ Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre 
 {\"action\":\"drag\",\"x\":0,\"y\":0,\"to_x\":0,\"to_y\":0,\"target\":\"qué\"}, {\"action\":\"move\",\"x\":0,\"y\":0}, \
 {\"action\":\"wait\",\"seconds\":2}. Si lo de delante es una web, recibes la página \
 entera como texto, también lo que no cabe en la pantalla, con un número en cada cosa que se puede usar: [12] botón «Continuar». \
-Usa siempre ese número, sin coordenadas: {\"action\":\"click\",\"element\":12}. No hace falta desplazarse: {\"action\":\"find\",\"text\":\"32 GB\"} \
+Usa siempre ese número, sin coordenadas: {\"action\":\"click\",\"element\":12}, {\"action\":\"type_text\",\"element\":7,\"text\":\"Madrid\"}. No hace falta desplazarse: {\"action\":\"find\",\"text\":\"32 GB\"} \
 busca en toda la página y {\"action\":\"more\"} sigue leyendo. Lo marcado como (elegido) ya está hecho; si algo está \
 (desactivado), falta elegir otra cosa antes. Una tienda suele pedir primero el producto y, en las páginas siguientes, la memoria, \
 el color y lo demás: sigue adelante antes de decir que algo no existe. Si te obliga a elegir algo que el usuario no ha dicho, \
@@ -202,6 +202,8 @@ pub struct Toolbox {
     screen_only: bool,
     computer: ComputerMode,
     cloud: tokio::sync::Mutex<screen_cloud::Decisions>,
+    /// Ya ha mirado la pantalla en este encargo.
+    looked: AtomicBool,
     /// Si deja usar el ratón en este encargo aunque Ajustes diga simulación.
     control: tokio::sync::Mutex<Option<bool>>,
     pub(crate) screen: std::sync::OnceLock<crate::computer::ScreenModel>,
@@ -233,6 +235,7 @@ impl Toolbox {
             computer,
             screen_only: false,
             cloud: Default::default(),
+            looked: Default::default(),
             control: Default::default(),
             screen: Default::default(),
             mcp,
@@ -335,6 +338,12 @@ impl Toolbox {
     pub async fn run(&self, name: &str, args: &Value, context: &ToolContext<'_>) -> Result<ToolOutput> {
         if self.screen_only && !self.on_screen(name, args) {
             bail!("Para este encargo usa solo computer, y open para ir a una página o a una aplicación.");
+        }
+        if name == "computer" {
+            self.looked.store(true, Ordering::Relaxed);
+        } else if self.screen_only && !self.looked.load(Ordering::Relaxed) {
+            // Abrir otra cosa taparía justo lo que el usuario quería enseñarle.
+            bail!("Mira primero con computer y {{\"action\":\"look\"}} qué tiene delante el usuario.");
         }
         let text = match name {
             "start_chats" | "read_chat" | "project_note" => context.project_tool(name, args).await?,
@@ -2356,6 +2365,7 @@ mod tests {
             computer: ComputerMode::Off,
             screen_only: false,
             cloud: Default::default(),
+            looked: Default::default(),
             control: Default::default(),
             screen: Default::default(),
             mcp: Vec::new(),

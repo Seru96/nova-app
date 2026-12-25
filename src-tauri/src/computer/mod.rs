@@ -503,6 +503,11 @@ impl ComputerControl {
                 }
                 return Ok(observation);
             }
+            // De una web el modelo no recibe imagen: unas coordenadas serían inventadas.
+            let blind = request.field.is_some() || action.point().is_some();
+            if session.page.is_some() && blind && !matches!(action, Action::Scroll { .. }) {
+                bail!("En esta web usa «element» con el número de la lista, no coordenadas. No he hecho nada.");
+            }
             let selected = match request.number {
                 Some(n) => Some(self.resolve(session, n, area, settings.hide_password_managers).await?),
                 None => None,
@@ -913,6 +918,14 @@ impl ComputerControl {
                     None => text,
                 }
             }
+        };
+        let text = if page.pays() {
+            format!(
+                "Estás en la página donde se paga. Si el encargo era llegar hasta aquí, termina ya con finish y di al \
+                 usuario que siga él. No pidas ni escribas datos de tarjetas.\n{text}"
+            )
+        } else {
+            text
         };
         session.page = Some(page);
         Ok(Some(text))
