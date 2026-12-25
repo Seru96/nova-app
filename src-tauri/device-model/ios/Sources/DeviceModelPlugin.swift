@@ -88,6 +88,10 @@ final class DeviceModelPlugin: Plugin, SFSafariViewControllerDelegate {
     }
   }
 
+  @objc public func scanCode(_ invoke: Invoke) {
+    Task { @MainActor in CodeScanner.present(invoke) }
+  }
+
   private var running: [String: Task<Void, Never>] = [:]
   private let lock = NSLock()
 

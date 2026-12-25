@@ -5,6 +5,7 @@ import { ArtifactPanel } from "./components/Artifact";
 import { ProjectPanel, ProjectTabs, Projects, ProjectHeader } from "./components/Projects";
 import { Chat } from "./components/Chat";
 import { Pairing } from "./components/Pairing";
+import { PairRequest } from "./components/PairingCode";
 import { Proactive } from "./components/Proactive";
 import { DeviceSettings, SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
@@ -41,6 +42,7 @@ export function App() {
   return (
     <>
       {connection === "connecting" || connection === "connected" || connection === "reconnecting" || (connection && alone) ? <Workspace /> : <Pairing />}
+      <PairRequest />
       <Toasts />
     </>
   );

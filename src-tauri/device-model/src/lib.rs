@@ -49,6 +49,12 @@ impl<R: Runtime> DeviceModel<R> {
         Ok(())
     }
 
+    /// Abre la cámara y devuelve el código QR de Nova, o nada si el usuario la cierra.
+    pub async fn scan_code(&self) -> Result<Option<String>> {
+        let reply: Value = self.0.run_mobile_plugin_async("scanCode", json!({})).await.map_err(shown)?;
+        Ok(reply["link"].as_str().map(str::to_string))
+    }
+
     pub async fn status(&self) -> Result<Value> {
         self.0.run_mobile_plugin_async("status", json!({})).await.map_err(shown)
     }

@@ -121,8 +121,11 @@ puedes aprobar una respuesta. Se configuran en **Ajustes → Avisos**.
 
 ## Conectar el iPhone
 
-1. En el ordenador, abre **Ajustes → Este dispositivo** y copia la dirección y el token.
-2. Con Tailscale activo en el iPhone, abre Nova y escríbelos.
+1. En el ordenador, abre **Ajustes → Este dispositivo** y pulsa **Mostrar código QR**.
+2. En el iPhone, abre Nova y pulsa **Escanear código QR**. Los dos equipos tienen que estar en la misma Wi-Fi o en Tailscale.
+
+El código sirve una vez y caduca a los cinco minutos. Si no puedes usar la cámara,
+copia la dirección y el token del mismo apartado.
 
 El token queda en el llavero del iPhone. Si lo cambias en el ordenador, todos
 los dispositivos tienen que volver a vincularse.

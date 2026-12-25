@@ -57,6 +57,8 @@ interface Store {
   /** Ajustes debe abrirse en el buscador de modelos. */
   /** Abre el buscador de modelos del ordenador o el de este dispositivo. */
   findingModels: "computer" | "device" | null;
+  /** Enlace para vincular un ordenador, pendiente de que el usuario acepte. */
+  pairLink: string | null;
   toasts: Toast[];
 
   start: () => Promise<() => void>;
@@ -219,6 +221,10 @@ export const useStore = create<Store>((set, get) => {
 
   const followLink = async () => {
     const link = await api.takeLink();
+    if (link?.startsWith("nova://pair?")) {
+      if (!get().info?.can_host) set({ pairLink: link });
+      return;
+    }
     const match = link?.match(/^nova:\/\/(alert|conversation)\/([\w-]+)/);
     if (!match) return;
     if (match[1] === "alert") get().navigate(() => set({ view: "proactive", highlightedAlert: match[2]! }));
@@ -253,6 +259,7 @@ export const useStore = create<Store>((set, get) => {
     screen: false,
     screenAsked: false,
     findingModels: null,
+    pairLink: null,
     toasts: [],
 
     start: async () => {

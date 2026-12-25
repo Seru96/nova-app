@@ -51,10 +51,10 @@ de NVIDIA, AMD o Intel.
 
 1. Abre Nova en el ordenador y elige **Este ordenador**.
 2. En **Ajustes → Modelo**, instala un modelo local o añade una clave de Claude, OpenAI o Gemini.
-3. Para usarla en el móvil, copia la dirección y el token de **Ajustes → Este dispositivo**.
+3. Para usarla en el móvil, pulsa **Mostrar código QR** en **Ajustes → Este dispositivo** del ordenador y escanéalo con Nova en el iPhone o el iPad.
 
-Para añadir un segundo equipo, pulsa el nombre del actual al pie del menú y elige **Añadir equipo**.
-Copia la dirección y el token del segundo ordenador desde **Ajustes → Este dispositivo**. En el mismo menú puedes cambiar de equipo, incluso si el actual está apagado.
+Para añadir un segundo equipo, pulsa el nombre del actual al pie del menú y escanea el código QR del segundo ordenador.
+También puedes copiar a mano la dirección y el token, desde **Ajustes → Este dispositivo**. En el mismo menú puedes cambiar de equipo, incluso si el actual está apagado.
 
 ### Proyectos
 Cada proyecto tiene un chat general, donde pides las cosas. Nova reparte lo que haga falta en hilos y, cuando acaban, responde en ese chat con el resultado. Los hilos comparten la meta, las instrucciones, los apuntes y los archivos.

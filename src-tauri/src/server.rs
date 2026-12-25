@@ -13,10 +13,11 @@ use crate::own_models;
 use crate::model_search::Sort;
 use crate::models::Models;
 use crate::office::Format;
+use crate::pairing::{Invitation, PairingCodes};
 use crate::protocol::*;
 use crate::secrets::Secrets;
 use crate::settings::{ServerSettings, Settings};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -57,7 +58,7 @@ pub fn same_secret(expected: &str, given: &str) -> bool {
     expected.iter().zip(given.iter()).fold(0_u8, |difference, (a, b)| difference | (a ^ b)) == 0
 }
 
-fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
@@ -65,6 +66,7 @@ pub struct Server {
     pub brain: Arc<Brain>,
     pub bridge: Arc<Bridge>,
     pub models: Arc<Models>,
+    pub pairing: PairingCodes,
     token: watch::Sender<String>,
     /// Direcciones en las que se está escuchando.
     listening: watch::Sender<Vec<SocketAddr>>,
@@ -77,6 +79,7 @@ impl Server {
             brain,
             bridge,
             models,
+            pairing: PairingCodes::default(),
             token: watch::Sender::new(token),
             listening: watch::Sender::new(Vec::new()),
         }))
@@ -96,6 +99,20 @@ impl Server {
 
     pub fn addresses(&self) -> Vec<SocketAddr> {
         self.listening.borrow().clone()
+    }
+
+    /// Lo que va en el código QR, con una clave nueva. Tailscale va primero: sirve
+    /// también fuera de casa.
+    pub async fn invite(&self) -> Result<Invitation> {
+        let mut listening = self.listening.subscribe();
+        // Recién activada la red local, tarda un instante en abrirse.
+        let ready = listening.wait_for(|known| !reachable(known).is_empty());
+        let addresses = match tokio::time::timeout(Duration::from_secs(3), ready).await {
+            Ok(Ok(known)) => reachable(&known),
+            _ => bail!("Nova no está abierta a otros dispositivos. Comprueba que este ordenador tiene red."),
+        };
+        let name = crate::brain::node_name(&self.brain.settings());
+        Ok(Invitation { name, code: self.pairing.issue(), addresses })
     }
 
     /// Mantiene abiertas las direcciones que piden los ajustes.
@@ -211,6 +228,12 @@ fn wanted_addresses(settings: &ServerSettings) -> Vec<SocketAddr> {
     addresses.into_iter().map(|ip| SocketAddr::new(ip, settings.port)).collect()
 }
 
+fn reachable(listening: &[SocketAddr]) -> Vec<SocketAddr> {
+    let mut found: Vec<_> = listening.iter().copied().filter(|a| a.is_ipv4() && !a.ip().is_loopback()).collect();
+    found.sort_by_key(|address| !is_tailscale(address.ip()));
+    found
+}
+
 /// Dirección que puede abrir el móvil, si la hay.
 pub fn public_url(settings: &ServerSettings) -> Option<String> {
     let tailscale = tailscale_address().filter(|_| settings.expose_tailscale);
@@ -275,6 +298,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/watcher/run", post(run_watcher))
         .route("/computer/preview", post(preview_screen))
         .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&server), authorize))
+        // Sin token: es donde el móvil lo consigue con la clave del código QR.
+        .route("/pair", post(pair))
         .layer(DefaultBodyLimit::max(2_000_000));
     Router::new()
         .nest("/api/v1", api)
@@ -295,6 +320,19 @@ async fn authorize(State(server): App, headers: HeaderMap, request: Request, nex
     // Frena los intentos de adivinar el token.
     tokio::time::sleep(Duration::from_millis(400)).await;
     ApiError(StatusCode::UNAUTHORIZED, "Token no válido.".into()).into_response()
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+}
+
+async fn pair(State(server): App, Json(request): Json<PairRequest>) -> Api<Json<Value>> {
+    if !server.pairing.redeem(&request.code) {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        return Err(ApiError(StatusCode::FORBIDDEN, "Ese código QR ha caducado o ya se ha usado.".into()));
+    }
+    Ok(Json(json!({ "token": server.token() })))
 }
 
 async fn status(State(server): App) -> Json<Value> {
@@ -1066,6 +1104,43 @@ mod tests {
         assert_eq!(page.status(), 404);
         let page = http.get(format!("{url}/open/{}", new_id())).send().await.unwrap().text().await.unwrap();
         assert!(page.contains("nova://alert/"));
+    }
+
+    #[tokio::test]
+    async fn a_phone_pairs_once_with_the_code() {
+        let test = TestBrain::new(&[]);
+        let (server, url) = start(&test).await;
+        let invitation = Invitation {
+            name: "Mac".into(),
+            code: server.pairing.issue(),
+            // La primera no contesta: tiene que usar la otra.
+            addresses: vec!["127.0.0.1:9".parse().unwrap(), url.trim_start_matches("http://").parse().unwrap()],
+        };
+        let phone = crate::client::computer_tests::fixture();
+        phone.client.pair(&invitation.link()).await.unwrap();
+        let id = crate::client::computer_tests::connected(&phone.client).await;
+        let profile = phone.client.profile().unwrap();
+        assert_eq!(profile.computers.len(), 1);
+        assert_eq!(profile.find(&id).unwrap().url, format!("{url}/"));
+
+        let error = phone.client.pair(&invitation.link()).await.unwrap_err().to_string();
+        assert!(error.contains("ya se ha usado"), "{error}");
+        assert_eq!(phone.client.connected_id().unwrap(), id, "la conexión que había sigue");
+
+        // Con el token cambiado, escanear otra vez arregla el mismo equipo.
+        server.rotate_token().unwrap();
+        let again = Invitation { code: server.pairing.issue(), ..invitation };
+        phone.client.pair(&again.link()).await.unwrap();
+        let profile = phone.client.profile().unwrap();
+        assert_eq!(profile.computers.len(), 1);
+        assert_eq!(profile.selected.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn the_code_offers_tailscale_first_and_never_localhost() {
+        let known = ["127.0.0.1:1", "192.168.1.2:1", "100.90.1.2:1", "[fd7a:115c:a1e0::1]:1"];
+        let known: Vec<SocketAddr> = known.iter().map(|address| address.parse().unwrap()).collect();
+        assert_eq!(reachable(&known), [known[2], known[1]]);
     }
 
     #[tokio::test]
