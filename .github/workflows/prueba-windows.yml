@@ -1,0 +1,65 @@
+name: Prueba de Windows
+
+# Compila el instalador de Windows sin crear ni tocar ninguna release: queda como
+# archivo de esta ejecución. Vive solo en la rama de prueba.
+on:
+  push:
+    branches: [claude/prueba-windows-0.2.4]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CODIGO: 55563c0b213631f97f83a9a4ad5c1b4c2ec35003
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CODIGO }}
+          persist-credentials: false
+      # Las mismas rutas cortas y herramientas que en «Instaladores».
+      - name: Rutas cortas
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          echo "CARGO_HOME=C:/c" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=C:/t" >> "$GITHUB_ENV"
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: x86_64-pc-windows-msvc
+      - name: SDK de Vulkan
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          github_token: ${{ github.token }}
+          cache: true
+          stripdown: true
+      - name: Entorno de MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: npm ci
+      - run: npm run tauri -- build --target x86_64-pc-windows-msvc --features gpu-vulkan --bundles nsis --ci
+      - name: Huella del instalador
+        shell: bash
+        run: sha256sum C:/t/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nova_0.2.4_Windows_prueba_55563c0
+          path: C:/t/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
