@@ -42,6 +42,7 @@ enum Job {
 struct Shared {
     state: EngineState,
     error: Option<String>,
+    cpu_notice: Option<String>,
     memory: Option<Memory>,
 }
 
@@ -85,11 +86,13 @@ impl LocalEngine {
         let worker_vision = Arc::clone(&vision);
         std::thread::Builder::new().name("nova-llm".into()).spawn(move || {
             let measured = Arc::clone(&worker_shared);
+            let noticed = Arc::clone(&worker_shared);
             worker::run(
                 inbox,
                 worker_settings,
                 worker_vision,
                 move |memory| measured.lock().unwrap().memory = Some(memory),
+                move |notice| noticed.lock().unwrap().cpu_notice = notice,
                 move |state, error| {
                     let mut shared = worker_shared.lock().unwrap();
                     shared.state = state;
@@ -199,7 +202,9 @@ impl LocalModel for LocalEngine {
             state,
             engine: self.name(),
             vision: self.supports_vision(),
-            detail: shared.error.clone().or(vision_problem),
+            // También en `detail`: es lo que enseña un móvil sin actualizar.
+            detail: shared.error.clone().or(shared.cpu_notice.clone()).or(vision_problem),
+            cpu_notice: shared.cpu_notice.clone(),
         }
     }
 }
@@ -213,6 +218,7 @@ mod worker {
         _settings: Arc<RwLock<Settings>>,
         _vision: Arc<Mutex<VisionCheck>>,
         _measured: impl Fn(Memory),
+        _noticed: impl Fn(Option<String>),
         _status: impl Fn(EngineState, Option<String>),
     ) {
         let missing = || anyhow!("Esta versión de Nova se compiló sin inferencia local.");
@@ -247,10 +253,10 @@ mod worker {
     use llama_cpp_2::model::params::LlamaModelParams;
     use llama_cpp_2::model::LlamaModel;
     use llama_cpp_2::mtmd::{
-        mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
+        mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdEvalError, MtmdInputText,
     };
     use llama_cpp_2::sampling::LlamaSampler;
-    use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
+    use llama_cpp_2::{list_llama_ggml_backend_devices, DecodeError, LlamaBackendDeviceType};
     use std::ffi::CString;
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
@@ -278,11 +284,73 @@ mod worker {
         // `vision` apunta al modelo: se declara antes para liberarse antes.
         vision: Option<MtmdContext>,
         model: LlamaModel,
+        /// `false` si se ha cargado sin tocar la gráfica.
+        gpu: bool,
+        cpu_notice: Option<String>,
     }
 
     struct Embedder {
         path: String,
         model: LlamaModel,
+        gpu: bool,
+    }
+
+    /// Por qué contesta el procesador cuando los ajustes piden la gráfica.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Slow {
+        NoGpu,
+        NoRoom,
+        LoadFailed,
+        RunFailed,
+        Vision,
+    }
+
+    impl Slow {
+        fn text(self) -> String {
+            let reason = match self {
+                Slow::NoGpu => "no encuentra ninguna tarjeta gráfica que pueda usar. Actualiza sus controladores y reinicia Nova.",
+                Slow::NoRoom => "la gráfica no tiene memoria libre para este modelo. Cierra otros programas que la usen.",
+                Slow::LoadFailed => {
+                    "el modelo no ha podido cargarse en la gráfica. Puede que otro programa ocupe su memoria o que haya \
+                     que actualizar sus controladores."
+                }
+                Slow::RunFailed => "la gráfica ha fallado al usar el modelo. Puede que haya que actualizar sus controladores.",
+                Slow::Vision => {
+                    return "El modelo va en la gráfica, pero lee las imágenes con el procesador, que es más lento: su \
+                            archivo de visión no ha podido cargarse en ella."
+                        .into()
+                }
+            };
+            // Las tarjetas se buscan solo al arrancar.
+            let again = match self {
+                Slow::NoGpu => "",
+                _ => " La próxima vez que cargue el modelo volverá a probar la gráfica.",
+            };
+            format!("Nova usa solo el procesador, que es más lento: {reason}{again}")
+        }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("no hay memoria suficiente para el contexto; reduce su tamaño o las capas en GPU")]
+    struct NoContext;
+
+    /// Fallos que puede causar la gráfica. Los demás darían igual en el procesador.
+    fn may_be_gpu(error: &anyhow::Error) -> bool {
+        error.is::<NoContext>()
+            || error.is::<MtmdEvalError>()
+            || matches!(error.downcast_ref::<DecodeError>(), Some(DecodeError::Unknown(_)))
+    }
+
+    /// Primero la gráfica. Si falla, el procesador, y si también falla, el problema
+    /// no era la gráfica.
+    fn gpu_or_cpu<T>(gpu: impl FnOnce() -> Result<T>, cpu: impl FnOnce() -> Result<T>) -> Result<(T, bool)> {
+        match gpu() {
+            Ok(loaded) => Ok((loaded, true)),
+            Err(error) => {
+                tracing::warn!(error = format!("{error:#}"), "la gráfica no ha podido con el modelo; se prueba sin ella");
+                cpu().map(|loaded| (loaded, false))
+            }
+        }
     }
 
     pub fn run(
@@ -290,6 +358,7 @@ mod worker {
         settings: Arc<RwLock<Settings>>,
         vision: Arc<Mutex<VisionCheck>>,
         measured: impl Fn(Memory),
+        noticed: impl Fn(Option<String>),
         status: impl Fn(EngineState, Option<String>),
     ) {
         let backend = match LlamaBackend::init() {
@@ -303,6 +372,8 @@ mod worker {
         measured(memory(&backend));
         let mut chat: Option<Chat> = None;
         let mut embedder: Option<Embedder> = None;
+        // El modelo con el que ha fallado la gráfica mientras contestaba. Se olvida al descargarlo.
+        let mut avoid_gpu: Option<String> = None;
         let mut last_use = Instant::now();
         loop {
             let loaded = chat.is_some() || embedder.is_some();
@@ -312,8 +383,8 @@ mod worker {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let limit = settings.read().unwrap().engine.idle_unload_secs;
                         if limit > 0 && last_use.elapsed() > Duration::from_secs(limit) {
-                            chat = None;
-                            embedder = None;
+                            (chat, embedder, avoid_gpu) = (None, None, None);
+                            noticed(None);
                             status(EngineState::Idle, None);
                         }
                         continue;
@@ -328,33 +399,64 @@ mod worker {
             };
             match job {
                 Job::Lend { ready, until } => {
-                    chat = None;
-                    embedder = None;
+                    (chat, embedder, avoid_gpu) = (None, None, None);
+                    noticed(None);
                     status(EngineState::Idle, None);
                     let _ = ready.send(());
                     let _ = until.recv();
                 }
                 Job::Unload { reply } => {
-                    chat = None;
-                    embedder = None;
+                    (chat, embedder, avoid_gpu) = (None, None, None);
+                    noticed(None);
                     status(EngineState::Idle, None);
                     let _ = reply.send(());
                 }
                 Job::Load => {
                     let now = settings.read().unwrap().engine.clone();
-                    match ensure_chat(&backend, &mut chat, &now, &vision, &status) {
-                        Ok(_) => status(EngineState::Ready, None),
+                    let loaded = ensure_chat(&backend, &mut chat, &now, &vision, &avoid_gpu, &status).map(|_| ());
+                    noticed(chat.as_ref().and_then(|chat| chat.cpu_notice.clone()));
+                    match loaded {
+                        Ok(()) => status(EngineState::Ready, None),
                         Err(error) => status(EngineState::Error, Some(format!("{error:#}"))),
                     }
                 }
                 Job::Embed { text, settings, reply } => {
-                    let _ = reply.send(embed(&backend, &mut embedder, &settings, &text));
+                    let mut result = embed(&backend, &mut embedder, &settings, &text, true);
+                    if result.is_err() && embedder.as_ref().is_some_and(|loaded| loaded.gpu) {
+                        embedder = None;
+                        result = embed(&backend, &mut embedder, &settings, &text, false);
+                    }
+                    let _ = reply.send(result);
                 }
                 Job::Generate { request, settings, sink, cancel, reply } => {
-                    let result = ensure_chat(&backend, &mut chat, &settings, &vision, &status).and_then(|chat| {
+                    let attempt = |chat: &mut Option<Chat>, avoid_gpu: &Option<String>, request, sent: &mut bool| {
+                        let loaded = ensure_chat(&backend, chat, &settings, &vision, avoid_gpu, &status);
+                        noticed(loaded.as_ref().ok().and_then(|chat| chat.cpu_notice.clone()));
+                        let chat = loaded?;
                         status(EngineState::Generating, None);
-                        generate(&backend, chat, &settings, request, sink.as_ref(), &cancel)
-                    });
+                        generate(&backend, chat, &settings, request, sink.as_ref(), &cancel, sent)
+                    };
+                    let mut sent = false;
+                    let mut result = attempt(&mut chat, &avoid_gpu, request.clone(), &mut sent);
+                    let failed = result.as_ref().is_err_and(may_be_gpu) && chat.as_ref().is_some_and(|chat| chat.gpu);
+                    if failed && !cancel.is_cancelled() {
+                        tracing::warn!(error = ?result, "la gráfica ha fallado al contestar; se sigue sin ella");
+                        chat = None;
+                        avoid_gpu = Some(settings.model_path.trim().to_string());
+                        if sent {
+                            // Repetirla entera duplicaría lo que ya se ha escrito en el chat.
+                            result = result.context(
+                                "La gráfica ha fallado a mitad de la respuesta. Envía el mensaje otra vez y Nova usará el procesador",
+                            );
+                        } else {
+                            result = attempt(&mut chat, &avoid_gpu, request, &mut sent);
+                            if result.as_ref().is_err_and(may_be_gpu) {
+                                // Falla igual sin la gráfica: no era ella.
+                                (chat, avoid_gpu) = (None, None);
+                                noticed(None);
+                            }
+                        }
+                    }
                     match (&result, &chat) {
                         (_, Some(_)) => status(EngineState::Ready, None),
                         (Err(error), None) => status(EngineState::Error, Some(format!("{error:#}"))),
@@ -390,13 +492,28 @@ mod worker {
             .with_context(|| format!("no se pudo cargar {path}"))
     }
 
+    /// Sin usar la gráfica para nada. Con cero capas seguiría ayudando con el texto largo.
+    fn load_on_cpu(backend: &LlamaBackend, path: &str) -> Result<LlamaModel> {
+        let params = LlamaModelParams::default().with_n_gpu_layers(0).with_devices(backend, &[])?;
+        LlamaModel::load_from_file(backend, path, &params)
+            .with_context(|| format!("no se pudo cargar {path}"))
+    }
+
+    fn has_gpu(backend: &LlamaBackend) -> bool {
+        list_llama_ggml_backend_devices(backend)
+            .iter()
+            .any(|device| matches!(device.device_type, LlamaBackendDeviceType::Gpu | LlamaBackendDeviceType::IntegratedGpu))
+    }
+
     /// Con todas las capas en la GPU, llama.cpp mide antes la memoria libre. Si el
     /// modelo no cabe, deja en RAM lo que menos se usa: los expertos de un MoE o,
     /// si no los hay, capas enteras. Las tablas enormes, como la de n-gramas de
     /// Qwen4, se leen del disco según hacen falta porque el archivo va mapeado.
-    fn load_chat_model(backend: &LlamaBackend, key: &ChatKey) -> Result<LlamaModel> {
+    ///
+    /// Devuelve también si al final no ha quedado sitio en la GPU para ninguna capa.
+    fn load_on_gpu(backend: &LlamaBackend, key: &ChatKey) -> Result<(LlamaModel, bool)> {
         if key.gpu_layers < ALL_LAYERS {
-            return load_model(backend, &key.model, key.gpu_layers);
+            return Ok((load_model(backend, &key.model, key.gpu_layers)?, false));
         }
         let vision = std::fs::metadata(&key.mmproj).map_or(0, |file| file.len() as usize);
         let mut margins = vec![GPU_MARGIN as usize + vision + vision / 2; llama_cpp_2::max_devices()];
@@ -407,15 +524,46 @@ mod worker {
             params.as_mut().fit_params(&path, &mut context, &mut margins, key.context_size, None, LOG_ERROR as _)
         {
             tracing::warn!(%error, "no se pudo repartir el modelo; se intenta entero en la GPU");
-            return load_model(backend, &key.model, key.gpu_layers);
+            return Ok((load_model(backend, &key.model, key.gpu_layers)?, false));
         }
         tracing::info!(
             capas_gpu = params.n_gpu_layers(),
             en_ram = params.tensor_buft_override_patterns().len(),
             "modelo repartido"
         );
-        LlamaModel::load_from_file(backend, &key.model, &params)
-            .with_context(|| format!("no se pudo cargar {}", key.model))
+        let model = LlamaModel::load_from_file(backend, &key.model, &params)
+            .with_context(|| format!("no se pudo cargar {}", key.model))?;
+        Ok((model, params.n_gpu_layers() == 0))
+    }
+
+    /// El modelo, si usa la gráfica y, si no la usa pudiendo pedirse, el motivo.
+    fn load_chat_model(
+        backend: &LlamaBackend,
+        key: &ChatKey,
+        avoid_gpu: bool,
+    ) -> Result<(LlamaModel, bool, Option<Slow>)> {
+        if key.gpu_layers == 0 {
+            // Lo ha elegido el usuario en Ajustes.
+            return Ok((load_model(backend, &key.model, 0)?, false, None));
+        }
+        let skip = if avoid_gpu {
+            Some(Slow::RunFailed)
+        } else if !has_gpu(backend) {
+            Some(Slow::NoGpu)
+        } else {
+            None
+        };
+        if skip.is_some() {
+            return Ok((load_on_cpu(backend, &key.model)?, false, skip));
+        }
+        let ((model, no_room), gpu) =
+            gpu_or_cpu(|| load_on_gpu(backend, key), || Ok((load_on_cpu(backend, &key.model)?, false)))?;
+        let slow = match (gpu, no_room) {
+            (false, _) => Some(Slow::LoadFailed),
+            (true, true) => Some(Slow::NoRoom),
+            (true, false) => None,
+        };
+        Ok((model, gpu, slow))
     }
 
     fn ensure_chat<'a>(
@@ -423,6 +571,7 @@ mod worker {
         chat: &'a mut Option<Chat>,
         settings: &EngineSettings,
         checked: &Mutex<VisionCheck>,
+        avoid_gpu: &Option<String>,
         status: &impl Fn(EngineState, Option<String>),
     ) -> Result<&'a mut Chat> {
         let mmproj = settings.mmproj_path.trim();
@@ -438,18 +587,28 @@ mod worker {
         }
         if chat.is_none() {
             status(EngineState::Loading, None);
-            let model = load_chat_model(backend, &key)?;
+            let avoid = avoid_gpu.as_ref().is_some_and(|model| *model == key.model);
+            let (model, gpu, mut slow) = load_chat_model(backend, &key, avoid)?;
             let vision = if key.mmproj.is_empty() {
                 None
             } else {
-                let params = MtmdContextParams {
-                    use_gpu: key.gpu_layers > 0,
-                    print_timings: false,
-                    n_threads: threads(),
-                    ..MtmdContextParams::default()
+                let load = |use_gpu| {
+                    let params =
+                        MtmdContextParams { use_gpu, print_timings: false, n_threads: threads(), ..MtmdContextParams::default() };
+                    Ok(MtmdContext::init_from_file(&key.mmproj, &model, &params)?)
                 };
-                match MtmdContext::init_from_file(&key.mmproj, &model, &params) {
-                    Ok(vision) => Some(vision),
+                let loaded = if gpu && key.gpu_layers > 0 {
+                    gpu_or_cpu(|| load(true), || load(false))
+                } else {
+                    load(false).map(|vision| (vision, true))
+                };
+                match loaded {
+                    Ok((vision, as_asked)) => {
+                        if !as_asked {
+                            slow.get_or_insert(Slow::Vision);
+                        }
+                        Some(vision)
+                    }
                     // Con texto funciona igual: el modelo se usa sin visión.
                     Err(error) => {
                         tracing::warn!(%error, archivo = key.mmproj, "no se pudo cargar la visión del modelo");
@@ -460,7 +619,7 @@ mod worker {
             };
             // Sin visión, la clave queda como la calculará la próxima petición.
             let key = if vision.is_some() { key } else { ChatKey { mmproj: String::new(), ..key } };
-            *chat = Some(Chat { key, vision, model });
+            *chat = Some(Chat { key, vision, model, gpu, cpu_notice: slow.map(Slow::text) });
         }
         chat.as_mut().context("modelo no cargado")
     }
@@ -473,7 +632,7 @@ mod worker {
         let size = settings.context_size.min(model.n_ctx_train().max(512));
         model
             .new_context(backend, context_params(size))
-            .context("no hay memoria suficiente para el contexto; reduce su tamaño o las capas en GPU")
+            .context(NoContext)
     }
 
     /// Quita los mensajes más antiguos hasta que la petición cabe. El primero
@@ -506,6 +665,7 @@ mod worker {
         mut request: GenerateRequest,
         sink: Option<&TokenSink>,
         cancel: &CancellationToken,
+        sent: &mut bool,
     ) -> Result<String> {
         if cancel.is_cancelled() {
             bail!(CANCELLED);
@@ -568,6 +728,7 @@ mod worker {
             if !piece.is_empty() {
                 text.push_str(&piece);
                 if let Some(sink) = sink {
+                    *sent = true;
                     let _ = sink.send(piece);
                 }
             }
@@ -622,12 +783,17 @@ mod worker {
         embedder: &mut Option<Embedder>,
         settings: &EngineSettings,
         text: &str,
+        gpu: bool,
     ) -> Result<Vec<f32>> {
         let path = settings.embedding_model_path.trim();
         if embedder.as_ref().is_none_or(|loaded| loaded.path != path) {
             *embedder = None;
-            let model = load_model(backend, path, settings.gpu_layers)?;
-            *embedder = Some(Embedder { path: path.to_string(), model });
+            let (model, gpu) = if gpu && settings.gpu_layers > 0 && has_gpu(backend) {
+                gpu_or_cpu(|| load_model(backend, path, settings.gpu_layers), || load_on_cpu(backend, path))?
+            } else {
+                (load_on_cpu(backend, path)?, false)
+            };
+            *embedder = Some(Embedder { path: path.to_string(), model, gpu });
         }
         let model = &embedder.as_ref().context("modelo de embeddings no cargado")?.model;
         let params = LlamaContextParams::default()
@@ -659,6 +825,20 @@ mod worker {
     mod tests {
         use super::*;
         use crate::model_engine::EngineMessage;
+
+        #[test]
+        fn the_cpu_only_comes_in_when_the_gpu_fails() {
+            assert_eq!(gpu_or_cpu(|| Ok(1), || panic!("no hacía falta")).unwrap(), (1, true));
+            assert_eq!(gpu_or_cpu(|| bail!("sin memoria"), || Ok(2)).unwrap(), (2, false));
+            let error = gpu_or_cpu::<i32>(|| bail!("gráfica"), || bail!("archivo dañado")).unwrap_err();
+            assert_eq!(error.to_string(), "archivo dañado");
+
+            assert!(may_be_gpu(&DecodeError::Unknown(-3).into()));
+            assert!(may_be_gpu(&anyhow!("null").context(NoContext)));
+            for other in [anyhow!(CANCELLED), anyhow!(LOOPING), DecodeError::NoKvCacheSlot.into()] {
+                assert!(!may_be_gpu(&other), "{other}");
+            }
+        }
 
         #[test]
         fn split_characters_wait_for_their_end() {

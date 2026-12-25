@@ -182,6 +182,8 @@ export interface EngineStatus {
   engine: string;
   vision: boolean;
   detail: string | null;
+  /** Por qué el modelo no va en la gráfica, si es que no va. */
+  cpu_notice?: string;
 }
 
 export interface WatcherStatus {

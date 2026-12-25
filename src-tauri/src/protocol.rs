@@ -533,6 +533,9 @@ pub struct EngineStatus {
     /// Puede rediseñar fotos aunque el modelo del chat no las vea.
     pub can_redesign: Option<bool>,
     pub detail: Option<String>,
+    /// Por qué el modelo no va en la gráfica, si es que no va.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

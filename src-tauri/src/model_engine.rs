@@ -181,6 +181,7 @@ impl EngineRouter {
                 engine: engine.name(),
                 vision: engine.supports_vision(),
                 detail: None,
+                cpu_notice: None,
             },
             // En modo híbrido, las imágenes pueden ir a la API aunque el local no las entienda.
             Ok(_) => EngineStatus { vision: self.vision().is_ok(), ..local },
@@ -191,6 +192,7 @@ impl EngineRouter {
                 engine: String::new(),
                 vision: false,
                 detail: local.detail.or(Some(error.to_string())),
+                cpu_notice: None,
             },
         }
     }
@@ -272,6 +274,7 @@ pub mod testing {
                 engine: self.name(),
                 vision: self.vision,
                 detail: None,
+                cpu_notice: None,
             }
         }
         fn is_available(&self) -> bool {

@@ -319,6 +319,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const setView = useStore((state) => state.setView);
   const canRedesign = useStore((state) => state.brain.engine.can_redesign);
   const sees = useStore((state) => state.brain.engine.vision);
+  const cpuNotice = useStore((state) => state.brain.engine.cpu_notice);
   const protocol = useStore((state) => state.brain.protocol);
   const images = attachments.filter((item) => item.kind === "image");
   const files = attachments.filter((item) => item.kind === "file");
@@ -401,6 +402,9 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
         </div>
       )}
       <Answering />
+      {!onDevice && cpuNotice && (
+        <p role="status" className="mx-auto max-w-3xl px-2 pt-1.5 text-center text-xs text-warn">{cpuNotice}</p>
+      )}
       <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
         {(attachments.length > 0 || preparing > 0) && (
           <ul aria-label="Adjuntos" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
