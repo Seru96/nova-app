@@ -34,7 +34,6 @@ npm ci
 cargo tauri ios init
 npm run ios:icons
 npm run ios:memory   # opcional: ver «Más memoria para tus modelos»
-export IPHONEOS_DEPLOYMENT_TARGET=15.0
 cargo tauri ios open
 ```
 
