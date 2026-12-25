@@ -12,6 +12,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # La mínima de Nova, para la parte en Swift. Sin ella se usa una más antigua.
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
 
 jobs:
   ios:
