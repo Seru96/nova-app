@@ -261,6 +261,11 @@ impl Brain {
         self.submit(conversation_id, project_id, text, mode, attachments, ScreenRequest::Normal)
     }
 
+    fn is_main(&self, conversation: Option<&str>) -> Result<bool> {
+        let found = conversation.map(|id| self.store.conversation(id)).transpose()?.flatten();
+        Ok(found.is_some_and(|c| c.main))
+    }
+
     pub(crate) fn submit(
         self: &Arc<Self>,
         conversation_id: Option<String>,
@@ -295,6 +300,8 @@ impl Brain {
         let act = screen != ScreenRequest::Normal || without_vision
             || follow_up
             || mode == ChatMode::Agent
+            // Los hilos no reciben los adjuntos: con ellos no se fuerza el reparto.
+            || attachments.is_empty() && crate::intent::has_parts(text) && self.is_main(conversation_id.as_deref())?
             || crate::intent::is_order(text, !attachments.is_empty())
             || !chat::fits(self, conversation_id.as_deref(), project_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());

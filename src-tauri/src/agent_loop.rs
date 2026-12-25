@@ -301,7 +301,8 @@ pub async fn resolve(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    let finished = writer.finish(error);
+    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    let finished = kept.and_then(|()| writer.finish(error));
     if let Err(error) = finished {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
         return AgentStatus::Failed;
@@ -549,7 +550,11 @@ impl Executor {
         if !goal.context.trim().is_empty() {
             opening.push_str(&format!("\n\nCONTEXTO:\n{}", goal.context.trim()));
         }
-        opening.push_str(&goal.wanted.agent_note());
+        if goal.depth == 0 && self.toolbox.can_distribute && crate::intent::has_parts(&goal.text) {
+            opening.push_str(crate::projects::PARTS_NOTE);
+        } else {
+            opening.push_str(&goal.wanted.agent_note());
+        }
         let list = crate::images::Catalog::load(&self.brain, &self.conversation_id)?.list();
         if !list.is_empty() {
             opening.push_str(&format!("\n\nImágenes de esta conversación:\n{list}"));

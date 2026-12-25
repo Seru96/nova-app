@@ -169,6 +169,21 @@ files: Vec::new(),
         self.request = request.clone();
     }
 
+    /// Lo que dice el modelo del chat sobre un archivo tiene que ser verdad.
+    fn keep_word(&mut self) -> Result<()> {
+        self.flush()?;
+        crate::requested_files::keep_word(&self.brain, &mut self.message, &mut self.request)
+    }
+
+    /// Una respuesta parada antes de escribir nada no se queda en blanco.
+    pub fn stopped(&mut self) -> Result<()> {
+        self.flush()?;
+        if self.message.content.trim().is_empty() {
+            self.write("Respuesta parada antes de terminar.".into());
+        }
+        Ok(())
+    }
+
     /// Entrega los archivos pedidos que el modelo no haya creado.
     pub async fn deliver(&mut self, cancel: &CancellationToken) -> Result<()> {
         self.flush()?;
@@ -308,13 +323,49 @@ files: Vec::new(),
     /// Cierra el mensaje, con el error si lo hubo, y lo guarda.
     pub fn finish(mut self, error: Option<String>) -> Result<()> {
         self.flush()?;
-        self.message.content = self.message.content.trim().to_string();
+        self.message.content = without_invented_images(self.message.content.trim());
         self.message.error = error;
         self.message.tokens_per_second = self.meter.tokens_per_second();
         self.brain.store.save_message(&self.message)?;
         self.brain.emit(ServerEvent::MessageCompleted { message: self.message });
         Ok(())
     }
+}
+
+/// Quita las imágenes en Markdown que no llevan a ningún sitio, como
+/// `![Vela](bc8d8796)`: las de Nova se enseñan con su tarjeta. Respeta las de
+/// internet, los enlaces y el código.
+fn without_invented_images(text: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut clean = String::new();
+    let mut from = 0;
+    let mut in_link = false;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { .. }) => in_link = true,
+            Event::End(TagEnd::Link) => in_link = false,
+            // Dentro de un enlace, quitarla lo dejaría sin nada que pulsar.
+            Event::Start(Tag::Image { dest_url, .. }) if !in_link && range.start >= from => {
+                let url = dest_url.to_lowercase();
+                if ["http://", "https://", "data:image/"].iter().any(|real| url.starts_with(real)) {
+                    continue;
+                }
+                clean.push_str(&text[from..range.start]);
+                from = range.end;
+                let rest = &text[from..];
+                // Ni líneas en blanco de más ni dos espacios seguidos.
+                if clean.is_empty() || clean.ends_with('\n') {
+                    from += rest.len() - rest.trim_start().len();
+                } else if clean.ends_with(' ') && rest.starts_with([' ', '\n']) {
+                    clean.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    clean.push_str(&text[from..]);
+    let clean = clean.trim();
+    if clean.is_empty() { text.into() } else { clean.into() }
 }
 
 /// Historial listo para el modelo, con los artefactos en su sitio y recortado
@@ -474,7 +525,8 @@ pub async fn reply(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    if let Err(error) = writer.finish(error) {
+    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    if let Err(error) = kept.and_then(|()| writer.finish(error)) {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
         return AgentStatus::Failed;
     }
@@ -566,6 +618,7 @@ async fn generate(
     if writer.act {
         return Ok(());
     }
+    writer.keep_word()?;
     writer.deliver(&cancel).await
 }
 
@@ -585,6 +638,28 @@ mod tests {
         .await;
         wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
         (id, reply)
+    }
+
+    #[test]
+    fn invented_images_are_removed_and_the_rest_stays() {
+        for (text, expected) in [
+            ("[[artifact:a1]]\n\n![Vela (roja)](bc8d8796)\n\nAquí la tienes.", "[[artifact:a1]]\n\nAquí la tienes."),
+            ("Aquí la tienes.\n\n![Vela](sandbox:/vela.png)", "Aquí la tienes."),
+            ("Mira ![Vela](vela.png) qué bien.", "Mira qué bien."),
+            ("![a](x)\n![b](y)\nListo", "Listo"),
+        ] {
+            assert_eq!(without_invented_images(text), expected);
+        }
+        for same in [
+            "![Mac](https://x.com/a.png) y [web](https://a.es)",
+            "[ver](bc8d8796)",
+            "Se escribe `![Vela](vela.png)`.",
+            "```md\n![Vela](vela.png)\n```",
+            "[![Vela](vela.png)](https://a.es)",
+            "![Vela](bc8d8796)",
+        ] {
+            assert_eq!(without_invented_images(same), same);
+        }
     }
 
     #[tokio::test]

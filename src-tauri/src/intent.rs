@@ -87,6 +87,21 @@ pub fn wants_picture(text: &str) -> bool {
     (corrects || PICTURE.is_match(text.trim())) && !OTHER.is_match(&rest)
 }
 
+/// `true` si pide varias cosas que se pueden hacer por separado: «prepara dos
+/// textos y júntalos en un Word».
+pub fn has_parts(text: &str) -> bool {
+    static PARTS: LazyLock<Regex> = LazyLock::new(|| {
+        let make = r"\b(?:prepara|haz|crea|escribe|redacta|genera|investiga|busca|organiza)(?:me|nos)?|\b(?:necesito|quiero|make|write|prepare|create)";
+        let things =
+            r"(?:cosas|partes|tareas|trabajos|encargos|piezas|textos|documentos|apartados|things|tasks|parts|texts)";
+        Regex::new(&format!(
+            r"(?:{make})\s+(?:estas\s+|these\s+)?(?:dos|tres|cuatro|varias|varios|[2-4]|two|three|four)\s+(?:\w+\s+)?{things}\b|\breparte\w*|\brepartir\b|\b(?:junta|une|combina|reune)(?:lo|la|los|las)?\s+(?:todo\s+)?en\s+(?:un|una)\b"
+        ))
+        .unwrap()
+    });
+    PARTS.is_match(&crate::requested_files::simple(text))
+}
+
 pub fn photo_order(text: &str) -> bool {
     static EDIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?iu)^\s*¿?(?:por favor,?\s+)?(?:(?:redis[eé]ña|redec[oó]ra|ret[oó]ca)(?:la|lo|me)?|ed[ií]ta(?:la| (?:esta |la )?(?:foto|imagen))|c[oó]mo quedar[ií]a esta habitaci[oó]n en|dame ideas para decorar esta habitaci[oó]n)\b").unwrap()
@@ -110,6 +125,26 @@ pub fn image_follow_up(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_with_several_parts() {
+        for text in [
+            "Prepara dos cosas para la web: un lema y un texto de bienvenida. Júntalo en un Word",
+            "Escríbeme tres textos cortos",
+            "Reparte la meta de este proyecto en trabajos independientes y ponlos en marcha.",
+            "Haz el presupuesto y la carta, y únelo todo en un PDF",
+        ] {
+            assert!(has_parts(text), "{text}");
+        }
+        for text in [
+            "Explícame dos cosas",
+            "Haz un Word sobre las mareas",
+            "¿Qué partes tiene un volcán?",
+            "Quiero dos entradas",
+        ] {
+            assert!(!has_parts(text), "{text}");
+        }
+    }
 
     #[test]
     fn photo_orders() {
