@@ -542,7 +542,7 @@ impl Executor {
         let screen = self.brain.screen_request(&self.run_id) != crate::brain::ScreenRequest::Normal;
         let mut system = self.system_prompt(goal.depth, if screen { 0 } else { settings.max_depth });
         if screen {
-            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza mirando con look, o con open si hay que ir a una web. Solo dispones de las herramientas de la lista, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
+            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza siempre por look, para saber qué tiene delante el usuario. Usa open solo si lo que hace falta no está ahí. Lo que se ve lo miras tú: no se lo preguntes al usuario. Solo dispones de las herramientas de la lista, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
         }
         let can_delegate = goal.depth < settings.max_depth && !screen;
         let grammar = action_grammar(&self.toolbox.names(goal.depth), can_delegate);
