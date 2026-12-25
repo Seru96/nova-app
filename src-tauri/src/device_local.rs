@@ -501,12 +501,7 @@ impl LocalModels {
     /// Deja la memoria a otro trabajo, sin ningún modelo de texto cargado. Se para
     /// como una respuesta. `work` recibe la memoria que hay; `name` lo identifica
     /// si iOS cierra Nova a mitad.
-    pub async fn occupy<T, F>(
-        &self,
-        run: &str,
-        name: &str,
-        work: impl FnOnce(u64, CancellationToken) -> F,
-    ) -> Result<T>
+    pub async fn occupy<T, F>(&self, run: &str, name: &str, work: impl FnOnce(u64, CancellationToken) -> F) -> Result<T>
     where
         F: Future<Output = Result<T>>,
     {

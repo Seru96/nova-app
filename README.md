@@ -177,7 +177,8 @@ vez, y puedes retirarlo en Ajustes.
 
 ## Crear imágenes
 
-Pídele a Nova «hazme una imagen de un búho en la nieve». Desde el iPhone necesitas el ordenador conectado.
+Pídele a Nova «hazme una imagen de un búho en la nieve». Con el ordenador conectado la crea él. Sin él,
+el iPhone y el iPad la crean solos si descargas su modelo en **Ajustes › Crear imágenes** (Bonsai Image 4B, 4,3 GB).
 En **Ajustes › Imágenes** puedes instalar FLUX.2 klein 4B (5,3 GB, Windows x64 o Mac con Apple Silicon y macOS 26 o posterior)
 o guardar una clave de OpenAI o Gemini. Automático prefiere el motor instalado. La nube puede cobrarte
 por imagen y Nova te pide permiso de serie. «Nada sale del equipo» bloquea la nube.
@@ -267,7 +268,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `protocol.rs` | Mensajes entre el Nodo Cerebro y los clientes |
 | `client.rs` | Cliente remoto, compartido con iOS |
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
-| `device_chat.rs`, `device_cloud.rs`, `device_local.rs`, `device_llama.rs` | Chat propio del iPhone y el iPad: Apple, nube y modelos GGUF |
+| `device_chat.rs`, `device_cloud.rs`, `device_local.rs`, `device_llama.rs`, `device_images.rs` | Chat propio del iPhone y el iPad: Apple, nube, modelos GGUF e imágenes |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
 | `autonomy.rs` | Límites del modo automático |
 | `office/`, `documents.rs`, `requested_files.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |
@@ -283,7 +284,9 @@ La interfaz está en `src/`.
 El control de pantalla toma ideas de
 [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) y
 [colonelpanic8/freefall](https://github.com/colonelpanic8/freefall), ambos con
-licencia MIT. La inferencia local usa [llama.cpp](https://github.com/ggml-org/llama.cpp), también MIT.
+licencia MIT. La inferencia local usa [llama.cpp](https://github.com/ggml-org/llama.cpp), también MIT. Las imágenes usan
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), MIT; en iOS va dentro de la app (`src-tauri/device-images`), con su
+propio ggml oculto para que no choque con el de llama.cpp.
 
 Los PDF llevan dentro las letras Carlito, Liberation Mono y DejaVu Sans; sus
 licencias están en `src-tauri/fonts/LICENSES.txt`.

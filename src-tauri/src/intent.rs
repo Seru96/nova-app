@@ -63,7 +63,8 @@ pub fn is_order(text: &str, attachments: bool) -> bool {
 pub fn wants_picture(text: &str) -> bool {
     static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
         let noun = r"(?:im[aá]gen(?:es)?|fotos?|fotograf[ií]as?|ilustraci(?:[oó]n|ones)|dibujos?|retratos?|logos?|logotipos?|iconos?|[ií]conos?|avatar(?:es)?|p[oó]ster(?:es|s)?|cartel(?:es)?|pegatinas?|fondos? de pantalla)";
-        let qualities = r"(?:(?:nuev[oa]s?|otr[oa]s?|buen[oa]?|bonit[oa]s?|peque[nñ][oa]s?|gran|simples?|sencill[oa]s?)\s+)*";
+        let qualities =
+            r"(?:(?:nuev[oa]s?|otr[oa]s?|buen[oa]?|bonit[oa]s?|peque[nñ][oa]s?|gran|simples?|sencill[oa]s?)\s+)*";
         let make = r"(?:cr[eé]a(?:me)?|crear(?:me)?|crees|haz(?:me)?|hacer(?:me)?|hagas|gen[eé]ra(?:me)?|generar(?:me)?|generes|dis[eé][nñ]a(?:me)?|dise[nñ]ar(?:me)?|dise[nñ]es)";
         let english = r"(?:create|make|draw|generate|design)\s+(?:me\s+)?(?:an?|the)\s+(?:\S+\s+)?(?:pictures?|images?|photos?|logos?|icons?|drawings?|illustrations?|posters?)";
         Regex::new(&format!(
@@ -75,8 +76,9 @@ pub fn wants_picture(text: &str) -> bool {
     static NOT_VECTOR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?iu)\b(?:no|sin|nada de|en vez de|en lugar de)\b[^.;,\n]{0,30}?\bsvg\b").unwrap()
     });
-    static RASTER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?iu)\b(?:im[aá]gen(?:es)?|fotos?|dibujos?|logos?|iconos?|png|jpe?g)\b").unwrap());
+    static RASTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?iu)\b(?:im[aá]gen(?:es)?|fotos?|dibujos?|logos?|iconos?|png|jpe?g)\b").unwrap()
+    });
     static OTHER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?iu)\b(?:svg|vectorial(?:es)?|vectores|c[oó]digo|html|css|mermaid|scripts?|diagramas?|esquemas?|organigramas?|gr[aá]fic[oa]s?|tablas?|mapas? (?:mental|conceptual)(?:es)?|im[aá]gen(?:es)?\s+(?:de\s+)?(?:docker|iso|disco|contenedor)|iconos? en (?:el|mi) (?:escritorio|dock))\b").unwrap()
     });
@@ -131,21 +133,43 @@ mod tests {
 
     #[test]
     fn new_pictures() {
-        for text in ["hazme una imagen de un búho", "crea una foto", "genera un logo", "dibújame un retrato",
-                     "dibuja un cartel", "crea una ilustración", "haz un dibujo"] {
+        for text in [
+            "hazme una imagen de un búho",
+            "crea una foto",
+            "genera un logo",
+            "dibújame un retrato",
+            "dibuja un cartel",
+            "crea una ilustración",
+            "haz un dibujo",
+        ] {
             assert!(is_order(text, false), "{text}");
         }
         for text in ["dibuja un diagrama de flujo", "crea una imagen de Docker", "¿cómo hago una imagen ISO?"] {
             assert!(!is_order(text, false), "{text}");
         }
-        for text in ["Hazme un icono para mi app", "Diséñame un logo elegante", "Quiero una imagen de un templo",
-                     "dibuja un gato", "crea una nueva imagen del Olimpo", "Nova, dame una ilustración de un búho",
-                     "No quiero un SVG, quiero la imagen", "Hazlo en PNG, no en SVG", "Draw me a picture of an owl"] {
+        for text in [
+            "Hazme un icono para mi app",
+            "Diséñame un logo elegante",
+            "Quiero una imagen de un templo",
+            "dibuja un gato",
+            "crea una nueva imagen del Olimpo",
+            "Nova, dame una ilustración de un búho",
+            "No quiero un SVG, quiero la imagen",
+            "Hazlo en PNG, no en SVG",
+            "Draw me a picture of an owl",
+        ] {
             assert!(wants_picture(text) && is_order(text, true), "{text}");
         }
-        for text in ["Hazme un logo en SVG", "dibuja un esquema de la red", "crea un icono en el escritorio",
-                     "escribe el código de un icono", "¿Qué ves en la imagen?", "Describe esta foto",
-                     "Haz un script que convierta PNG a JPEG", "Hazme una página con un logo"] {
+        for text in [
+            "Hazme un logo en SVG",
+            "dibuja un esquema de la red",
+            "crea un icono en el escritorio",
+            "escribe el código de un icono",
+            "¿Qué ves en la imagen?",
+            "Describe esta foto",
+            "Haz un script que convierta PNG a JPEG",
+            "Hazme una página con un logo",
+        ] {
             assert!(!wants_picture(text), "{text}");
         }
     }
@@ -216,7 +240,9 @@ mod tests {
             assert!(surrenders(reply), "{reply}");
         }
         let long = format!("{} No puedo ver el resto.", "Una respuesta útil. ".repeat(60));
-        for reply in ["París es la capital de Francia.", "No puedes dividir por cero.", "No es posible: 7 es primo.", &long] {
+        for reply in
+            ["París es la capital de Francia.", "No puedes dividir por cero.", "No es posible: 7 es primo.", &long]
+        {
             assert!(!surrenders(reply), "{reply}");
         }
     }

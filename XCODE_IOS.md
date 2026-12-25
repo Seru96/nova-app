@@ -161,11 +161,19 @@ Solo borra, si se lo pides, los que ha descargado ella. Los que caben
 aparecen en el selector del chat; los demás explican por qué no. Todo ocurre
 dentro del dispositivo.
 
-- **Solo texto:** ni imágenes ni agentes.
+- **Solo texto:** no ven imágenes ni trabajan como agentes.
 - **Con Nova abierta:** al salir de la app la respuesta se para y la memoria se
   libera, porque iOS no deja usar la GPU en segundo plano.
 - **En iCloud Drive:** un modelo sin descargar se marca y tiene un botón para bajarlo.
 - **Si Nova se cierra a mitad**, la próxima vez avisa y no lo carga hasta que lo elijas de nuevo.
+
+### Crear imágenes
+
+En **Ajustes → Crear imágenes en este iPhone** (o iPad) descargas Bonsai Image 4B
+(4,3 GB). Después, «hazme una imagen de…» la crea dentro del dispositivo. Nova
+elige el tamaño según la memoria libre: 1.024 px si puede usar 3,5 GB, y si no
+768 o 512. El motor, `src-tauri/device-images`, se descarga de GitHub y se
+compila con CMake la primera vez: tarda varios minutos.
 
 El ordenador también necesita esta versión de Nova para recibir lo hablado sin conexión.
 El puente en Swift está en `src-tauri/device-model`. Se compila con Xcode 26 o posterior.
