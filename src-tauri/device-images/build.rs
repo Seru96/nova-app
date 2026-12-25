@@ -57,6 +57,9 @@ fn main() {
         // Sin esto, un Mac con Intel lo compilaría para sí mismo.
         config.define("CMAKE_OSX_ARCHITECTURES", "arm64").define("CMAKE_SYSTEM_PROCESSOR", "arm64");
         config.define("SD_METAL", "ON").define("GGML_METAL_EMBED_LIBRARY", "ON").define("GGML_BLAS", "OFF");
+    } else {
+        // Esos símbolos no se dejan ocultar.
+        config.cxxflag("-fno-gnu-unique");
     }
     let build = config.build().join("build");
 
@@ -136,7 +139,8 @@ fn join_apple(archives: &[PathBuf], object: &Path, out: &Path) {
 fn join_linux(archives: &[PathBuf], object: &Path, out: &Path) {
     let list = out.join("exported.txt");
     fs::write(&list, EXPORTED.join("\n")).unwrap();
-    run(Command::new("ld").args(["-r", "--whole-archive"]).args(archives).arg("-o").arg(object));
+    // Sin los grupos COMDAT: el enlazador final los uniría por su nombre con los de llama.cpp.
+    run(Command::new("ld").args(["-r", "--force-group-allocation", "--whole-archive"]).args(archives).arg("-o").arg(object));
     let mut keep = std::ffi::OsString::from("--keep-global-symbols=");
     keep.push(list);
     run(Command::new("objcopy").arg(keep).arg(object));
