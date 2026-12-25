@@ -9,6 +9,7 @@ use crate::client::is_tailscale;
 use crate::launcher::{self, Launch, Target};
 use crate::mobile_bridge::Bridge;
 use crate::model_choice;
+use crate::own_models;
 use crate::model_search::Sort;
 use crate::models::Models;
 use crate::office::Format;
@@ -263,6 +264,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/models/details", get(model_details))
         .route("/models/{id}", post(install_model).delete(cancel_model))
         .route("/models/forget", post(forget_model))
+        .route("/models/folders", get(list_own_models).post(add_model_folder))
+        .route("/models/folders/remove", post(remove_model_folder))
+        .route("/models/file", post(add_model_file))
         .route("/models/{id}/files", delete(delete_model))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", delete(delete_memory))
@@ -602,7 +606,29 @@ async fn list_models(State(server): App) -> Api<impl IntoResponse> {
 }
 
 async fn list_choices(State(server): App) -> Api<impl IntoResponse> {
-    Ok(Json(model_choice::list(&server.models)?))
+    let models = Arc::clone(&server.models);
+    // Mira en las carpetas del usuario, que pueden estar en un disco lento.
+    Ok(Json(tokio::task::spawn_blocking(move || model_choice::list(&models)).await.map_err(anyhow::Error::from)??))
+}
+
+async fn list_own_models(State(server): App) -> Api<impl IntoResponse> {
+    let models = Arc::clone(&server.models);
+    Ok(Json(tokio::task::spawn_blocking(move || own_models::folders(&models)).await.map_err(anyhow::Error::from)?))
+}
+
+async fn add_model_folder(State(server): App, Json(folder): Json<ExternalModel>) -> Api<Json<Value>> {
+    own_models::add_folder(&server.brain, &folder.path)?;
+    Ok(Json(json!({})))
+}
+
+async fn remove_model_folder(State(server): App, Json(folder): Json<ExternalModel>) -> Api<Json<Value>> {
+    own_models::remove_folder(&server.brain, &folder.path)?;
+    Ok(Json(json!({})))
+}
+
+async fn add_model_file(State(server): App, Json(model): Json<ExternalModel>) -> Api<Json<Value>> {
+    own_models::add_file(&server.models, &model.path)?;
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]

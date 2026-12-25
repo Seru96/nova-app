@@ -47,7 +47,7 @@ fn cloud_model(settings: &EngineSettings, provider: CloudProvider) -> &str {
 }
 
 /// Nombre legible de un archivo GGUF, sin el número de parte.
-fn file_label(path: &Path) -> String {
+pub(crate) fn file_label(path: &Path) -> String {
     let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     match stem.rsplit_once("-of-") {
         Some((start, total)) if total.bytes().all(|b| b.is_ascii_digit()) => {
@@ -74,8 +74,22 @@ fn options(models: &Models) -> Result<Vec<(ModelChoice, Target)>> {
         // El que está en uso puede ser anterior a que Nova recordara los demás.
         let in_use = CustomModel { path: current.into(), mmproj: settings.mmproj_path.trim().into() };
         let custom = settings.custom_models.iter().cloned().chain([in_use]);
-        let custom = custom.map(|model| (file_label(Path::new(&model.path)), model));
-        for (name, model) in installed.chain(custom) {
+        let in_folders: Vec<(String, CustomModel)> = crate::own_models::folders(models)
+            .into_iter()
+            .flat_map(|folder| folder.models)
+            .filter(|model| model.problem.is_none())
+            .map(|model| (model.name, CustomModel { path: model.path, mmproj: model.mmproj }))
+            .collect();
+        let custom = custom.map(|model| {
+            let known = in_folders.iter().find(|(_, other)| other.path == model.path);
+            match known {
+                // El proyector que haya puesto el usuario gana al que está al lado.
+                Some((name, other)) if model.mmproj.is_empty() => (name.clone(), other.clone()),
+                Some((name, _)) => (name.clone(), model),
+                None => (file_label(Path::new(&model.path)), model),
+            }
+        });
+        for (name, model) in installed.chain(custom).chain(in_folders.iter().cloned()) {
             let id = format!("local:{}", model.path);
             if model.path.is_empty() || !Path::new(&model.path).is_file() || found.iter().any(|(known, _)| known.id == id) {
                 continue;
@@ -177,7 +191,12 @@ pub fn remember(old: &EngineSettings, new: &mut EngineSettings, data_dir: &Path)
         new.local_policy = old.policy;
     }
     let ours = data_dir.join("models");
-    let own = |path: &str| !path.trim().is_empty() && !Path::new(path.trim()).starts_with(&ours);
+    // Los de las carpetas elegidas ya salen solos.
+    let folders = new.model_folders.clone();
+    let own = |path: &str| {
+        let path = Path::new(path.trim());
+        !path.as_os_str().is_empty() && !path.starts_with(&ours) && !folders.iter().any(|folder| path.starts_with(folder))
+    };
     if own(&old.model_path) && old.model_path != new.model_path {
         let known = new.custom_models.iter().any(|model| model.path == old.model_path.trim());
         if !known {

@@ -37,6 +37,7 @@ import { errorText, useStore } from "../store";
 import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
+import { OwnModels } from "./OwnModels";
 import { actionsClass, controlClass, InlineConfirmation, SecretField } from "./SettingsFields";
 import {
   Button,
@@ -195,6 +196,7 @@ function preserveExternalSettings(
       ...draft.engine,
       local_policy: fresh.engine.local_policy,
       custom_models: fresh.engine.custom_models,
+      model_folders: fresh.engine.model_folders,
     },
     watcher: {
       ...draft.watcher,
@@ -1141,18 +1143,23 @@ export function SettingsView() {
       }
 
       const activeEngine = result.reply.settings.engine;
+      // Elegir un modelo local desde la nube también cambia la política.
+      const { policy } = activeEngine;
+      const moved = policy !== current.reply.settings.engine.policy;
+      const follow = (settings: Settings) =>
+        moved ? { ...settings, engine: { ...settings.engine, policy } } : settings;
 
       // Solo las rutas del modelo activo sustituyen cambios del borrador.
       const saved = applyActiveModel(
         preserveExternalSettings(
-          current.reply.settings,
+          follow(current.reply.settings),
           result.reply.settings,
         ),
         activeEngine,
       );
 
       const draft = applyActiveModel(
-        preserveExternalSettings(current.draft, result.reply.settings),
+        preserveExternalSettings(follow(current.draft), result.reply.settings),
         activeEngine,
       );
 
@@ -1700,7 +1707,9 @@ export function SettingsView() {
   const dirty = !sameSettings(draft, reply.settings);
   const provider = providers[engine.cloud_provider];
   // Un ordenador con una versión anterior no manda la lista.
-  const external = reply.settings.engine.custom_models ?? [];
+  const folders = reply.settings.engine.model_folders;
+  const inFolder = (path: string) => folders?.some((folder) => path.startsWith(folder) && /^[\\/]/.test(path.slice(folder.replace(/[\\/]$/, "").length)));
+  const external = (reply.settings.engine.custom_models ?? []).filter(({ path }) => !inFolder(path));
 
   const connected = connection?.state === "connected";
   const telegramLinked = bridge.telegram_chat_id !== null;
@@ -1862,9 +1871,17 @@ export function SettingsView() {
                   )}
                 </div>
 
+                {reply.local_engine && folders && (
+                  <OwnModels
+                    local={canManageDevice}
+                    engine={reply.settings.engine}
+                    onChanged={refreshModels}
+                  />
+                )}
+
                 {external.length > 0 && (
                   <div className={dividerClass}>
-                    <h3 className={headingClass}>Modelos de otras carpetas</h3>
+                    <h3 className={headingClass}>Modelos añadidos sueltos</h3>
 
                     <div className="min-w-0 divide-y divide-line">
                       {external.map(({ path }) => (

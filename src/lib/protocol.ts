@@ -353,6 +353,8 @@ export interface Settings {
     policy: "local" | "hybrid" | "cloud";
     local_policy: Settings["engine"]["policy"];
     custom_models: { path: string; mmproj: string }[];
+    /** Falta en ordenadores con una versión anterior. */
+    model_folders?: string[];
     model_path: string;
     mmproj_path: string;
     embedding_model_path: string;
@@ -428,6 +430,21 @@ export interface ModelChoice {
   place: "local" | "cloud";
   provider: string | null;
   active: boolean;
+}
+
+/** Carpeta del usuario donde Nova busca modelos. */
+export interface ModelFolder {
+  path: string;
+  models: {
+    name: string;
+    path: string;
+    /** Su archivo de visión, o vacío. */
+    mmproj: string;
+    size_bytes: number;
+    /** Por qué no se puede usar. */
+    problem: string | null;
+  }[];
+  problem: string | null;
 }
 
 export interface ModelInfo {

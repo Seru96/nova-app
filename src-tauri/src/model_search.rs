@@ -449,7 +449,7 @@ fn base_name(path: &str) -> &str {
 }
 
 /// «modelo-00001-of-00003» es una de tres partes de «modelo».
-fn split_part(stem: &str) -> (&str, usize) {
+pub(crate) fn split_part(stem: &str) -> (&str, usize) {
     let parsed = stem.rsplit_once("-of-").and_then(|(rest, count)| {
         let (name, part) = rest.rsplit_once('-')?;
         part.parse::<usize>().ok()?;
@@ -523,6 +523,9 @@ struct Header {
     pre_tokenizer: Option<String>,
     /// Tipo de proyector, en los archivos `mmproj`.
     projector: Option<String>,
+    /// `general.type`: «model», «adapter», «mmproj»…
+    kind: Option<String>,
+    embedding_length: Option<u64>,
     /// Peso de `per_layer_token_embd`.
     table_bytes: u64,
     /// Se han podido leer también los tensores.
@@ -554,12 +557,43 @@ impl Header {
 /// Por qué llama.cpp no podría cargar un archivo `mmproj` ya descargado. Un
 /// archivo ilegible no se juzga aquí: lo hará llama.cpp.
 pub fn projector_problem(path: &Path) -> Option<String> {
+    read_file_header(path).ok()?.vision_problem()
+}
+
+fn read_file_header(path: &Path) -> Result<Header> {
     use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
+    let file = std::fs::File::open(path).context("Nova no puede abrir este archivo.")?;
+    let size = file.metadata()?.len();
     let mut bytes = Vec::new();
-    file.take(HEADER_BYTES as u64).read_to_end(&mut bytes).ok()?;
-    parse_header(&bytes, size).ok()?.vision_problem()
+    file.take(HEADER_BYTES as u64).read_to_end(&mut bytes).context("Nova no puede leer este archivo.")?;
+    parse_header(&bytes, size)
+}
+
+/// Lo que interesa de un modelo que ha traído el usuario.
+#[derive(Debug, Clone)]
+pub struct OwnHeader {
+    pub architecture: String,
+    pub width: Option<u64>,
+    /// Es la visión de otro modelo.
+    pub projector: bool,
+    pub problem: Option<String>,
+}
+
+pub fn read_own_header(path: &Path) -> Result<OwnHeader> {
+    let header = read_file_header(path)?;
+    let architecture = header.architecture.clone();
+    let kind = header.kind.as_deref().unwrap_or("model");
+    let problem = if kind == "adapter" {
+        Some("Es un ajuste (LoRA), no un modelo entero. Fusiónalo con su modelo y expórtalo a GGUF.".into())
+    } else if architecture.is_empty() {
+        Some("No indica qué tipo de modelo es. Puede estar incompleto.".into())
+    } else if llama_support::ARCHITECTURES.contains(&architecture.as_str()) && !llama_support::can_chat(&architecture) {
+        Some(format!("Es un modelo auxiliar ({architecture}): no sirve para conversar."))
+    } else {
+        header.problem()
+    };
+    let projector = kind == "mmproj" || architecture == "clip";
+    Ok(OwnHeader { width: header.embedding_length, projector, problem, architecture })
 }
 
 fn has_disk_table(architecture: &str) -> bool {
@@ -682,11 +716,13 @@ fn parse_header(bytes: &[u8], size: u64) -> Result<Header> {
         seen += 1;
         match (key.as_str(), value) {
             ("general.architecture", Value::Text(text)) => header.architecture = text,
+            ("general.type", Value::Text(text)) => header.kind = Some(text),
             ("tokenizer.ggml.model", Value::Text(text)) => header.tokenizer = Some(text),
             ("clip.projector_type" | "clip.vision.projector_type", Value::Text(text)) => header.projector = Some(text),
             ("tokenizer.ggml.pre", Value::Text(text)) => header.pre_tokenizer = Some(text),
             (key, Value::Number(number)) => match key.strip_prefix(&format!("{}.", header.architecture)) {
                 Some("expert_count") => header.experts = Some(number),
+                Some("embedding_length") => header.embedding_length = Some(number),
                 Some("context_length") => header.context_length = Some(number),
                 _ => {}
             },

@@ -3,6 +3,7 @@
 use crate::brain::Brain;
 use crate::downloads;
 use crate::model_search::{self, Details, Hardware, SearchReply, Sort, Variant, HUB};
+use crate::own_models::Headers;
 use crate::protocol::*;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,7 @@ pub struct Models {
     pub brain: Arc<Brain>,
     hub: String,
     active: Mutex<HashMap<String, CancellationToken>>,
+    pub headers: Headers,
 }
 
 impl Models {
@@ -145,7 +147,7 @@ impl Models {
     }
 
     pub fn with_hub(brain: Arc<Brain>, hub: &str) -> Arc<Self> {
-        Arc::new(Self { brain, hub: hub.into(), active: Mutex::default() })
+        Arc::new(Self { brain, hub: hub.into(), active: Mutex::default(), headers: Headers::default() })
     }
 
     fn root(&self) -> PathBuf {

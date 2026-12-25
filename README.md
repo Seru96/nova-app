@@ -59,6 +59,13 @@ dispositivo recuerda el suyo.
 
 ### Modelo
 
+**Tus modelos** usa los que ya tienes en el ordenador, sin internet. Elige su
+carpeta en **Ajustes → Modelo** y los GGUF que haya en ella, o en sus
+subcarpetas, salen en el selector del chat. Nova reúne los divididos en partes
+(`-00001-of-…`), usa el `mmproj` que tengan al lado y explica por qué no puede
+usar alguno. También puedes añadir un archivo suelto. Nova solo los lee: no los
+copia, los cambia ni los borra.
+
 **Buscar más modelos** consulta Hugging Face en directo y enseña solo los modelos
 GGUF que entiende el llama.cpp de Nova y que caben en el equipo. En cada uno
 recomienda una versión según la gráfica, la RAM y el disco.
