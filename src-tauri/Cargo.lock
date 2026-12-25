@@ -3644,6 +3644,7 @@ dependencies = [
  "llama-cpp-2",
  "minijinja",
  "minijinja-contrib",
+ "nova-device-images",
  "objc2-app-kit",
  "objc2-application-services",
  "objc2-core-foundation",
@@ -3686,6 +3687,13 @@ dependencies = [
  "windows-sys 0.61.2",
  "xcap",
  "zip",
+]
+
+[[package]]
+name = "nova-device-images"
+version = "0.1.0"
+dependencies = [
+ "cmake",
 ]
 
 [[package]]
