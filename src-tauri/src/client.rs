@@ -354,6 +354,13 @@ impl RemoteClient {
         let token = &session.token;
         let method = Method::from_bytes(method.as_bytes()).context("método HTTP no válido")?;
         let mut request = self.http.request(method, url).bearer_auth(token);
+        #[cfg(not(target_os = "ios"))]
+        if session.computer.is_none()
+            && path == "messages"
+            && body.as_ref().is_some_and(|m| m["type"] == "send_chat" && m["screen"] == true)
+        {
+            request = request.header("x-nova-screen", crate::server::LOCAL_SCREEN.as_str());
+        }
         if let Some(body) = body {
             let body = serde_json::to_vec(&body)?;
             // Un archivo grande por datos móviles tarda más que el límite normal.

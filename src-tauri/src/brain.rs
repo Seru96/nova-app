@@ -26,8 +26,12 @@ use tokio_util::sync::CancellationToken;
 const EVENT_BUFFER: usize = 8192;
 
 mod queue;
+mod screen;
+pub(crate) use screen::ScreenRequest;
 
 struct Run {
+    screen: ScreenRequest,
+    simulation: bool,
     batch: Option<String>,
     waiting: usize,
     /// Ya tiene respuesta y espera sitio para seguir.
@@ -118,9 +122,13 @@ impl Brain {
     pub fn save_settings(&self, new: Settings) -> Result<()> {
         new.validate()?;
         let mut new = new;
-        crate::model_choice::remember(&self.settings().engine, &mut new.engine, &self.data_dir);
+        let mut current = self.settings.write().unwrap();
+        new.computer.cloud_allowed.retain(|p| current.computer.cloud_allowed.contains(p)
+            && (*p != crate::settings::CloudProvider::Openai || current.engine.openai_base_url == new.engine.openai_base_url));
+        crate::model_choice::remember(&current.engine, &mut new.engine, &self.data_dir);
         new.save(&self.settings_path())?;
-        *self.settings.write().unwrap() = new;
+        *current = new;
+        drop(current);
         self.config_changed();
         Ok(())
     }
@@ -149,6 +157,16 @@ impl Brain {
 
     pub fn engine_status(&self) -> crate::protocol::EngineStatus {
         let mut status = self.engines.status();
+        status.screen = Some(ScreenStatus {
+            mode: self.settings().computer.mode,
+            how: if status.vision {
+                ScreenHow::Vision
+            } else if status.engine.is_empty() || cfg!(target_os = "linux") {
+                ScreenHow::None
+            } else {
+                ScreenHow::Elements
+            },
+        });
         status.can_redesign = Some(crate::images::plan(self).is_ok());
         status
     }
@@ -193,9 +211,9 @@ impl Brain {
         match message {
             ClientMessage::Ping => self.emit(ServerEvent::Pong),
             ClientMessage::Sync => self.emit(ServerEvent::Snapshot { snapshot: Box::new(self.snapshot()?) }),
-            ClientMessage::SendChat { conversation_id, project_id, text, mode, images, files } => {
+            ClientMessage::SendChat { conversation_id, project_id, text, mode, screen, images, files } => {
                 let attachments = Attachments::read(images, files).await?;
-                self.send_in_project(conversation_id, project_id, &text, mode, attachments)?;
+                self.submit(conversation_id, project_id, &text, mode, attachments, ScreenRequest::remote(screen))?;
             }
             ClientMessage::CancelRun { run_id } => self.cancel_run(&run_id),
             ClientMessage::AnswerIntervention { intervention_id, answer } => {
@@ -231,7 +249,20 @@ impl Brain {
         mode: ChatMode,
         attachments: Attachments,
     ) -> Result<String> {
+        self.submit(conversation_id, project_id, text, mode, attachments, ScreenRequest::Normal)
+    }
+
+    pub(crate) fn submit(
+        self: &Arc<Self>,
+        conversation_id: Option<String>,
+        project_id: Option<String>,
+        text: &str,
+        mode: ChatMode,
+        attachments: Attachments,
+        screen: ScreenRequest,
+    ) -> Result<String> {
         let _guard = self.queue.lock().unwrap();
+        let simulation = self.check_screen(screen)?;
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
             bail!("El mensaje está vacío.");
@@ -252,7 +283,7 @@ impl Brain {
                 .map(|id| self.store.artifacts(id))
                 .transpose()?
                 .is_some_and(|items| items.iter().any(crate::images::generated));
-        let act = without_vision
+        let act = screen != ScreenRequest::Normal || without_vision
             || follow_up
             || mode == ChatMode::Agent
             || crate::intent::is_order(text, !attachments.is_empty())
@@ -291,16 +322,16 @@ impl Brain {
         self.store.save_message_with(&message, &attachments)?;
         self.emit(ServerEvent::MessageCompleted { message });
 
-        self.launch(&conversation, named, act, None);
+        self.launch(&conversation, named, act, None, screen, simulation);
         Ok(conversation.id)
     }
 
-    fn launch(self: &Arc<Self>, conversation: &Conversation, goal: String, act: bool, batch: Option<String>) {
+    fn launch(self: &Arc<Self>, conversation: &Conversation, goal: String, act: bool, batch: Option<String>, screen: ScreenRequest, simulation: bool) {
         let run_id = new_id();
         let cancel = CancellationToken::new();
         self.runs.lock().unwrap().insert(
             run_id.clone(),
-            Run { batch, waiting: 0, returning: false, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
+            Run { screen, simulation, batch, waiting: 0, returning: false, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
         );
         let (brain, conversation_id) = (Arc::clone(self), conversation.id.clone());
         tokio::spawn(async move {
@@ -310,6 +341,12 @@ impl Brain {
                 let (brain, conversation_id, run_id, cancel) =
                     (Arc::clone(&brain), conversation_id.clone(), run_id.clone(), cancel.clone());
                 tokio::spawn(async move {
+                    if screen == ScreenRequest::Local {
+                        if let Err(error) = brain.computer.begin_screen() {
+                            brain.notice(NoticeLevel::Error, error.to_string());
+                            return AgentStatus::Failed;
+                        }
+                    }
                     if act {
                         agent_loop::start(&brain, &conversation_id, &run_id, &goal, cancel).await
                     } else {
@@ -324,6 +361,9 @@ impl Brain {
             });
             brain.computer.release(&run_id).await;
             brain.forget_interventions(&run_id);
+            if screen == ScreenRequest::Local {
+                brain.computer.show_main();
+            }
             brain.finish_run(run_id, status);
         });
     }
@@ -406,6 +446,8 @@ impl Brain {
             .unwrap()
             .insert(id.clone(), Pending { intervention: intervention.clone(), answer: sender });
         let run = intervention.run_id.clone();
+        let local = self.screen_request(&run) == ScreenRequest::Local;
+        let previous = local.then(|| self.computer.before_question()).flatten();
         self.emit(ServerEvent::InterventionRequested { intervention });
         self.yield_slot(&run);
         let result = tokio::select! {
@@ -417,6 +459,13 @@ impl Brain {
             }
         };
         self.reclaim_slot(&run, cancel).await;
+        if local && !self.interventions.lock().unwrap().values().any(|p| p.intervention.run_id == run) {
+            if let Err(error) = self.computer.resume_screen(previous) {
+                self.cancel_run(&run);
+                self.notice(NoticeLevel::Error, error.to_string());
+                return Err(error);
+            }
+        }
         result
     }
 

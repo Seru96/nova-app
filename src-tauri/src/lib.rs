@@ -235,7 +235,23 @@ async fn brain_request(
 }
 
 #[tauri::command]
-fn brain_send(client: State<'_, Arc<RemoteClient>>, message: Value) -> CommandResult<()> {
+fn screen_shortcut_error(app: AppHandle) -> Option<String> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        desktop::shortcut_error(&app)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        None
+    }
+}
+
+#[tauri::command]
+async fn brain_send(client: State<'_, Arc<RemoteClient>>, message: Value) -> CommandResult<()> {
+    if message["type"] == "send_chat" && message["screen"] == true {
+        return client.request("POST", "messages", Some(message)).await.map(|_| ()).map_err(shown);
+    }
     client.send(message).map_err(shown)
 }
 
@@ -778,6 +794,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(desktop::on_window_event);
 
@@ -804,6 +821,7 @@ pub fn run() {
             wake_connection,
             brain_request,
             brain_send,
+            screen_shortcut_error,
             device_state,
             device_cloud_state,
             device_cloud_set_key,

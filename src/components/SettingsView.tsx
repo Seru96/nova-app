@@ -975,6 +975,31 @@ function McpEditor({
   );
 }
 
+function ScreenShortcut({ keys, enabled, saved, onChange }: {
+  keys: string;
+  enabled: boolean;
+  saved: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    // El sistema lo registra justo después de guardar.
+    const timer = setTimeout(() => void api.screenShortcutError().then(setError, () => {}), 500);
+    return () => clearTimeout(timer);
+  }, [saved]);
+  return (
+    <div>
+      <Toggle
+        label={`Atajo ${keys}`}
+        hint="Desde cualquier programa, abre Nova lista para pedirle algo en la pantalla."
+        checked={enabled}
+        onChange={onChange}
+      />
+      {error && <p role="alert" className="mt-1 text-sm text-warn">{error}</p>}
+    </div>
+  );
+}
+
 export function SettingsView() {
   const pendingAlerts = useStore((s) => s.brain.alerts.filter((a) => a.status === "pending").length);
   const info = useStore((state) => state.info);
@@ -2165,8 +2190,40 @@ export function SettingsView() {
                 <p className="text-sm leading-5 text-warn">
                   Pulsa Esc dos veces para detener el control de pantalla.
                 </p>
+                {engineStatus.screen && engineStatus.screen.how !== "none" && (
+                  <p className="text-sm leading-5 text-soft">
+                    {engineStatus.screen.how === "vision"
+                      ? "El modelo que usas ahora ve imágenes: mira capturas de la pantalla."
+                      : "El modelo que usas ahora no ve imágenes: Nova le lee los botones y textos."}
+                  </p>
+                )}
 
                 <div className={dividerClass}>
+                  {info?.can_host && connection?.state === "connected" && connection.mode === "local" && (
+                    <ScreenShortcut
+                      keys={info.platform === "macos" ? "⌃⇧Espacio" : "Ctrl+Mayús+Espacio"}
+                      enabled={computer.shortcut ?? false}
+                      saved={reply.settings.computer.shortcut ?? false}
+                      onChange={(shortcut) => updateComputer({ shortcut })}
+                    />
+                  )}
+                  {!!computer.cloud_allowed?.length && (
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium">Pueden recibir lo que se ve en la pantalla</p>
+                      {computer.cloud_allowed.map((id) => (
+                        <div key={id} className="flex min-h-11 items-center justify-between gap-3 text-sm">
+                          {providers[id].label}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => updateComputer({ cloud_allowed: computer.cloud_allowed?.filter((other) => other !== id) })}
+                          >
+                            Retirar el permiso
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <Toggle
                     label="Mostrar el ratón de Nova"
                     hint="Una flecha con resplandor azul enseña por dónde va y dónde pulsa."

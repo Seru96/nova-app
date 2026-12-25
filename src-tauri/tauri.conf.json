@@ -28,6 +28,7 @@
     }
   },
   "bundle": {
+    "resources": ["licencias/DeskDive-MIT.txt"],
     "active": true,
     "targets": ["nsis", "msi", "app", "dmg"],
     "category": "Productivity",

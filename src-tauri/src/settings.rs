@@ -189,19 +189,14 @@ pub struct McpServer {
     pub trusted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComputerMode {
-    Off,
-    /// Mira la pantalla y señala dónde actuaría, sin tocar nada.
-    DryRun,
-    Live,
-}
+pub use crate::protocol::ComputerMode;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ComputerSettings {
     pub mode: ComputerMode,
+    pub cloud_allowed: Vec<CloudProvider>,
+    pub shortcut: bool,
     pub overlay: bool,
     pub max_actions: u32,
     /// Tapa las ventanas de gestores de contraseñas en las capturas.
@@ -212,6 +207,8 @@ impl Default for ComputerSettings {
     fn default() -> Self {
         Self {
             mode: ComputerMode::DryRun,
+            cloud_allowed: Vec::new(),
+            shortcut: true,
             overlay: true,
             max_actions: 80,
             hide_password_managers: true,

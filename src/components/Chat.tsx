@@ -18,6 +18,8 @@ import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
+import { ScreenButton } from "./ScreenButton";
+import { screenStatus } from "../lib/screen";
 import { Button, IconButton, ReopenButton } from "./ui";
 
 const NO_MESSAGES: ChatMessage[] = [];
@@ -328,6 +330,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  const screenHow = useStore((state) => (state.screen ? screenStatus(state.connection, state.device, state.brain.engine)?.how : undefined));
 
   useLayoutEffect(() => {
     if (!box.current) return;
@@ -344,6 +347,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
       images.map((item) => item.base64),
       files.map(({ name, base64 }) => ({ name, base64 })),
       paths.length > 0 ? "agent" : "chat",
+      screenHow !== undefined,
     );
     if (sent) {
       setText("");
@@ -433,12 +437,19 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             ))}
           </ul>
         )}
+        {(screenHow === "elements" || screenHow === "none") && (
+          <p role="status" className="px-2 pb-2 text-sm text-soft">
+            {screenHow === "elements"
+              ? "Tu modelo no ve imágenes: Nova le leerá los botones y textos. En algunos programas no funciona."
+              : "Para manejar la pantalla hace falta un modelo que vea imágenes."}
+          </p>
+        )}
         <textarea
           ref={box}
           rows={1}
           value={text}
           aria-label="Mensaje"
-          placeholder="Escribe a Nova"
+          placeholder={screenHow ? "¿Qué hago en la pantalla?" : "Escribe a Nova"}
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {
             const files = [...event.clipboardData.files];
@@ -476,6 +487,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             onAttach={() => picker.current?.click()}
             onPick={(folders) => void pick(folders)}
           />
+          <ScreenButton onReady={() => box.current?.focus()} />
           <ModelPicker />
           {runId ? (
             <Button variant="secondary" icon={<Square size={14} fill="currentColor" aria-hidden />} onClick={() => cancelRun(runId)}>

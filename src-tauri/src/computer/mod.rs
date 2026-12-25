@@ -5,6 +5,12 @@
 //! veredictos de seguridad antes de actuar y pausa si el usuario toma el ratón.
 
 pub mod aim;
+pub mod elements;
+mod guard;
+mod screen_model;
+mod visibility;
+pub use guard::Request;
+pub(crate) use screen_model::ScreenModel;
 pub mod capture;
 pub mod input;
 pub mod panic_key;
@@ -216,6 +222,12 @@ struct Session {
     monitor: Option<usize>,
     area: Option<Area>,
     seen: Option<GrayImage>,
+    last: elements::Elements,
+    base: usize,
+    count: usize,
+    grant: Option<elements::Grant>,
+    vision: bool,
+    window: usize,
     rejections: Vec<Rejection>,
     mouse: Option<(i32, i32)>,
     /// Dónde está la flecha de Nova, en la rejilla 0–1000.
@@ -232,6 +244,9 @@ pub struct ComputerControl {
     stopper: Mutex<Option<CancellationToken>>,
     pressing_escape: Arc<AtomicBool>,
     watch_escape: bool,
+    visibility: visibility::Visibility,
+    source: Arc<dyn elements::ElementSource>,
+    hide: Box<dyn Fn() -> Result<()> + Send + Sync>,
 }
 
 impl ComputerControl {
@@ -243,8 +258,27 @@ impl ComputerControl {
             session: tokio::sync::Mutex::new(None),
             stopper: Mutex::new(None),
             pressing_escape: Arc::default(),
-            watch_escape: true,
+            watch_escape: !cfg!(test),
+            visibility: Default::default(),
+            source: Arc::new(elements::Empty),
+            hide: Box::new(|| Ok(())),
         }
+    }
+
+    pub fn desktop(mut self, app: tauri::AppHandle) -> Self {
+        use tauri::Manager;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.source = Arc::new(elements::Native);
+        }
+        self.visibility.app = Some(app.clone());
+        self.hide = Box::new(move || {
+            if let Some(window) = app.get_webview_window("main") {
+                window.hide()?;
+            }
+            Ok(())
+        });
+        self
     }
 
     /// Para el objetivo que esté usando la pantalla.
@@ -289,6 +323,12 @@ impl ComputerControl {
             monitor: None,
             area: None,
             seen: None,
+            last: Default::default(),
+            base: 1,
+            count: 0,
+            grant: None,
+            vision: true,
+            window: usize::MAX,
             rejections: Vec::new(),
             mouse: None,
             pointer: None,
@@ -316,6 +356,24 @@ impl ComputerControl {
         run: &CancellationToken,
         supervisor: &dyn Supervisor,
     ) -> Result<Observation> {
+        self.run_request(
+            Request { action, number: None, field: None, vision: true, window: usize::MAX },
+            settings,
+            run_id,
+            run,
+            supervisor,
+        )
+        .await
+    }
+
+    pub async fn run_request(
+        &self,
+        request: Request,
+        settings: &ComputerSettings,
+        run_id: &str,
+        run: &CancellationToken,
+        supervisor: &dyn Supervisor,
+    ) -> Result<Observation> {
         if settings.mode == ComputerMode::Off {
             bail!("El control de pantalla está desactivado en Ajustes.");
         }
@@ -324,6 +382,9 @@ impl ComputerControl {
             bail!("Otro objetivo está usando la pantalla. Espera a que termine.");
         }
         if slot.is_none() {
+            if cfg!(target_os = "macos") && !request.vision && settings.mode == ComputerMode::DryRun {
+                permissions::request(true)?;
+            }
             *slot = Some(self.open_session(run_id, run, settings)?);
             if settings.overlay {
                 self.overlay.prepare();
@@ -333,7 +394,7 @@ impl ComputerControl {
         let outcome = tokio::select! {
             biased;
             _ = session.run.clone().cancelled_owned() => Err(anyhow::anyhow!(crate::model_engine::CANCELLED)),
-            outcome = self.perform(session, &action, settings, supervisor) => outcome,
+            outcome = self.perform(session, &request, settings, supervisor) => outcome,
         };
         if run.is_cancelled() {
             // La acción pudo quedar a medias con una tecla pulsada.
@@ -352,31 +413,62 @@ impl ComputerControl {
     async fn perform(
         &self,
         session: &mut Session,
-        action: &Action,
+        request: &Request,
         settings: &ComputerSettings,
         supervisor: &dyn Supervisor,
     ) -> Result<Observation> {
+        let action = &request.action;
+        session.vision = request.vision;
+        session.window = request.window;
         let dry_run = settings.mode != ComputerMode::Live;
         if action.touches() {
             let Some(area) = session.area else {
                 bail!("Mira la pantalla con «look» antes de actuar.");
             };
-            session.actions += 1;
+            session.actions +=
+                if matches!(action, Action::TypeText { .. }) && (request.field.is_some() || request.number.is_some()) {
+                    2
+                } else {
+                    1
+                };
             if session.actions > settings.max_actions {
                 bail!("Se ha llegado al límite de {} acciones de pantalla por objetivo.", settings.max_actions);
             }
-            let action = &self.aim(session, action, settings, supervisor).await?;
-            // La flecha sale ya: si hay que pedir permiso, señala sobre qué.
-            let arrival = tokio::time::Instant::now() + self.point_at(session, area, action, settings);
-            match safety::judge(action) {
-                Verdict::Allow => {}
-                Verdict::Deny(reason) => bail!("{reason}."),
-                Verdict::Confirm(_) if dry_run => {}
-                Verdict::Confirm(reason) => {
-                    supervisor.approve(&format!("{}. {reason}.", action.describe()), &action.describe()).await?;
+            let selected = match request.number {
+                Some(n) => Some(self.resolve(session, n, area, settings.hide_password_managers).await?),
+                None => None,
+            };
+            let mut resolved = if selected.is_none() && session.vision {
+                self.aim(session, action, settings, supervisor).await?
+            } else {
+                action.clone()
+            };
+            let mut cue = None;
+            let mut field = request.field;
+            if let (Some((x, y)), Action::TypeText { target, .. }) = (field, action) {
+                let click = Action::Click { x, y, target: target.clone() };
+                let click = if session.vision { self.aim(session, &click, settings, supervisor).await? } else { click };
+                field = click.point();
+                cue = Some(click);
+            }
+            if let Some(e) = &selected {
+                let (x, y) = e.grid(area);
+                match &mut resolved {
+                    Action::Click { x: a, y: b, .. }
+                    | Action::DoubleClick { x: a, y: b, .. }
+                    | Action::RightClick { x: a, y: b, .. }
+                    | Action::Scroll { x: a, y: b, .. } => (*a, *b) = (x, y),
+                    Action::TypeText { target, .. } if e.role.writable() => {
+                        cue = Some(Action::Click { x, y, target: target.clone() });
+                    }
+                    _ => bail!("Elige un campo de texto."),
                 }
             }
-            tokio::time::sleep_until(arrival).await;
+            let action = &resolved;
+            if let Verdict::Deny(reason) = safety::judge(action) {
+                bail!("{reason}.");
+            }
+            tokio::time::sleep(self.point_at(session, area, cue.as_ref().unwrap_or(action), settings)).await;
             if dry_run {
                 let mut observation = self.observe(session, action, settings, supervisor, true).await?;
                 observation.text = format!(
@@ -388,9 +480,7 @@ impl ComputerControl {
                 return Ok(observation);
             }
             self.check_user_is_away(session, supervisor).await?;
-            let linger = if settings.overlay { self.show_press(session, action) } else { Duration::ZERO };
-            self.act(area, action).await?;
-            tokio::time::sleep(linger).await;
+            self.guarded(session, action, selected.as_ref(), field, settings, supervisor).await?;
             session.mouse = Some(self.blocking(|input| input.position()).await?);
         }
         if let Action::Wait { seconds } = action {
@@ -517,7 +607,14 @@ impl ComputerControl {
         Ok(())
     }
 
-    async fn act(&self, area: Area, action: &Action) -> Result<()> {
+    async fn act(
+        &self,
+        area: Area,
+        action: &Action,
+        point: Option<(i32, i32)>,
+        actual: Option<elements::Element>,
+        id: (u32, usize),
+    ) -> Result<()> {
         let at = |x: i32, y: i32| area.to_screen(x, y);
         match action.clone() {
             Action::Look { .. } | Action::Wait { .. } => Ok(()),
@@ -525,28 +622,40 @@ impl ComputerControl {
                 let (x, y) = at(x, y);
                 self.blocking(move |input| input.move_to(x, y)).await
             }
-            Action::Click { x, y, .. } => self.click(at(x, y), MouseButton::Left, 1).await,
-            Action::DoubleClick { x, y, .. } => self.click(at(x, y), MouseButton::Left, 2).await,
-            Action::RightClick { x, y, .. } => self.click(at(x, y), MouseButton::Right, 1).await,
+            Action::Click { x, y, .. } => self.click(point.unwrap_or(at(x, y)), MouseButton::Left, 1, actual, id).await,
+            Action::DoubleClick { x, y, .. } => {
+                self.click(point.unwrap_or(at(x, y)), MouseButton::Left, 2, actual, id).await
+            }
+            Action::RightClick { x, y, .. } => {
+                self.click(point.unwrap_or(at(x, y)), MouseButton::Right, 1, actual, id).await
+            }
             Action::Scroll { x, y, direction, amount } => {
-                let (x, y) = at(x, y);
-                let amount = amount.abs().clamp(1, 30);
+                let (x, y) = point.unwrap_or(at(x, y));
+                let amount = amount.saturating_abs().clamp(1, 30);
                 let (amount, horizontal) = match direction {
                     ScrollDirection::Up => (-amount, false),
                     ScrollDirection::Down => (amount, false),
                     ScrollDirection::Left => (-amount, true),
                     ScrollDirection::Right => (amount, true),
                 };
+                let source = self.source.clone();
                 self.blocking(move |input| {
                     input.move_to(x, y)?;
+                    if source.at(x, y)? != actual || source.foreground()? != id {
+                        bail!(elements::AGAIN);
+                    }
                     input.scroll(amount, horizontal)
                 })
                 .await
             }
             Action::Drag { x, y, to_x, to_y, .. } => {
                 let (from, to) = (at(x, y), at(to_x, to_y));
+                let source = self.source.clone();
                 self.blocking(move |input| {
                     input.move_to(from.0, from.1)?;
+                    if source.at(from.0, from.1)? != actual || source.foreground()? != id {
+                        bail!(elements::AGAIN);
+                    }
                     input.press(true)?;
                     // Pasos intermedios: muchos programas ignoran un salto.
                     let moved = (1..=DRAG_STEPS).try_for_each(|step| {
@@ -565,6 +674,7 @@ impl ComputerControl {
                 // A trozos, para que Esc pare también un texto largo.
                 let characters: Vec<char> = text.chars().collect();
                 for chunk in characters.chunks(24) {
+                    guard::typing(&*self.source, id, actual.as_ref(), point, action)?;
                     let chunk: String = chunk.iter().collect();
                     self.blocking(move |input| input.type_text(&chunk)).await?;
                 }
@@ -583,12 +693,38 @@ impl ComputerControl {
         }
     }
 
-    async fn click(&self, (x, y): (i32, i32), button: MouseButton, times: u8) -> Result<()> {
+    async fn click(
+        &self,
+        (x, y): (i32, i32),
+        button: MouseButton,
+        times: u8,
+        expected: Option<elements::Element>,
+        id: (u32, usize),
+    ) -> Result<()> {
+        let source = self.source.clone();
+        let cancel = self.stopper.lock().unwrap().clone();
         self.blocking(move |input| {
             input.move_to(x, y)?;
             // Los menús que se abren al pasar por encima necesitan un momento.
             std::thread::sleep(Duration::from_millis(40));
-            input.click(button, times)
+            if source.at(x, y)? != expected
+                || source.foreground()? != id
+                || cancel.as_ref().is_some_and(|token| token.is_cancelled())
+            {
+                bail!(elements::AGAIN);
+            }
+            input.click(button, 1)?;
+            if times == 2 {
+                std::thread::sleep(Duration::from_millis(60));
+                if source.at(x, y)? != expected
+                    || source.foreground()? != id
+                    || cancel.as_ref().is_some_and(|token| token.is_cancelled())
+                {
+                    bail!(elements::AGAIN);
+                }
+                input.click(button, 1)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -623,8 +759,30 @@ impl ComputerControl {
             session.rejections.clear();
             session.pointer = None;
         }
-        self.park(session, dry_run.then(|| action.describe()), settings);
         supervisor.frame(&frame, action, dry_run);
+        let list = self
+            .list(frame.area, settings.hide_password_managers)
+            .await
+            .unwrap_or_else(|_| elements::Elements { incomplete: true, ..Default::default() });
+        self.park(session, dry_run.then(|| action.describe()), settings);
+        let unchanged = list == session.last;
+        session.base += session.count;
+        let (controls, count) = list.render(session.vision, session.window, session.base);
+        session.count = count;
+        session.last = list;
+        if !session.vision {
+            if count == 0 {
+                session.area = None;
+                bail!("Este programa no se deja leer. Necesitas un modelo con visión para manejarlo.");
+            }
+            let status = if unchanged { "La pantalla no ha cambiado. " } else { "" };
+            let window = session.last.window.chars().filter(|c| !c.is_control()).take(120).collect::<String>();
+            let app = &session.last.app;
+            return Ok(Observation {
+                text: format!("{status}Ventana activa «{app} — {window}».{controls}"),
+                image: None,
+            });
+        }
 
         // Sin la resolución: con ella los modelos calculan en píxeles.
         let mut text = "Captura de la pantalla completa, con coordenadas de 0 a 1000.".to_string();
@@ -634,6 +792,7 @@ impl ComputerControl {
         if let Some(focused) = &frame.focused {
             text.push_str(&format!(" Ventana activa: {focused}."));
         }
+        text.push_str(&controls);
         let change = session.seen.as_ref().map(|seen| difference(seen, &print));
         if change.is_some_and(|change| change <= SAME_SCREEN) {
             text.push_str(" La pantalla no ha cambiado desde la última imagen: puede que la acción no haya hecho nada.");
@@ -666,6 +825,10 @@ pub mod testing {
     pub struct FakeDesktop {
         pub log: Mutex<Vec<String>>,
         pub mouse: Mutex<(i32, i32)>,
+        pub controls: Mutex<elements::Elements>,
+        pub secure: AtomicBool,
+        /// Como si el programa no contestara al leer un punto o el foco.
+        pub unreadable: AtomicBool,
         /// Como si macOS no diera permiso para ver la pantalla.
         pub denied: AtomicBool,
         pub(super) shade: Mutex<u8>,
@@ -688,6 +851,39 @@ pub mod testing {
                 focused: Some("Editor".into()),
                 monitors: 1,
             })
+        }
+    }
+
+    pub fn button(name: &str) -> elements::Element {
+        elements::Element {
+            role: elements::Role::Button,
+            name: name.into(),
+            value: None,
+            area: Area { x: 100, y: 120, width: 100, height: 40 },
+            enabled: true,
+            password: false,
+            own: false,
+        }
+    }
+
+    impl elements::ElementSource for FakeDesktop {
+        fn list(&self, _: bool) -> Result<elements::Elements> {
+            Ok(self.controls.lock().unwrap().clone())
+        }
+        fn at(&self, _: i32, _: i32) -> Result<Option<elements::Element>> {
+            if self.unreadable.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            Ok(self.controls.lock().unwrap().items.first().cloned())
+        }
+        fn focused(&self) -> Result<Option<elements::Element>> {
+            if self.unreadable.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            Ok(self.controls.lock().unwrap().items.first().cloned())
+        }
+        fn secure(&self) -> bool {
+            self.secure.load(Ordering::Relaxed)
         }
     }
 
@@ -724,6 +920,7 @@ pub mod testing {
 
     pub fn control(desktop: &Arc<FakeDesktop>) -> ComputerControl {
         let mut control = ComputerControl::new(desktop.clone(), desktop.clone(), Arc::new(NoOverlay));
+        control.source = desktop.clone();
         control.watch_escape = false;
         control
     }
@@ -758,12 +955,14 @@ mod tests {
         fn frame(&self, _: &Frame, _: &Action, _: bool) {}
     }
 
+    mod controls;
+
     fn judge(yes: bool) -> Judge {
         Judge { yes, sees: Sighting::Unchecked, calls: Default::default(), asked: Mutex::default() }
     }
 
     fn settings(mode: ComputerMode) -> ComputerSettings {
-        ComputerSettings { mode, overlay: false, max_actions: 5, hide_password_managers: true }
+        ComputerSettings { mode, overlay: false, max_actions: 5, ..Default::default() }
     }
 
     fn click(target: &str) -> Action {

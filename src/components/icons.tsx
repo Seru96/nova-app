@@ -51,6 +51,7 @@ export const Download = icon("M12 3v13M6 10.5l6 6l6-6M3.5 21h17");
 export const ExternalLink = icon("M11 4.5H3.5v16h16V13M14 3.5h6.5V10M20.5 3.5L11 13");
 export const Link2 = icon("M9.5 7H7a5 5 0 0 0 0 10h2.5M14.5 7H17a5 5 0 0 1 0 10h-2.5M8 12h8");
 export const Menu = icon("M3 6h18M3 12h18M3 18h11");
+export const ScreenPointer = icon("M21 9.5v-5H3v11h6M8 20h4M12 9.5l9.5 4-4.1 1.5-1.5 4z");
 export const Paperclip = icon("M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8L9.5 17a1.7 1.7 0 0 1-2.4-2.4L14.5 7");
 export const Plus = icon("M12 4v16M4 12h16");
 export const RefreshCw = icon("M20 10A8.3 8.3 0 0 0 5 7.5L3.5 10M3.5 4v6h6M4 14a8.3 8.3 0 0 0 15 2.5l1.5-2.5M20.5 20v-6h-6");

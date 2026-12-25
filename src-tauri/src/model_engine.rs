@@ -175,6 +175,7 @@ impl EngineRouter {
         let local = self.local.status();
         match self.interactive() {
             Ok(engine) if !engine.is_local() => EngineStatus {
+                screen: None,
                 can_redesign: None,
                 state: EngineState::Ready,
                 engine: engine.name(),
@@ -184,6 +185,7 @@ impl EngineRouter {
             // En modo híbrido, las imágenes pueden ir a la API aunque el local no las entienda.
             Ok(_) => EngineStatus { vision: self.vision().is_ok(), ..local },
             Err(error) => EngineStatus {
+                screen: None,
                 can_redesign: None,
                 state: if local.state == EngineState::Error { EngineState::Error } else { EngineState::Unconfigured },
                 engine: String::new(),
@@ -262,6 +264,7 @@ pub mod testing {
     impl LocalModel for ScriptedEngine {
         fn status(&self) -> EngineStatus {
             EngineStatus {
+                screen: None,
                 can_redesign: None,
                 state: EngineState::Ready,
                 engine: self.name(),

@@ -39,6 +39,8 @@ use tokio_util::sync::CancellationToken;
 
 /// Holgado para el máximo de imágenes y archivos por mensaje.
 const MAX_MESSAGE_BYTES: usize = 40_000_000;
+// Solo la sesión de escritorio de este proceso puede pedir que se oculte Nova.
+pub(crate) static LOCAL_SCREEN: std::sync::LazyLock<String> = std::sync::LazyLock::new(new_token);
 const SERVER_TOKEN: &str = "server_token";
 /// Tailscale puede conectarse después que Nova, o cambiar de red.
 const RECHECK: Duration = Duration::from_secs(20);
@@ -307,10 +309,17 @@ async fn snapshot(State(server): App) -> Api<Json<Snapshot>> {
 }
 
 /// La misma mensajería del WebSocket, para quien solo pueda hacer peticiones.
-async fn message(State(server): App, Json(message): Json<ClientMessage>) -> Api<Json<Value>> {
-    if let ClientMessage::SendChat { conversation_id, project_id, text, mode, images, files } = message {
+async fn message(State(server): App, headers: HeaderMap, Json(message): Json<ClientMessage>) -> Api<Json<Value>> {
+    if let ClientMessage::SendChat { conversation_id, project_id, text, mode, screen, images, files } = message {
         let attachments = Attachments::read(images, files).await?;
-        let id = server.brain.send_in_project(conversation_id, project_id, &text, mode, attachments)?;
+        let local = headers.get("x-nova-screen").and_then(|v| v.to_str().ok())
+            .is_some_and(|value| same_secret(&LOCAL_SCREEN, value));
+        let origin = if screen && local {
+            crate::brain::ScreenRequest::Local
+        } else {
+            crate::brain::ScreenRequest::remote(screen)
+        };
+        let id = server.brain.submit(conversation_id, project_id, &text, mode, attachments, origin)?;
         let run = server.brain.active_run(&id);
         return Ok(Json(json!({ "conversation_id": id, "run_id": run })));
     }

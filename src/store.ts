@@ -61,7 +61,11 @@ interface Store {
   loadConversation: (id: string, fromDevice?: boolean) => Promise<void>;
   refreshDevice: () => Promise<void>;
   setAnswerMode: (mode: AnswerMode) => Promise<void>;
-  sendChat: (text: string, images?: string[], files?: FileUpload[], mode?: ChatMode) => Promise<boolean>;
+  sendChat: (text: string, images?: string[], files?: FileUpload[], mode?: ChatMode, screen?: boolean) => Promise<boolean>;
+  /** El mensaje siguiente se hace en la pantalla. */
+  screen: boolean;
+  /** Lo ha pedido el atajo: el botón se enciende en cuanto se sepa el modo. */
+  screenAsked: boolean;
   deleteConversation: (id: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   answer: (interventionId: string, answer: InterventionAnswer) => Promise<void>;
@@ -228,6 +232,8 @@ export const useStore = create<Store>((set, get) => {
     conversationId: null,
     artifactId: null,
     highlightedAlert: null,
+    screen: false,
+    screenAsked: false,
     findingModels: false,
     toasts: [],
 
@@ -258,6 +264,7 @@ export const useStore = create<Store>((set, get) => {
             conversationId: brain.conversations.some((item) => item.id === conversationId) ? conversationId : null,
             artifactId: null,
             highlightedAlert: null,
+            screen: false,
             projectId: !changed && view === "chat" && !conversationId ? state.projectId : null,
             view: view === "project" || view === "projects" ||
               (connection.state === "disconnected" && device?.mode !== "device") ? "chat" : view,
@@ -272,6 +279,8 @@ export const useStore = create<Store>((set, get) => {
           void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().hide());
         })),
         listen("nova-link", () => void followLink()),
+        listen("nova-screen", () => get().navigate(() =>
+          set({ conversationId: null, projectId: null, artifactId: null, view: "chat", screenAsked: true }))),
       ]);
       const wake = () => {
         if (document.hidden) return;
@@ -357,7 +366,7 @@ export const useStore = create<Store>((set, get) => {
       });
     },
 
-    sendChat: async (text, images = [], files = [], mode: ChatMode = "chat") => {
+    sendChat: async (text, images = [], files = [], mode: ChatMode = "chat", screen = false) => {
       const { conversationId, device, connection, brain, projectId } = get();
       if (projectId && (connection?.state !== "connected" || answerer(connection, device) === "device")) {
         get().notify("error", "Para trabajar en un proyecto necesitas usar el ordenador.");
@@ -375,14 +384,14 @@ export const useStore = create<Store>((set, get) => {
             flush();
           }
           return await api.sendChat({
-            type: "send_chat", text, mode, images, files,
+            type: "send_chat", text, mode, images, files, ...(screen && { screen }),
             ...(conversationId ? { conversation_id: conversationId } : projectId && { project_id: projectId }),
           });
         } catch (error) {
           // La conexión se ha perdido y aún no había aviso de ello.
           // El modelo del móvil no lee adjuntos: con ellos, el mensaje se queda sin enviar.
           if (projectId && neverSent(error)) throw new Error("Para trabajar en un proyecto necesitas usar el ordenador.");
-          offline = !projectId && images.length + files.length === 0 && device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
+          offline = !screen && !projectId && images.length + files.length === 0 && device?.mode === "auto" && device.status.available && mode === "chat" && neverSent(error);
           if (offline || started !== generation) return undefined;
           throw error;
         }
@@ -390,6 +399,7 @@ export const useStore = create<Store>((set, get) => {
       if (started !== generation) return false;
       if (offline) return sendToDevice(text);
       if (!reply) return false;
+      if (screen) set({ screen: false });
       if (reply.run_id && hasPhotos(get().info)) askedHere(reply.run_id, reply.conversation_id);
       if (!conversationId && !get().conversationId && get().view === "chat" && get().projectId === projectId) {
         flush();

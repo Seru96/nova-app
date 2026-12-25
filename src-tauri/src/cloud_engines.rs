@@ -86,6 +86,10 @@ impl Claude {
 
 #[async_trait]
 impl ModelEngine for Claude {
+    fn screen_destination(&self) -> Option<(CloudProvider, &str)> {
+        Some((CloudProvider::Claude, ""))
+    }
+
     fn name(&self) -> String {
         self.model.clone()
     }
@@ -182,6 +186,10 @@ impl OpenAi {
 
 #[async_trait]
 impl ModelEngine for OpenAi {
+    fn screen_destination(&self) -> Option<(CloudProvider, &str)> {
+        Some((CloudProvider::Openai, &self.base))
+    }
+
     fn name(&self) -> String {
         self.model.clone()
     }
@@ -258,6 +266,10 @@ impl Gemini {
 
 #[async_trait]
 impl ModelEngine for Gemini {
+    fn screen_destination(&self) -> Option<(CloudProvider, &str)> {
+        Some((CloudProvider::Gemini, ""))
+    }
+
     fn name(&self) -> String {
         self.model.clone()
     }

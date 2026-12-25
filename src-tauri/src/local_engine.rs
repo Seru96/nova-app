@@ -194,6 +194,7 @@ impl LocalModel for LocalEngine {
         let shared = self.shared.lock().unwrap();
         let state = if self.is_available() { shared.state } else { EngineState::Unconfigured };
         EngineStatus {
+            screen: None,
             can_redesign: None,
             state,
             engine: self.name(),
