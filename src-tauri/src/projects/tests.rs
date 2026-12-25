@@ -1,5 +1,6 @@
 use super::*;
 use crate::brain::testing::{wait_for, TestBrain};
+use crate::model_engine::testing::STILL_WRITING;
 use crate::store::Store;
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
@@ -166,8 +167,8 @@ async fn reading_a_marked_chat_taints_notes_and_requires_full_approval() {
 
 #[tokio::test]
 async fn waiting_frees_the_local_slot_and_mail_keeps_moving() {
-    let ask = r#"{"thought":"","action":"ask_user","args":{"question":"¿Qué día?"}}"#;
-    let test = TestBrain::new(&[ask; 8]);
+    // El primero pregunta y el segundo sigue escribiendo: no queda sitio para un tercero.
+    let test = TestBrain::new(&[ASK, STILL_WRITING]);
     let b = &test.brain;
     let db = &b.store;
     let p = project(db, "Viaje");
@@ -192,15 +193,14 @@ async fn waiting_frees_the_local_slot_and_mail_keeps_moving() {
     })
     .await;
     assert!(b.move_chat(&first.conversation_id, None).is_err());
-    assert!(b.snapshot().unwrap().active_runs.len() >= 2);
+    assert_eq!(b.snapshot().unwrap().active_runs.len(), 2);
     b.stop_project(&p.id).unwrap();
     let queued = || db.members(&p.id).unwrap().iter().filter(|c| c.task == Some(Task::Queued)).count();
-    let left = queued();
-    assert!(left > 0);
+    assert_eq!(queued(), 6);
     while b.busy() {
         wait_for(&mut events, |e| matches!(e, ServerEvent::RunFinished { .. }).then_some(())).await;
     }
-    assert_eq!(queued(), left);
+    assert_eq!(queued(), 6);
 }
 
 #[test]

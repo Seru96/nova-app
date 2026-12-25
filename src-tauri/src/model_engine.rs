@@ -214,6 +214,8 @@ pub mod testing {
 
     /// En el guion, una respuesta que llega al tope sin terminar.
     pub const TOO_LONG: &str = "<sin fin>";
+    /// En el guion, una respuesta que no acaba hasta que se para.
+    pub const STILL_WRITING: &str = "<escribiendo>";
 
     impl ScriptedEngine {
         pub fn new(replies: &[&str]) -> Self {
@@ -254,6 +256,10 @@ pub mod testing {
             };
             if reply == TOO_LONG {
                 bail!("La respuesta del modelo local ha llegado al límite de longitud.");
+            }
+            if reply == STILL_WRITING {
+                cancel.cancelled().await;
+                bail!(CANCELLED);
             }
             if let Some(sink) = sink {
                 for piece in reply.split_inclusive(' ') {
