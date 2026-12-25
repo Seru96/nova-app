@@ -7,3 +7,4 @@ rustflags = ["-C", "target-feature=+crt-static"]
 [env]
 LLAMA_STATIC_CRT = "1"
 CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+CMAKE_PROJECT_INCLUDE_BEFORE = { value = "cmake/ios.cmake", relative = true }

@@ -12,7 +12,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # llama.cpp se compila para la misma versión mínima que la app.
+  # La mínima de Nova, para la parte en Swift. Sin ella se usa una más antigua.
   IPHONEOS_DEPLOYMENT_TARGET: "15.0"
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ios-llvm-tools
+          key: ios-15
       - run: npm ci
       - run: npm run build
       - name: cargo check para dispositivo
