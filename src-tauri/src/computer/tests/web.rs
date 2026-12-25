@@ -74,9 +74,12 @@ async fn reads_the_whole_page_and_uses_what_is_offscreen() {
     assert!(after.starts_with("No ha cambiado nada"), "{after}");
     // El ratón ha ido hasta ella, tras desplazar la página.
     assert_eq!(t.log(), ["click Left x1 200,260"]);
+    // Si el clic no hizo nada, a la segunda lo acciona el sistema.
+    t.step(json!({"action":"click","element":3})).await.unwrap();
+    assert_eq!(t.log()[1], "press 32 GB de memoria. Pago mensual de 90 €");
     // Entre dos botones iguales, el que se ha elegido.
     t.step(json!({"action":"click","element":5})).await.unwrap();
-    assert_eq!(t.log().len(), 2);
+    assert_eq!(t.log().len(), 3);
     let (_, y) = *t.desktop.mouse.lock().unwrap();
     let area = t.desktop.controls.lock().unwrap().items[5].area;
     assert!(area.contains(200, y));

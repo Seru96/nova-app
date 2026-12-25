@@ -87,7 +87,7 @@ impl ComputerControl {
         supervisor: &dyn Supervisor,
     ) -> Result<Action> {
         let page = s.page.as_ref().context(AGAIN)?;
-        let (id, caution) = (page.id, page.caution());
+        let (id, caution, idle) = (page.id, page.caution(), page.idle);
         let known = page
             .control(n)
             .with_context(|| format!("No hay ningún [{n}] en la página. Usa un número de la última lista."))?
@@ -163,6 +163,11 @@ impl ComputerControl {
                 Ok((spot(source, &e, area)?, e))
             })
             .await?;
+        // Si el clic anterior en el mismo sitio no hizo nada, esta vez lo acciona el sistema.
+        let found = match found {
+            (Some(_), e) if idle == Some(known.key) && matches!(action, Action::Click { .. }) => (None, e),
+            found => found,
+        };
         match (found, &action) {
             ((None, _), Action::Scroll { .. }) => bail!(AGAIN),
             ((Some((point, seen)), _), Action::Scroll { .. }) => {

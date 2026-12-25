@@ -909,7 +909,7 @@ impl ComputerControl {
             _ => {
                 let text = page.around(used, before.as_ref(), window);
                 match before.filter(|_| action.touches()) {
-                    Some(before) => format!("{}\n{text}", page.changes(&before)),
+                    Some(before) => format!("{}\n{text}", page.changes(used, &before)),
                     None => text,
                 }
             }
