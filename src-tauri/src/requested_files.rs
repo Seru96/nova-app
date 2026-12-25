@@ -67,26 +67,40 @@ static ONLY_FORMAT: LazyLock<Regex> = LazyLock::new(|| {
 /// Habla de un archivo suyo, no de lo que ha hecho Nova.
 static THEIRS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(adjunt\w+|he subido|te paso|mi (archivo|documento|fichero))\b"));
 /// Pedir algo hecho. «Lee», «resume» o «explica» no lo son.
-static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
-        r"\b(haz(me|nos|lo|la|melo|mela)?|hacer(me|lo|la)?|haga[sn]?|crea\w*|cree[sn]?|gener[aeo]\w*|escrib\w+|redact\w+|prepar\w+|elabor\w+|monta\w*|dame\w*|pasa\w*|convert\w+|convier\w+|export\w+|guard[ae]\w*|quiero|quisiera|querria|necesit\w+|mandame\w*|enviame\w*|sacame\w*|pon(me|lo|la|melo)?|transform\w+|make|create|write|generate|convert|save|give|need|want|draft)\b",
-    )
-});
+const ASK_VERBS: &str = r"\b(haz(me|nos|lo|la|melo|mela)?|hacer(me|lo|la)?|haga[sn]?|crea\w*|cree[sn]?|gener[aeo]\w*|escrib\w+|redact\w+|prepar\w+|elabor\w+|monta\w*|dame\w*|pasa\w*|convert\w+|convier\w+|export\w+|guard[ae]\w*|quiero|quisiera|querria|necesit\w+|mandame\w*|enviame\w*|sacame\w*|pon(me|lo|la|melo)?|transform\w+|make|create|write|generate|convert|save|give|need|want|draft)\b";
+static ASKS: LazyLock<Regex> = LazyLock::new(|| pattern(ASK_VERBS));
 /// Un encargo sin verbo: «un docx de ejemplo», «y en PDF».
 static BARE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^((y|ahora|mejor|tambien|pero|vale|ok)[ ,]+)*(un|una|en|a|como|lo mismo|el mismo)\b"));
 static CONVERTS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"\b(pasa\w*|convert\w+|convier\w+|export\w+|guard[ae]\w*|transform\w+|mismo|save|convert)\b|\b(ponlo|damelo|hazlo|quiero|lo|y|ahora|tambien) (en|a)\b")
 });
-/// Piden una explicación o un programa que haga archivos, no el archivo.
+/// Piden una explicación o un programa que haga archivos, no el archivo. «Para la
+/// web» solo dice dónde se va a usar.
 static ABOUT: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"\bcomo (se |puedo |podria |debo )?(hace|hago|crea|crear|hacer|genera|generar|convierte|convertir|convierto|pasar|paso|exportar|exporto|guardar|guardo)\b|\bhow (to|do|can)\b|^\W*(sabes|eres capaz)\b|\b(script|programa|codigo|funcion|macro|aplicacion|app|pagina web|web|python|javascript|comando)\b",
+        r"\bcomo (se |puedo |podria |debo )?(hace|hago|crea|crear|hacer|genera|generar|convierte|convertir|convierto|pasar|paso|exportar|exporto|guardar|guardo)\b|\bhow (to|do|can)\b|^\W*(sabes|eres capaz)\b|\b(macro|comando)\b|\b(en|con|usando|in|with|using) (python|javascript)\b",
+    )
+});
+/// Pide un programa: el archivo que se nombra detrás lo hará él.
+static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
+    let noun = r"(script|programa|codigo|funcion|aplicacion|app|pagina web|web)";
+    let filler = r"((un|una|el|la|me|nuev[oa]|pequen[oa]|sencill[oa]|simple|a|the|small|new) )*";
+    pattern(&format!(r"(^\W*|{ASK_VERBS} ){filler}{noun}\b"))
+});
+/// Quiere todo en un mismo archivo.
+static JOINS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"\b(junt[ae]\w*|juntar\w*|un[ei]\w{0,3}l[oa]s?|un(e|ir) (todo|las|los|ambos|ambas)|combin\w+|reun[ei]\w*|un (solo|mismo|unico)|merge|combine|join)\b")
+});
+/// La respuesta dice que entrega un archivo.
+static CLAIMS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"\b(aqui (tienes|esta|va)|he (creado|generado|preparado|guardado)|te (dejo|adjunto|paso)|here is|i have created) (ya )?(el|la|tu|un|una|the|your|a) (\w+ )?(en |de |en formato )?(microsoft )?(docx|word|pdf|xlsx|excel)\b",
     )
 });
 
 /// Sin tildes ni mayúsculas, que en un mensaje rápido se olvidan.
-fn simple(text: &str) -> String {
+pub(crate) fn simple(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|character| match character {
@@ -148,6 +162,9 @@ impl Request {
                 _ => Some(Format::Sheet),
             };
             let mut before = plain[..found.start()].trim_end_matches('.');
+            if PROGRAM.is_match(before) {
+                continue;
+            }
             let named = before.len() < found.start() && before.ends_with(|c: char| c.is_alphanumeric());
             if named {
                 before = before.trim_end_matches(|c: char| !c.is_whitespace());
@@ -219,6 +236,11 @@ impl Request {
             self.converts = !self.formats.is_empty();
         }
         Ok(())
+    }
+
+    /// Quiere un solo archivo con todo.
+    pub fn joins(&self) -> bool {
+        JOINS.is_match(&simple(&self.text))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -346,6 +368,11 @@ fn written(artifact: &Artifact) -> Option<String> {
         _ => false,
     };
     (fits && !artifact.content.trim().is_empty()).then(|| artifact.content.clone())
+}
+
+/// Es un texto que se puede juntar con otros en un documento.
+pub fn is_text(artifact: &Artifact) -> bool {
+    written(artifact).is_some()
 }
 
 fn is_csv(language: &str) -> bool {
@@ -594,6 +621,36 @@ pub async fn complete(
     Ok(())
 }
 
+/// Si la respuesta dice que entrega un Word y no lo hay, lo pide como si lo
+/// hubiera pedido el usuario. Sin nada que convertir, lo desmiente.
+pub fn keep_word(brain: &Brain, message: &mut ChatMessage, request: &mut Request) -> Result<()> {
+    if !request.is_empty() {
+        return Ok(());
+    }
+    let said = simple(&message.content);
+    let Some(claim) = CLAIMS.find(&said) else { return Ok(()) };
+    let format = match claim.as_str().rsplit(' ').next() {
+        Some("docx" | "word") => Format::Word,
+        Some("pdf") => Format::Pdf,
+        _ => Format::Sheet,
+    };
+    let known = brain.store.shown_artifacts(&message.conversation_id)?;
+    if known.iter().any(|artifact| artifact.kind == kind_of(format)) {
+        return Ok(());
+    }
+    let draft = known
+        .iter()
+        .filter(|artifact| !artifact.on_disk() && message.content.contains(&format!("[[artifact:{}]]", artifact.id)))
+        .find_map(written)
+        .or_else(|| inside(&message.content).map(|(_, content)| content));
+    if draft.is_some_and(|content| usable(&content, format)) && !request.refused.contains(&format) {
+        request.formats.push(format);
+    } else {
+        message.content.push_str(&format!("\n\nEn realidad no he creado ningún archivo {}. Pídemelo y lo hago.", label(format)));
+    }
+    Ok(())
+}
+
 /// Segunda oportunidad: se pide solo el contenido, sin nada más.
 async fn write(brain: &Brain, message: &ChatMessage, request: &Request, cancel: &CancellationToken) -> Result<String> {
     let engine = brain.engines.interactive()?;
@@ -764,13 +821,17 @@ mod tests {
             ("Genera un archivo de Microsoft Word", vec![Word]),
             ("Necesito un ejemplo de un docx", vec![Word]),
             ("Create a PDF invoice", vec![Pdf]),
+            ("Prepara un texto de bienvenida para la web y dámelo en un Word", vec![Word]),
+            ("Prepara dos cosas para la app: un lema y un texto. Júntalo en un Word", vec![Word]),
+            ("Hazme un Word con el programa de fiestas", vec![Word]),
         ] {
             assert_eq!(formats(text), expected, "{text}");
         }
         for text in [
             "Hazme un resumen de este PDF", "¿Qué dice el Excel?", "Resume un pdf", "Hazme un resumen del informe.docx",
             "Lee informe.docx y hazme un resumen", "Abre Word y escribe hola", "¿Cómo puedo crear un PDF en Word?",
-            "Escribe un script que genere un PDF", "Haz una página web con un botón para exportar a PDF", "¿Sabes hacer docx?",
+            "Escribe un script que genere un PDF", "Haz una página web con un botón para exportar a PDF", "Créame una app que convierta Word a PDF",
+            "Pasa un Excel a PDF con Python", "Un programa que lea un Excel y haga un PDF", "¿Sabes hacer docx?",
             "¿Es mejor Word o Excel?", "Escríbeme un poema", "Hazme un resumen de un PDF",
             "Escribe un correo diciendo que adjunto el PDF", "Dame ideas sin pdf",
         ] {
@@ -798,6 +859,20 @@ mod tests {
             assert_eq!(formats(text), [], "{text}");
         }
         assert!(Request::read("Guárdamelo en markdown").other && Request::read("Hazme un CSV").other);
+    }
+
+    #[tokio::test]
+    async fn nova_does_not_announce_a_word_that_does_not_exist() {
+        let said = "Aquí tienes el documento Word.";
+        let test = TestBrain::new(&[&format!("{said}\n<artifact kind=\"document\" title=\"Lema\"># Lema\n\nHola</artifact>")]);
+        let (reply, artifacts) = say(&test, None, "Escribe un lema", ChatMode::Chat).await;
+        assert_eq!((artifacts.len(), artifacts[0].kind), (1, ArtifactKind::Word), "{reply:?}");
+
+        let test = TestBrain::new(&[said, "Aquí tienes los pasos para crear un PDF en Word."]);
+        let (reply, artifacts) = say(&test, None, "Escribe un lema", ChatMode::Chat).await;
+        assert!(artifacts.is_empty() && reply.content.contains("no he creado ningún archivo Word"), "{reply:?}");
+        let (reply, _) = say(&test, None, "¿Cómo creo un PDF?", ChatMode::Chat).await;
+        assert!(!reply.content.contains("En realidad"), "{reply:?}");
     }
 
     #[tokio::test]

@@ -564,3 +564,54 @@ async fn long_threads_share_the_window_and_their_files_are_shown() {
     b.store.expose(&added[1].0.id).unwrap();
     assert!(context(b, &main, 8192).unwrap().exposed);
 }
+
+/// La petición del Mac: no se repartía, no llegaba el Word y salían las piezas.
+#[tokio::test]
+async fn parts_joined_in_a_word_are_distributed_and_only_the_word_is_shown() {
+    let piece = r##"{"thought":"","action":"write_file","args":{"path":"texto_bienvenida.md","content":"# Hola\n\nBienvenida"}}"##;
+    let test = TestBrain::new(&[
+        r#"{"thought":"","action":"start_chats","args":{"chats":[{"title":"Lema","goal":"Escribe el lema"},{"title":"Texto","goal":"Escribe la bienvenida"}]}}"#,
+        r#"{"thought":"","action":"finish","args":{"result":"Lo he repartido"}}"#,
+        DONE,
+        piece,
+        r#"{"thought":"","action":"finish","args":{"result":"Texto listo"}}"#,
+        r#"{"ok":true,"problem":""}"#,
+        "Aquí tienes el documento Word.\n<artifact kind=\"document\" title=\"Web\">\n# Web\n\nLema y bienvenida\n</artifact>",
+    ]);
+    let b = &test.brain;
+    let p = project(&b.store, "Tienda");
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    let mut events = b.subscribe();
+    let request = "Prepara dos cosas: un lema y un texto de bienvenida para la web. Júntalo en un Word";
+    b.send_chat(Some(main.clone()), request, ChatMode::Chat, Default::default()).unwrap();
+    finished(&mut events).await;
+    let last = main_replies(b, &p).pop().unwrap();
+    let shown = b.store.shown_artifacts(&main).unwrap();
+    assert_eq!(shown.iter().map(|a| a.kind).collect::<Vec<_>>(), [ArtifactKind::Word], "{last:?}");
+    let requests = test.engine.requests.lock().unwrap();
+    assert!(requests[0].messages[0].text.contains("Empieza con start_chats"));
+    assert!(requests.last().unwrap().messages.last().unwrap().text.contains("no un resumen"));
+}
+
+#[tokio::test]
+async fn stopping_never_leaves_an_empty_answer_in_the_main_chat() {
+    // El cierre se queda escribiendo cuando se para todo.
+    let test = TestBrain::new(&[DONE, STILL_WRITING]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    b.store.enqueue(&p.id, "Organiza", &jobs(&["Tren"]), false).unwrap();
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    let mut events = b.subscribe();
+    b.resume_project(&p.id).unwrap();
+    wait_for(&mut events, |e| match e {
+        ServerEvent::MessageStarted { message } if message.conversation_id == main => Some(()),
+        _ => None,
+    })
+    .await;
+    b.stop_project(&p.id).unwrap();
+    finished(&mut events).await;
+    let replies = main_replies(b, &p);
+    assert_eq!(replies[0].content, "Respuesta parada antes de terminar.");
+    assert!(replies[1].content.starts_with("Has parado el resultado final") && replies[1].content.contains("Trenes a 40 euros"));
+    assert!(b.store.open_batches(&p.id).unwrap().is_empty());
+}

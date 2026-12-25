@@ -169,6 +169,21 @@ files: Vec::new(),
         self.request = request.clone();
     }
 
+    /// Lo que dice el modelo del chat sobre un archivo tiene que ser verdad.
+    fn keep_word(&mut self) -> Result<()> {
+        self.flush()?;
+        crate::requested_files::keep_word(&self.brain, &mut self.message, &mut self.request)
+    }
+
+    /// Una respuesta parada antes de escribir nada no se queda en blanco.
+    pub fn stopped(&mut self) -> Result<()> {
+        self.flush()?;
+        if self.message.content.trim().is_empty() {
+            self.write("Respuesta parada antes de terminar.".into());
+        }
+        Ok(())
+    }
+
     /// Entrega los archivos pedidos que el modelo no haya creado.
     pub async fn deliver(&mut self, cancel: &CancellationToken) -> Result<()> {
         self.flush()?;
@@ -474,7 +489,8 @@ pub async fn reply(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    if let Err(error) = writer.finish(error) {
+    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    if let Err(error) = kept.and_then(|()| writer.finish(error)) {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
         return AgentStatus::Failed;
     }
@@ -566,6 +582,7 @@ async fn generate(
     if writer.act {
         return Ok(());
     }
+    writer.keep_word()?;
     writer.deliver(&cancel).await
 }
 

@@ -242,10 +242,16 @@ impl Brain {
     }
 
     fn closed(&self, project: &str, batch: &str, status: AgentStatus) -> Result<()> {
-        if status == AgentStatus::Failed {
-            self.report(batch, "No he podido escribir el resultado final. Esto es lo que hay de cada hilo.")?;
-        } else {
-            self.store.end_batch(batch)?;
+        match status {
+            AgentStatus::Failed => {
+                self.report(batch, "No he podido escribir el resultado final. Esto es lo que hay de cada hilo.")?;
+            }
+            AgentStatus::Cancelled => {
+                self.report(batch, "Has parado el resultado final. Esto es lo que hay de cada hilo.")?;
+            }
+            _ => {
+                self.store.end_batch(batch)?;
+            }
         }
         let name = self.store.project(project)?.name;
         let failed = self.store.jobs(batch)?.iter().filter(|job| job.outcome.as_deref() != Some("done")).count();
