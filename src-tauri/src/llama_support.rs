@@ -116,7 +116,8 @@ pub fn can_chat(architecture: &str) -> bool {
 /// pretokenizador solo avisa.
 pub fn knows_tokenizer(model: &str, pre: Option<&str>) -> bool {
     let splits_words = matches!(model, "gpt2" | "hybriddna" | "whitespace");
-    TOKENIZERS.contains(&model) && (!splits_words || pre.is_none_or(|pre| pre.is_empty() || PRE_TOKENIZERS.contains(&pre)))
+    TOKENIZERS.contains(&model)
+        && (!splits_words || pre.is_none_or(|pre| pre.is_empty() || PRE_TOKENIZERS.contains(&pre)))
 }
 
 #[cfg(test)]

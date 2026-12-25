@@ -51,7 +51,8 @@
       "wix": { "language": "es-ES" }
     },
     "iOS": {
-      "minimumSystemVersion": "15.0"
+      "minimumSystemVersion": "15.0",
+      "frameworks": ["Accelerate"]
     }
   },
   "plugins": {

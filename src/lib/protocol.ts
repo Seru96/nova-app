@@ -287,18 +287,56 @@ export interface AppInfo {
 /** Quién contesta en el iPhone o el iPad. */
 export type AnswerMode = "computer" | "device" | "auto";
 
-export type DeviceEngine = "apple" | "chatgpt" | "claude" | "gemini" | "openai";
-export type KeyProvider = Exclude<DeviceEngine, "apple" | "chatgpt">;
+/** `local` es un modelo GGUF guardado en el propio dispositivo. */
+export type DeviceEngine = "apple" | "chatgpt" | "claude" | "gemini" | "openai" | "local";
+export type KeyProvider = Exclude<DeviceEngine, "apple" | "chatgpt" | "local">;
+
+export interface LocalModel {
+  id: string;
+  name: string;
+  size_bytes: number;
+  room: "fits" | "tight" | "too_big" | null;
+  /** Tokens de conversación con los que se cargaría. */
+  context: number;
+  /** Por qué no se puede usar. */
+  problem: string | null;
+  /** Lo que hay que saber antes de usarlo. */
+  warning: string | null;
+  /** Está en la nube, sin descargar aquí. */
+  away: boolean;
+  /** Lo descargó Nova y se puede borrar desde aquí. */
+  own: boolean;
+}
+
+export interface LocalModels {
+  /** Memoria que Nova puede ocupar ahora, en bytes. */
+  room: number;
+  sources: { id: string; name: string; file: boolean; problem: string | null; models: LocalModel[] }[];
+  /** Descargas en marcha (`active`) o a medias. */
+  pending: { id: string; name: string; size_bytes: number; received: number; active: boolean }[];
+}
+
 export interface DeviceCloudState {
   engine: DeviceEngine;
   models: Record<Exclude<DeviceEngine, "apple">, string>;
-  configured: Exclude<DeviceEngine, "apple">[];
+  configured: Exclude<DeviceEngine, "apple" | "local">[];
   apple: DeviceState["status"];
+  local?: LocalModels | null;
   account: { email: string | null; enabled: boolean; paused: boolean; models: { slug: string; display_name: string }[] };
+}
+
+/** El modelo de imágenes del iPhone o el iPad. */
+export interface DeviceImages {
+  installed: boolean;
+  downloading: boolean;
+  size_bytes: number;
+  saved_bytes: number;
+  warning: string | null;
 }
 
 export interface DeviceState {
   cloud?: DeviceCloudState;
+  images?: DeviceImages | null;
   mode: AnswerMode;
   status: {
     /** «iPhone» o «iPad». */

@@ -5,6 +5,8 @@ import type { BrainState } from "./state";
 interface Option {
   model: ModelChoice | null;
   engine?: DeviceEngine;
+  /** El modelo guardado en el dispositivo, con `engine: "local"`. */
+  local?: string;
   disabled?: boolean;
   name: string;
   checked: boolean;
@@ -68,6 +70,18 @@ export function modelMenu(
         ? cloud.account.models.find((item) => item.slug === cloud.models.chatgpt)?.display_name ?? "ChatGPT"
         : cloud.models[engine];
       options.push({ model: null, engine, name, checked: onDevice && current === engine, details: [providers[engine]] });
+    }
+    for (const local of cloud?.local?.sources.flatMap((source) => source.models) ?? []) {
+      // Los demás salen en Ajustes, con el motivo.
+      if (local.problem) continue;
+      options.push({
+        model: null,
+        engine: "local",
+        local: local.id,
+        name: local.name,
+        checked: onDevice && current === "local" && cloud?.models.local === local.id,
+        details: ["Tu modelo, sin internet", ...(local.warning ? [local.warning] : [])],
+      });
     }
     groups.push({
       title: `En este ${status.device}`,

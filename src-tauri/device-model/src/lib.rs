@@ -1,7 +1,8 @@
-//! Modelo de Apple Intelligence del iPhone o el iPad (Foundation Models).
+//! Modelo de Apple Intelligence del iPhone o el iPad (Foundation Models) y
+//! acceso a los modelos GGUF de la app Archivos.
 //!
 //! Aquí solo está el puente: qué se pregunta y dónde se guarda lo decide Nova,
-//! en `device_chat.rs`. El código de Apple está en `ios/Sources`.
+//! en `device_chat.rs` y `device_local.rs`. El código de Apple está en `ios/Sources`.
 #![cfg(target_os = "ios")]
 
 use serde::Serialize;
@@ -68,6 +69,40 @@ impl<R: Runtime> DeviceModel<R> {
             Ok(())
         });
         self.0.run_mobile_plugin_async::<Value>("generate", Payload { request, on_text }).await.map_err(shown)?;
+        Ok(())
+    }
+
+    /// Prepara la carpeta «Modelos». `on_event` recibe `background` y `memory`.
+    pub async fn start_models(&self, on_event: impl Fn(String) + Send + Sync + 'static) -> Result<Value> {
+        let channel = Channel::<String>::new(move |body| {
+            if let InvokeResponseBody::Json(text) = body {
+                on_event(serde_json::from_str(&text)?);
+            }
+            Ok(())
+        });
+        self.0.run_mobile_plugin_async("startModels", json!({ "onEvent": channel })).await.map_err(shown)
+    }
+
+    pub async fn pick_models(&self, folder: bool) -> Result<Value> {
+        self.0.run_mobile_plugin_async("pickModels", json!({ "folder": folder })).await.map_err(shown)
+    }
+
+    pub async fn open_models(&self, bookmark: String) -> Result<Value> {
+        self.0.run_mobile_plugin_async("openModels", json!({ "bookmark": bookmark })).await.map_err(shown)
+    }
+
+    pub async fn close_models(&self, path: String) -> Result<()> {
+        self.0.run_mobile_plugin_async::<Value>("closeModels", json!({ "path": path })).await.map_err(shown)?;
+        Ok(())
+    }
+
+    pub async fn download_model(&self, path: String) -> Result<()> {
+        self.0.run_mobile_plugin_async::<Value>("downloadModel", json!({ "path": path })).await.map_err(shown)?;
+        Ok(())
+    }
+
+    pub async fn keep_awake(&self, on: bool) -> Result<()> {
+        self.0.run_mobile_plugin_async::<Value>("keepAwake", json!({ "on": on })).await.map_err(shown)?;
         Ok(())
     }
 

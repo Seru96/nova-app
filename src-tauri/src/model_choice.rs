@@ -1,5 +1,6 @@
 //! El selector de modelos del chat: qué se puede elegir y cómo se cambia.
 
+use crate::model_files::file_label;
 use crate::models::Models;
 use crate::settings::{CloudProvider, CustomModel, EnginePolicy, EngineSettings};
 use anyhow::{bail, Context, Result};
@@ -43,17 +44,6 @@ fn cloud_model(settings: &EngineSettings, provider: CloudProvider) -> &str {
         CloudProvider::Claude => &settings.claude_model,
         CloudProvider::Openai => &settings.openai_model,
         CloudProvider::Gemini => &settings.gemini_model,
-    }
-}
-
-/// Nombre legible de un archivo GGUF, sin el número de parte.
-pub(crate) fn file_label(path: &Path) -> String {
-    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    match stem.rsplit_once("-of-") {
-        Some((start, total)) if total.bytes().all(|b| b.is_ascii_digit()) => {
-            start.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-').to_string()
-        }
-        _ => stem,
     }
 }
 

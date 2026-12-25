@@ -13,10 +13,20 @@ export function isDeviceRun(runId: string | null): runId is string {
   return runId?.startsWith("device-") ?? false;
 }
 
-export const providers = { apple: "Apple", claude: "Claude", openai: "OpenAI", gemini: "Gemini", chatgpt: "ChatGPT" };
+export const providers = { apple: "Apple", claude: "Claude", openai: "OpenAI", gemini: "Gemini", chatgpt: "ChatGPT", local: "tu modelo" };
+
+/** Lo que se escribe sale del dispositivo. */
+export function isCloud(engine: DeviceEngine): boolean {
+  return engine !== "apple" && engine !== "local";
+}
+
+/** Una imagen creada en el propio dispositivo. */
+export function isDeviceImage(runId: string | null | undefined): boolean {
+  return /^device-(?:iphone|ipad)-images-/.test(runId ?? "");
+}
 
 export function engineOfRun(runId: string): DeviceEngine {
-  const match = /^device-(?:iphone|ipad)-(chatgpt|claude|openai|gemini)-/.exec(runId);
+  const match = /^device-(?:iphone|ipad)-(chatgpt|claude|openai|gemini|local)-/.exec(runId);
   return (match?.[1] as DeviceEngine | undefined) ?? "apple";
 }
 
@@ -50,7 +60,7 @@ export const answerModes: { value: AnswerMode; label: string; description: (devi
   {
     value: "device",
     label: "Solo este dispositivo",
-    description: (device, engine) => engine !== "apple"
+    description: (device, engine) => isCloud(engine)
       ? `El ${device} envía la conversación a ${providers[engine]} por internet. Solo pasa al ordenador si la sigues allí.`
       : `Todo se queda en el ${device}, sin conectarse al ordenador. Una conversación solo pasa a él si la sigues allí más adelante.`,
   },

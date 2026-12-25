@@ -1,0 +1,11 @@
+[package]
+name = "nova-device-images"
+version = "0.1.0"
+description = "stable-diffusion.cpp dentro del iPhone y el iPad, con su ggml oculto"
+edition = "2021"
+license = "MIT"
+publish = false
+links = "nova_sd"
+
+[build-dependencies]
+cmake = "0.1"

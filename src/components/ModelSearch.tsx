@@ -19,9 +19,48 @@ const fitColor: Record<ModelFit, string> = {
   too_big: "text-bad",
 };
 
-/** Busca en Hugging Face modelos que funcionen en el equipo del Nodo Cerebro. */
-export function ModelSearch({ onInstalled }: { onInstalled: () => Promise<void> }) {
-  const requested = useStore((state) => state.findingModels);
+/** Dónde se busca y adónde van las descargas. */
+interface Place {
+  id: "computer" | "device";
+  name: string;
+  search: (text: string, sort: ModelSort) => Promise<Reply>;
+  details: (repo: string) => Promise<ModelDetails>;
+  install: (repo: string, variant: string) => Promise<unknown>;
+  hardware: (hardware: Hardware) => string;
+  fit: (fit: ModelFit, mixture: boolean) => string;
+  /** Dónde se sigue la descarga. */
+  started: string;
+}
+
+const computer: Place = {
+  id: "computer",
+  name: "este equipo",
+  search: api.searchModels,
+  details: api.modelDetails,
+  install: api.installFoundModel,
+  hardware: hardwareText,
+  fit: fitText,
+  started: "Descarga iniciada. Puedes seguirla en «Modelos locales».",
+};
+
+/** El propio iPhone o iPad. */
+export function phonePlace(device: string): Place {
+  return {
+    id: "device",
+    name: `este ${device}`,
+    search: api.deviceSearchModels,
+    details: api.deviceModelDetails,
+    install: api.deviceInstallModel,
+    hardware: ({ ram_total, disk_free }) =>
+      `Nova puede usar ${formatGigabytes(ram_total)} de memoria y quedan ${formatGigabytes(disk_free)} libres.`,
+    fit: (fit) => (fit === "too_big" ? `No cabe en este ${device}` : `Cabe en este ${device}`),
+    started: "Descarga iniciada. Deja Nova abierta hasta que termine.",
+  };
+}
+
+/** Busca en Hugging Face modelos que funcionen en el equipo del Nodo Cerebro o en este dispositivo. */
+export function ModelSearch({ place = computer, onInstalled }: { place?: Place; onInstalled: () => Promise<void> }) {
+  const requested = useStore((state) => state.findingModels === place.id);
   const [open, setOpen] = useState(requested);
   const [text, setText] = useState("");
   const [sort, setSort] = useState<ModelSort>("trending");
@@ -38,7 +77,7 @@ export function ModelSearch({ onInstalled }: { onInstalled: () => Promise<void> 
     setError(null);
     setSelected(null);
     try {
-      const found = await api.searchModels(query, order);
+      const found = await place.search(query, order);
       if (current === sequence.current) setReply(found);
     } catch (failure) {
       if (current === sequence.current) {
@@ -61,7 +100,7 @@ export function ModelSearch({ onInstalled }: { onInstalled: () => Promise<void> 
     if (!requested) return;
     setOpen(true);
     box.current?.scrollIntoView({ block: "start" });
-    useStore.setState({ findingModels: false });
+    useStore.setState({ findingModels: null });
   }, [requested]);
 
   if (!open) {
@@ -79,8 +118,8 @@ export function ModelSearch({ onInstalled }: { onInstalled: () => Promise<void> 
       <div>
         <h3 className="text-sm font-semibold text-ink">Buscar más modelos</h3>
         <p className="mt-1 text-sm text-soft">
-          Lista en directo de Hugging Face, solo con los que Nova puede usar en este equipo.
-          {reply && ` ${hardwareText(reply.hardware)}`}
+          Lista en directo de Hugging Face, solo con los que Nova puede usar en {place.name}.
+          {reply && ` ${place.hardware(reply.hardware)}`}
         </p>
       </div>
 
@@ -129,6 +168,7 @@ export function ModelSearch({ onInstalled }: { onInstalled: () => Promise<void> 
               {reply.results.map((model) => (
                 <Result
                   key={model.repo}
+                  place={place}
                   model={model}
                   open={selected === model.repo}
                   onToggle={() => setSelected(selected === model.repo ? null : model.repo)}
@@ -137,7 +177,7 @@ export function ModelSearch({ onInstalled }: { onInstalled: () => Promise<void> 
               ))}
             </ul>
           )}
-          <Hidden reply={reply} />
+          <Hidden reply={reply} place={place} />
         </>
       )}
     </div>
@@ -150,16 +190,17 @@ function hardwareText(hardware: Hardware): string {
   return `Tiene ${gpu}${ram} y ${formatGigabytes(hardware.disk_free)} libres en el disco.`;
 }
 
-function Hidden({ reply }: { reply: Reply }) {
+function Hidden({ reply, place }: { reply: Reply; place: Place }) {
   const parts = [
     reply.unsupported > 0 && `${reply.unsupported} que Nova no puede usar`,
-    reply.too_big > 0 && `${reply.too_big} demasiado grandes para este equipo`,
+    reply.too_big > 0 && `${reply.too_big} demasiado grandes para ${place.name}`,
   ].filter(Boolean);
   if (parts.length === 0) return null;
   return <p className="text-xs text-soft">Se han ocultado {parts.join(" y ")}.</p>;
 }
 
-function Result({ model, open, onToggle, onInstalled }: {
+function Result({ place, model, open, onToggle, onInstalled }: {
+  place: Place;
   model: FoundModel;
   open: boolean;
   onToggle: () => void;
@@ -169,7 +210,7 @@ function Result({ model, open, onToggle, onInstalled }: {
     model.author,
     model.parameters !== null && parameterText(model.parameters),
     model.mixture && "mezcla de expertos",
-    model.vision && "pensado para ver imágenes",
+    model.vision && place.id === "computer" && "pensado para ver imágenes",
     `${compactNumber(model.downloads)} descargas`,
     model.created_at && timeAgo(model.created_at),
   ].filter(Boolean);
@@ -180,17 +221,17 @@ function Result({ model, open, onToggle, onInstalled }: {
           <span className="block text-sm font-semibold break-words">{model.name}</span>
           <span className="block text-xs leading-5 break-words text-soft">{facts.join(" · ")}</span>
           <span className={`block text-xs leading-5 ${model.fit ? fitColor[model.fit] : "text-soft"}`}>
-            {model.fit ? fitText(model.fit, model.mixture) : "Ábrelo para ver qué versiones caben"}
+            {model.fit ? place.fit(model.fit, model.mixture) : "Ábrelo para ver qué versiones caben"}
           </span>
         </span>
         <ChevronDown size={18} className={`shrink-0 text-soft ${open ? "rotate-180" : ""}`} aria-hidden />
       </button>
-      {open && <Variants repo={model.repo} onInstalled={onInstalled} />}
+      {open && <Variants place={place} repo={model.repo} onInstalled={onInstalled} />}
     </li>
   );
 }
 
-function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Promise<void> }) {
+function Variants({ place, repo, onInstalled }: { place: Place; repo: string; onInstalled: () => Promise<void> }) {
   const attempt = useStore((state) => state.attempt);
   const notify = useStore((state) => state.notify);
   const [details, setDetails] = useState<ModelDetails | null>(null);
@@ -200,23 +241,26 @@ function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Prom
 
   useEffect(() => {
     let stopped = false;
-    api.modelDetails(repo).then(
+    place.details(repo).then(
       (found) => !stopped && setDetails(found),
       (failure: unknown) => !stopped && setError(errorText(failure)),
     );
     return () => {
       stopped = true;
     };
-  }, [repo]);
+  }, [place, repo]);
 
   if (error) return <p role="alert" className="pb-4 text-sm break-words text-bad">{error}</p>;
   if (!details) return <div className="pb-4"><Spinner label="Comprobando las versiones…" /></div>;
 
   const install = async (variant: string) => {
     setStarting(true);
-    const started = await attempt(() => api.installFoundModel(repo, variant));
+    const started = await attempt(async () => {
+      await place.install(repo, variant);
+      return true;
+    });
     if (started) {
-      notify("info", "Descarga iniciada. Puedes seguirla en «Modelos locales».");
+      notify("info", place.started);
       await onInstalled();
     }
     setStarting(false);
@@ -231,7 +275,7 @@ function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Prom
       {details.problem ? (
         <p role="alert" className="text-sm text-bad">{details.problem}</p>
       ) : usable.length === 0 ? (
-        <p className="text-sm text-soft">Ninguna versión de este modelo cabe en este equipo.</p>
+        <p className="text-sm text-soft">Ninguna versión de este modelo cabe en {place.name}.</p>
       ) : (
         <ul className="space-y-3">
           {shown.map((variant) => (
@@ -243,14 +287,14 @@ function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Prom
                 </p>
                 <p className="text-xs leading-5 text-soft">
                   {formatGigabytes(variant.size_bytes)} de descarga ·{" "}
-                  <span className={fitColor[variant.fit]}>{fitText(variant.fit, details.mixture)}</span>
+                  <span className={fitColor[variant.fit]}>{place.fit(variant.fit, details.mixture)}</span>
                 </p>
                 {variant.on_disk_bytes > 0 && (
                   <p className="text-xs leading-5 text-soft">
                     Lee {formatGigabytes(variant.on_disk_bytes)} del SSD cuando los necesita, sin ocupar memoria.
                   </p>
                 )}
-                {variant.no_space && <p className="text-xs leading-5 text-bad">No queda sitio en el disco.</p>}
+                {variant.no_space && <p className="text-xs leading-5 text-bad">No queda sitio libre.</p>}
               </div>
               <Button
                 icon={<Download size={16} />}
@@ -267,7 +311,7 @@ function Variants({ repo, onInstalled }: { repo: string; onInstalled: () => Prom
       {details.problem ? null : details.vision_problem ? (
         <p className="text-sm text-warn">{details.vision_problem} Con texto funciona igual.</p>
       ) : (
-        <p className="text-sm text-soft">{details.vision ? "Ve imágenes." : "Solo texto: no ve imágenes."}</p>
+        <p className="text-sm text-soft">{details.vision ? "Ve imágenes." : `Solo texto: no ve imágenes${place.id === "device" ? " en el iPhone ni en el iPad" : ""}.`}</p>
       )}
       <div className="flex flex-wrap gap-2">
         {!details.problem && shown.length < usable.length && (

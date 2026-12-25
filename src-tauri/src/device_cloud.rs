@@ -2,6 +2,7 @@ use crate::{
     chatgpt::{Account, ChatGpt, API},
     cloud_engines,
     device_chat::{DeviceModel, DeviceRequest, DeviceStatus},
+    device_local::{LocalModels, LocalState},
     engine::{CloudProvider, EngineMessage, GenerateRequest, TokenSink, CANCELLED},
     secrets::Secrets,
 };
@@ -30,6 +31,8 @@ pub enum Engine {
     Claude,
     Openai,
     Gemini,
+    /// Un GGUF del usuario, dentro del dispositivo.
+    Local,
 }
 
 impl Engine {
@@ -40,7 +43,12 @@ impl Engine {
             Self::Claude => "claude",
             Self::Openai => "openai",
             Self::Gemini => "gemini",
+            Self::Local => "local",
         }
+    }
+    /// Lo que se escribe sale del dispositivo.
+    pub fn is_cloud(self) -> bool {
+        !matches!(self, Self::Apple | Self::Local)
     }
     fn provider(self) -> Result<CloudProvider> {
         Ok(match self {
@@ -73,6 +81,8 @@ impl Default for Selection {
                 (Engine::Openai, "gpt-6.3-astra".into()),
                 (Engine::Gemini, "gemini-3.8-flash".into()),
                 (Engine::Chatgpt, String::new()),
+                // La carpeta y el nombre del archivo; vacío hasta que elija uno.
+                (Engine::Local, String::new()),
             ]),
         }
     }
@@ -85,6 +95,8 @@ pub struct CloudState {
     pub configured: Vec<Engine>,
     pub account: Account,
     pub apple: DeviceStatus,
+    /// Los modelos guardados aquí. En el ordenador no hay.
+    pub local: Option<LocalState>,
 }
 
 impl CloudState {
@@ -92,6 +104,13 @@ impl CloudState {
         let engine = self.selection.engine;
         if engine == Engine::Apple {
             return self.apple.clone();
+        }
+        if engine == Engine::Local {
+            let device = self.apple.device.clone();
+            return match &self.local {
+                Some(local) => local.status(&self.selection.models[&engine], device),
+                None => DeviceStatus { device, ..DeviceStatus::default() },
+            };
         }
         let available = self.configured.contains(&engine);
         let mut model = self.selection.models[&engine].clone();
@@ -122,6 +141,7 @@ impl CloudState {
 
 pub struct DeviceModels {
     apple: Arc<dyn DeviceModel>,
+    local: Option<Arc<LocalModels>>,
     secrets: Arc<Secrets>,
     pub chatgpt: Arc<ChatGpt>,
     selection: RwLock<Selection>,
@@ -133,6 +153,7 @@ impl DeviceModels {
     pub fn new(apple: Arc<dyn DeviceModel>, secrets: Arc<Secrets>) -> Result<Self> {
         Ok(Self {
             apple,
+            local: None,
             chatgpt: Arc::new(ChatGpt::production(secrets.clone())?),
             secrets,
             selection: Default::default(),
@@ -141,12 +162,24 @@ impl DeviceModels {
         })
     }
 
+    pub fn with_local(mut self, local: Arc<LocalModels>) -> Self {
+        self.local = Some(local);
+        self
+    }
+
+    pub fn local(&self) -> Result<&Arc<LocalModels>> {
+        self.local.as_ref().context("Los modelos de este equipo se eligen en Ajustes → Modelo.")
+    }
+
     #[cfg(all(test, not(target_os = "ios")))]
     pub(crate) fn set_test_base(&mut self, base: String) {
         self.base = base;
     }
 
     pub(crate) fn configure(&self, selection: Selection) {
+        if let Some(local) = self.local.as_ref().filter(|_| selection.engine != Engine::Local) {
+            local.release();
+        }
         *self.selection.write().unwrap() = selection;
     }
 
@@ -168,7 +201,11 @@ impl DeviceModels {
                 }
             }
         }
-        Ok(CloudState { apple, selection, configured, account })
+        let local = match &self.local {
+            Some(local) => Some(local.list().await?),
+            None => None,
+        };
+        Ok(CloudState { apple, selection, configured, account, local })
     }
 
     pub async fn set_key(&self, provider: Engine, key: &str) -> Result<()> {
@@ -267,6 +304,11 @@ impl DeviceModel for DeviceModels {
         if selection.engine == Engine::Apple {
             return self.apple.generate(request, texts);
         }
+        if selection.engine == Engine::Local {
+            return Box::pin(
+                async move { self.local()?.generate(&selection.models[&Engine::Local], request, texts).await },
+            );
+        }
         let id = request.id.clone();
         let token = CancellationToken::new();
         self.runs.lock().unwrap().insert(id.clone(), token.clone());
@@ -295,7 +337,7 @@ impl DeviceModel for DeviceModels {
     fn cancel(&self, id: &str) {
         if let Some(token) = self.runs.lock().unwrap().get(id) {
             token.cancel();
-        } else {
+        } else if !self.local.as_ref().is_some_and(|local| local.cancel(id)) {
             self.apple.cancel(id);
         }
     }

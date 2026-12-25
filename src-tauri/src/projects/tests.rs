@@ -286,14 +286,14 @@ fn offline_messages_arrive_after_the_chat_moves_to_a_project() {
         created_at: Utc::now(),
     };
     for _ in 0..2 {
-        b.import_conversation(old.clone(), std::slice::from_ref(&message)).unwrap();
+        b.import_conversation(old.clone(), std::slice::from_ref(&message), &[]).unwrap();
     }
     assert_eq!(b.store.messages("c").unwrap().len(), 1);
     assert_eq!(b.store.conversation("c").unwrap().unwrap().project_id.as_deref(), Some(p.id.as_str()));
 
     // Una copia de un proyecto que ya no existe entra como conversación suelta.
     let lost = Conversation { id: "d".into(), project_id: Some("borrado".into()), task: Some(Task::Queued), ..old };
-    b.import_conversation(lost, &[ChatMessage { id: "n".into(), conversation_id: "d".into(), ..message }]).unwrap();
+    b.import_conversation(lost, &[ChatMessage { id: "n".into(), conversation_id: "d".into(), ..message }], &[]).unwrap();
     let lost = b.store.conversation("d").unwrap().unwrap();
     assert!(lost.project_id.is_none() && lost.task.is_none());
 }

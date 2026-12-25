@@ -2,15 +2,32 @@
 
 #[cfg(target_os = "ios")]
 mod apple_model;
+pub mod chat_template;
 pub mod chatgpt;
 pub mod client;
 pub mod cloud_engines;
 pub mod computers;
 pub mod device_chat;
 pub mod device_cloud;
+mod device_downloads;
+#[cfg(target_os = "ios")]
+mod device_files;
+pub mod device_images;
+#[cfg(any(target_os = "ios", all(test, feature = "local-llm")))]
+mod device_llama;
+pub mod device_local;
+pub mod downloads;
 pub mod engine;
+pub mod gguf;
+pub mod intent;
+pub mod llama_support;
+#[cfg(any(target_os = "ios", feature = "local-llm"))]
+mod llama_text;
+pub mod model_files;
+pub mod model_search;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod photos;
+pub mod placement;
 pub mod protocol;
 pub mod secrets;
 
@@ -25,29 +42,23 @@ desktop_modules!(
     autonomy,
     brain,
     chat,
-    chat_template,
     computer,
     desktop,
     documents,
-    downloads,
     email,
     images,
-    intent,
     launcher,
-    llama_support,
     local_engine,
     mcp,
     mobile_bridge,
     model_choice,
     model_engine,
-    model_search,
     models,
     own_models,
     oauth,
     office,
     overlay,
     pictures,
-    placement,
     previews,
     proactive_watcher,
     projects,
@@ -269,13 +280,90 @@ async fn device_cloud_set_key(device: State<'_, Arc<DeviceChat>>, provider: Engi
 }
 
 #[tauri::command]
-fn device_cloud_set_model(device: State<'_, Arc<DeviceChat>>, engine: Engine, model: String) -> CommandResult<()> {
+async fn device_cloud_set_model(
+    device: State<'_, Arc<DeviceChat>>,
+    engine: Engine,
+    model: String,
+) -> CommandResult<()> {
+    if engine == Engine::Local {
+        device.model.local().map_err(shown)?.accept(&model).await.map_err(shown)?;
+    }
     device.select(engine, Some(model)).map_err(shown)
 }
 
 #[tauri::command]
 fn device_cloud_choose(device: State<'_, Arc<DeviceChat>>, engine: Engine) -> CommandResult<()> {
     device.select(engine, None).map_err(shown)
+}
+
+/// Deja elegir una carpeta o un archivo de la app Archivos.
+#[tauri::command]
+async fn device_local_pick(device: State<'_, Arc<DeviceChat>>, folder: bool) -> CommandResult<Option<String>> {
+    device.model.local().map_err(shown)?.pick(folder).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_local_remove(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.remove(&id).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_local_download(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.download(&id).await.map_err(shown)
+}
+
+#[tauri::command]
+fn device_images_install(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.images().and_then(|images| images.install()).map_err(shown)
+}
+
+#[tauri::command]
+fn device_images_pause(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.images().map(|images| images.pause()).map_err(shown)
+}
+
+#[tauri::command]
+fn device_images_delete(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.images().and_then(|images| images.delete()).map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_search(
+    device: State<'_, Arc<DeviceChat>>,
+    text: String,
+    sort: model_search::Sort,
+) -> CommandResult<model_search::SearchReply> {
+    device.model.local().map_err(shown)?.search(&text, sort).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_details(
+    device: State<'_, Arc<DeviceChat>>,
+    repo: String,
+) -> CommandResult<model_search::Details> {
+    device.model.local().map_err(shown)?.details(&repo).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_install(device: State<'_, Arc<DeviceChat>>, repo: String, variant: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.install(&repo, &variant, device.on_event()).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_resume(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.resume(&id, device.on_event()).await.map_err(shown)
+}
+
+#[tauri::command]
+fn device_models_pause(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.pause(&id);
+    Ok(())
+}
+
+/// Borra un modelo descargado por Nova. Los del usuario no se tocan.
+#[tauri::command]
+async fn device_models_delete(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.delete(&id).await.map_err(shown)
 }
 
 #[tauri::command]
@@ -631,18 +719,26 @@ async fn save_document(
     save_download(&app, &name, &bytes)
 }
 
-/// Añade una imagen del Nodo Cerebro a la app Fotos de este dispositivo.
+/// Añade a la app Fotos una imagen creada aquí o en el Nodo Cerebro.
 #[tauri::command]
-async fn save_photo(client: State<'_, Arc<RemoteClient>>, id: String, name: String) -> CommandResult<()> {
+async fn save_photo(
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+    id: String,
+    name: String,
+) -> CommandResult<()> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        let bytes = client.download(&format!("artifacts/{id}/file")).await.map_err(shown)?;
+        let bytes = match device.picture(&id).map_err(shown)? {
+            Some(bytes) => bytes,
+            None => client.download(&format!("artifacts/{id}/file")).await.map_err(shown)?,
+        };
         // Puede quedarse esperando a que se conteste al permiso.
         tokio::task::spawn_blocking(move || photos::save(&name, &bytes)).await.map_err(shown)?.map_err(shown)
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
-        let _ = (client, id, name);
+        let _ = (client, device, id, name);
         Err("Este dispositivo no tiene la app Fotos.".into())
     }
 }
@@ -740,7 +836,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(target_os = "ios"))]
     let model = Arc::new(device_chat::NoModel);
     let models = DeviceModels::new(model, secrets.clone())?;
-    let device = Arc::new(DeviceChat::with_models(models, sink.clone(), data_dir.join("device-chats.json"))?);
+    #[cfg(target_os = "ios")]
+    let (models, images) = {
+        let (local, painter) = device_files::open(&handle, &data_dir)?;
+        let folder = data_dir.join("device-image-model");
+        let images = device_images::DeviceImages::new(folder, local.clone(), painter, sink.clone())?;
+        (models.with_local(local), images)
+    };
+    let device = DeviceChat::with_models(models, sink.clone(), data_dir.join("device-chats.json"))?;
+    #[cfg(target_os = "ios")]
+    let device = device.with_images(images);
+    let device = Arc::new(device);
     let alone = device.mode() == AnswerMode::Device;
     app.manage(device);
     app.manage(Arc::new(RemoteClient::new(Arc::clone(&secrets), data_dir.join("connection.json"), sink)?));
@@ -830,6 +936,18 @@ pub fn run() {
             device_cloud_set_key,
             device_cloud_set_model,
             device_cloud_choose,
+            device_local_pick,
+            device_local_remove,
+            device_local_download,
+            device_images_install,
+            device_images_pause,
+            device_images_delete,
+            device_models_search,
+            device_models_details,
+            device_models_install,
+            device_models_resume,
+            device_models_pause,
+            device_models_delete,
             chatgpt_login,
             chatgpt_cancel_login,
             chatgpt_logout,

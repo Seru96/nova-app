@@ -1,8 +1,9 @@
 # Nova en iPhone y iPad con Xcode
 
 En iOS, Nova es un cliente ligero: se conecta por Tailscale al ordenador donde
-vive tu Nodo Cerebro. El modelo del ordenador, el correo y el control de
-pantalla no se compilan ni se ejecutan en el iPhone.
+vive tu Nodo Cerebro. El correo, los agentes y el control de pantalla se quedan
+en el ordenador. Sin él, el iPhone y el iPad pueden chatear con el modelo de
+Apple, con uno de la nube o con un modelo GGUF tuyo guardado en el dispositivo.
 
 ## Qué necesitas
 
@@ -20,6 +21,7 @@ brew install cocoapods node rustup
 rustup default stable
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 rustup component add llvm-tools
+brew install cmake
 cargo install tauri-cli --version "^2" --locked
 ```
 
@@ -31,6 +33,8 @@ cd nova-app
 npm ci
 cargo tauri ios init
 npm run ios:icons
+npm run ios:memory   # opcional: ver «Más memoria para tus modelos»
+export IPHONEOS_DEPLOYMENT_TARGET=15.0
 cargo tauri ios open
 ```
 
@@ -52,6 +56,21 @@ En Xcode:
 5. La primera vez, en el iPhone: **Ajustes → Privacidad y seguridad → Modo de
    desarrollador**, y reinicia. Con un Apple ID gratuito, además, confía en tu
    perfil en **Ajustes → General → VPN y gestión de dispositivos**.
+
+### Más memoria para tus modelos
+
+iOS limita la memoria de cada app. Con el permiso **Increased Memory Limit** Nova
+puede usar más y caben modelos más grandes. La app funciona con él y sin él: mide
+lo que le dejan usar antes de cargar cada modelo.
+
+| Quieres | Ejecuta, después de `ios init` |
+|---|---|
+| Firmar con el permiso | `npm run ios:memory` |
+| Firmar sin él | `npm run ios:memory -- --off` |
+
+Si Xcode dice que tu perfil no incluye `com.apple.developer.kernel.increased-memory-limit`,
+tu cuenta no lo admite: quítalo con la segunda orden y compila otra vez. `ios init`
+no lo pone, así que hay que repetirlo cada vez que recreas el proyecto.
 
 Para no elegir el equipo cada vez que recreas el proyecto:
 
@@ -128,6 +147,34 @@ siempre dentro del dispositivo. Nova no usa Siri ni los servidores de Apple.
   conversación larga se queda fuera.
 - **No puede:** manejar el ordenador, leer correo, usar internet ni el modo Agente.
 
+### Con tus propios modelos
+
+En **Ajustes → Modelos en este iPhone** (o iPad) puedes:
+
+- copiar archivos GGUF en **Archivos → En mi iPhone → Nova → Modelos**;
+- elegir una carpeta tuya de Archivos, o un solo archivo;
+- buscar un modelo en Hugging Face y descargarlo con Nova abierta. Una descarga
+  a medias se puede continuar otro día.
+
+Tus archivos se usan donde están: Nova no los copia, no los mueve ni los borra.
+Solo borra, si se lo pides, los que ha descargado ella. Los que caben
+aparecen en el selector del chat; los demás explican por qué no. Todo ocurre
+dentro del dispositivo.
+
+- **Solo texto:** no ven imágenes ni trabajan como agentes.
+- **Con Nova abierta:** al salir de la app la respuesta se para y la memoria se
+  libera, porque iOS no deja usar la GPU en segundo plano.
+- **En iCloud Drive:** un modelo sin descargar se marca y tiene un botón para bajarlo.
+- **Si Nova se cierra a mitad**, la próxima vez avisa y no lo carga hasta que lo elijas de nuevo.
+
+### Crear imágenes
+
+En **Ajustes → Crear imágenes en este iPhone** (o iPad) descargas Bonsai Image 4B
+(4,3 GB). Después, «hazme una imagen de…» la crea dentro del dispositivo. Nova
+elige el tamaño según la memoria libre: 1.024 px si puede usar 3,5 GB, y si no
+768 o 512. El motor, `src-tauri/device-images`, se descarga de GitHub y se
+compila con CMake la primera vez: tarda varios minutos.
+
 El ordenador también necesita esta versión de Nova para recibir lo hablado sin conexión.
 El puente en Swift está en `src-tauri/device-model`. Se compila con Xcode 26 o posterior.
 
@@ -142,6 +189,7 @@ El puente en Swift está en `src-tauri/device-model`. Se compila con Xcode 26 o 
 | `cargo: command not found` en **Build Rust Code** | Abre Xcode con `cargo tauri ios open`, no desde el Dock. |
 | `can't find crate for core` | `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
 | `Undefined symbol: _init_plugin_device_model` | `rustup component add llvm-tools`, después `cargo clean` dentro de `src-tauri`, y compila otra vez. |
+| `Provisioning profile … doesn't include the com.apple.developer.kernel.increased-memory-limit entitlement` | `npm run ios:memory -- --off`. |
 | La app no llega al ordenador | Abre `http://IP-DE-TAILSCALE:8787/api/v1/status` en Safari. Si responde «Token no válido», la red funciona. Si no carga, comprueba que Tailscale está activo en los dos equipos y que **Exponer en Tailscale** está marcado. |
 | `maximum number of installed apps using a free developer profile` | Con un Apple ID gratuito solo caben tres apps propias por dispositivo. Borra una y repite. |
 | La app deja de abrirse a los 7 días | Es el límite del Apple ID gratuito. Pulsa **Run** otra vez. |

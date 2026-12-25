@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deviceOfRun, engineOfRun, answerer, neverSent, onlyDevice } from "./device";
+import { answerModes, deviceOfRun, engineOfRun, answerer, neverSent, onlyDevice } from "./device";
 import type { AnswerMode, ConnectionState, Conversation, DeviceState, Snapshot } from "./protocol";
 import { emptyBrain, reduce } from "./state";
 
@@ -63,7 +63,7 @@ it("al elegir el móvil conserva solo el chat abierto del ordenador con sus mens
   expect(after.artifacts).toEqual({ x: artifact });
 });
 
-it.each(["apple", "chatgpt", "claude", "openai", "gemini"])("identifica %s incluso en mensajes sincronizados", (engine) => {
+it.each(["apple", "chatgpt", "claude", "openai", "gemini", "local"])("identifica %s incluso en mensajes sincronizados", (engine) => {
   for (const device of ["iPhone", "iPad"]) {
     const id = `device-${device.toLowerCase()}-${engine === "apple" ? "" : engine + "-"}83b4-cdef`;
     expect(deviceOfRun(id)).toBe(device);
@@ -74,4 +74,10 @@ it.each(["apple", "chatgpt", "claude", "openai", "gemini"])("identifica %s inclu
 it("mantiene los identificadores antiguos", () => {
   expect(engineOfRun("device-iphone-123")).toBe("apple");
   expect(engineOfRun("device-ipad-abc")).toBe("apple");
+});
+
+it("solo avisa de que se envía por internet cuando es verdad", () => {
+  const only = answerModes.find((item) => item.value === "device")!;
+  expect(only.description("iPhone", "claude")).toContain("por internet");
+  for (const engine of ["apple", "local"] as const) expect(only.description("iPhone", engine)).toContain("Todo se queda en el iPhone");
 });

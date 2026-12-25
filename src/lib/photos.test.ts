@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { askedHere, keepPhoto, setSavesPhotos, settlePhotos, settleRun } from "./photos";
+import { askedHere, keepOwnPhoto, keepPhoto, setSavesPhotos, settlePhotos, settleRun } from "./photos";
 import type { Artifact } from "./protocol";
 
 vi.mock("./api", () => ({ api: { savePhoto: vi.fn(), conversation: vi.fn() } }));
@@ -75,4 +75,16 @@ describe("guardar en Fotos", () => {
     await keepPhoto(image("b", "r"), host);
     expect(save).toHaveBeenCalledTimes(1);
   });
+});
+
+it("guarda la imagen creada aquí aunque no haya conexión", async () => {
+  online = false;
+  await keepOwnPhoto(image("a", "device-iphone-images-1"), host);
+  expect(save).toHaveBeenCalledTimes(1);
+  save.mockRejectedValueOnce("sin permiso");
+  await keepOwnPhoto(image("b", "device-iphone-images-1"), host);
+  expect(host.failed).toHaveBeenCalledWith("sin permiso");
+  setSavesPhotos(false);
+  await keepOwnPhoto(image("c", "device-iphone-images-1"), host);
+  expect(save).toHaveBeenCalledTimes(2);
 });

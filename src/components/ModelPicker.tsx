@@ -67,10 +67,11 @@ export function ModelPicker() {
     };
   }, [open]);
 
-  async function select(model: ModelChoice | null, engine?: DeviceEngine) {
+  async function select(model: ModelChoice | null, engine?: DeviceEngine, local?: string) {
     close();
     if (!model) {
       if (engine) await attempt(async () => {
+        if (local) await api.deviceSetModel("local", local);
         await api.deviceChoose(engine);
         await useStore.getState().refreshDevice();
         await setAnswerMode("device");
@@ -98,6 +99,8 @@ export function ModelPicker() {
           if (open) return close();
           if (pending) return;
           if (computer) refresh();
+          // Puede haber modelos nuevos en las carpetas del dispositivo.
+          if (device?.cloud?.local) void attempt(useStore.getState().refreshDevice);
           setOpen(true);
         }}
         onKeyDown={(event) => {
@@ -150,15 +153,15 @@ export function ModelPicker() {
               {groups.map(({ title, options }) => (
                 <div key={title} role="group" aria-label={title}>
                   <p aria-hidden className="px-3 pt-2 text-xs font-medium text-soft">{title}</p>
-                  {options.map(({ model, name, checked, details, engine, disabled }) => (
+                  {options.map(({ model, name, checked, details, engine, local, disabled }) => (
                     <button
-                      key={model?.id ?? engine}
+                      key={model?.id ?? local ?? engine}
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
                       disabled={model ? busy : disabled || brain.activeRuns.some(isDeviceRun)}
                       className={row}
-                      onClick={() => void select(model, engine)}
+                      onClick={() => void select(model, engine, local)}
                     >
                       <span className="flex-1">
                         {name}
@@ -171,10 +174,10 @@ export function ModelPicker() {
                   ))}
                 </div>
               ))}
-              {computer && (
+              {(computer || device?.cloud?.local) && (
                 <button type="button" role="menuitem" className={row} onClick={() => {
                   close();
-                  useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: true }));
+                  useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: computer ? "computer" : "device" }));
                 }}>
                   Buscar más modelos
                 </button>

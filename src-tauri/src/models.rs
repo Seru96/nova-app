@@ -3,7 +3,7 @@
 use crate::brain::Brain;
 use crate::downloads;
 use crate::model_search::{self, Details, Hardware, SearchReply, Sort, Variant, HUB};
-use crate::own_models::Headers;
+use crate::model_files::Headers;
 use crate::protocol::*;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -193,7 +193,7 @@ impl Models {
                 let own = self.own_files(&package)?;
                 let vision = match &package.vision {
                     // Sin descargar no se puede saber más: los del buscador ya vienen comprobados.
-                    Some(url) => model_search::projector_problem(&self.path(&package, url)?).is_none(),
+                    Some(url) => crate::gguf::projector_problem(&self.path(&package, url)?).is_none(),
                     None => false,
                 };
                 Ok(ModelInfo {
@@ -238,7 +238,7 @@ impl Models {
         }
         let folder = self.root();
         let disk_free = tokio::task::spawn_blocking(move || model_search::disk_free(&folder)).await?;
-        Ok(Hardware { memory, disk_free })
+        Ok(Hardware { memory, disk_free, phone: false })
     }
 
     pub async fn search(&self, text: &str, sort: Sort) -> Result<SearchReply> {
@@ -478,7 +478,7 @@ mod tests {
         models.fetch(&package, &CancellationToken::new()).await.unwrap();
         let info = &models.list().unwrap()[0];
         assert!(info.active && info.removable && info.vision);
-        std::fs::write(folder.join("mmproj-F16.gguf"), crate::model_search::testing::mmproj("proyector-nuevo")).unwrap();
+        std::fs::write(folder.join("mmproj-F16.gguf"), crate::gguf::testing::mmproj("proyector-nuevo")).unwrap();
         assert!(!models.list().unwrap()[0].vision);
         std::fs::write(folder.join("mmproj-F16.gguf"), "GGUF").unwrap();
         assert_eq!(info.disk_bytes, 10);

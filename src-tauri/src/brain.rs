@@ -413,7 +413,12 @@ impl Brain {
     }
 
     /// Recibe lo que el móvil habló sin conexión. Repetirlo no duplica nada.
-    pub fn import_conversation(&self, conversation: Conversation, messages: &[ChatMessage]) -> Result<()> {
+    pub fn import_conversation(
+        &self,
+        conversation: Conversation,
+        messages: &[ChatMessage],
+        pictures: &[Artifact],
+    ) -> Result<()> {
         let _guard = self.queue.lock().unwrap();
         let valid = |message: &ChatMessage| {
             message.conversation_id == conversation.id
@@ -423,17 +428,43 @@ impl Brain {
         if !messages.iter().all(valid) {
             bail!("Esos mensajes no son de una conversación hecha en el móvil.");
         }
+        let pictures = pictures.iter().map(|picture| self.imported_picture(&conversation.id, picture));
+        let pictures = pictures.collect::<Result<Vec<_>>>()?;
         let merged = match self.store.conversation(&conversation.id)? {
             Some(known) => Conversation { updated_at: known.updated_at.max(conversation.updated_at), ..known },
             None => Conversation { project_id: None, task: None, ..conversation },
         };
         self.store.save_conversation(&merged)?;
+        for picture in pictures {
+            self.store.save_artifact(&picture)?;
+            self.emit(ServerEvent::ArtifactCompleted { artifact: picture });
+        }
         for message in messages {
             self.store.save_message(message)?;
             self.emit(ServerEvent::MessageCompleted { message: message.clone() });
         }
         self.emit(ServerEvent::ConversationUpserted { conversation: merged });
         Ok(())
+    }
+
+    /// Una imagen creada en el móvil, con su archivo junto a las que crea este equipo.
+    fn imported_picture(&self, conversation: &str, picture: &Artifact) -> Result<Artifact> {
+        let data = picture.content.strip_prefix("data:image/png;base64,").unwrap_or_default();
+        if picture.kind != ArtifactKind::Image
+            || picture.conversation_id != conversation
+            || !is_device_run(picture.created_in.as_deref())
+            || uuid::Uuid::parse_str(&picture.id).is_err()
+            || self.store.artifact(&picture.id)?.is_some_and(|known| known.conversation_id != conversation)
+        {
+            bail!("Esa imagen no es de una conversación hecha en el móvil.");
+        }
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)?;
+        let shown = crate::pictures::prepare(&bytes)?;
+        let folder = self.settings().workspace(&self.data_dir).join("Imágenes");
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(format!("{}.png", picture.id));
+        std::fs::write(&path, &bytes)?;
+        Ok(Artifact { content: shown.data_url, path: Some(path.display().to_string()), preview: None, ..picture.clone() })
     }
 
     // ----------------------------------------------------- Intervenciones ---

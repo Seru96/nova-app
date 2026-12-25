@@ -60,7 +60,7 @@ impl VisionCheck {
             return None;
         }
         if self.model != model || self.mmproj != mmproj {
-            let problem = crate::model_search::projector_problem(Path::new(mmproj));
+            let problem = crate::gguf::projector_problem(Path::new(mmproj));
             *self = Self { model: model.into(), mmproj: mmproj.into(), problem };
         }
         self.problem.clone()
@@ -235,10 +235,9 @@ mod worker {
 #[cfg(feature = "local-llm")]
 mod worker {
     use super::*;
-    use crate::chat_template::Turn;
-    use crate::model_engine::{is_looping, EngineMessage, OutputFormat, CANCELLED, LOOPING};
+    use crate::llama_text::{build_prompt, context_params, evaluate_text, take_utf8, threads, BATCH};
+    use crate::model_engine::{is_looping, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
-    use crate::protocol::Role;
     use anyhow::{bail, Context};
     use base64::Engine;
     use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -246,7 +245,7 @@ mod worker {
     use llama_cpp_2::llama_backend::LlamaBackend;
     use llama_cpp_2::llama_batch::LlamaBatch;
     use llama_cpp_2::model::params::LlamaModelParams;
-    use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
+    use llama_cpp_2::model::LlamaModel;
     use llama_cpp_2::mtmd::{
         mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
     };
@@ -257,7 +256,6 @@ mod worker {
     use std::time::{Duration, Instant};
 
     const VISION_FAILED: &str = "No puede ver imágenes: no se ha podido cargar su archivo de visión. Con texto funciona igual.";
-    const BATCH: usize = 512;
     const EMBED_CONTEXT: u32 = 2048;
     /// A partir de aquí `gpu_layers` significa «todas las que quepan».
     const ALL_LAYERS: u32 = 999;
@@ -467,20 +465,6 @@ mod worker {
         chat.as_mut().context("modelo no cargado")
     }
 
-    fn threads() -> i32 {
-        // Los núcleos lógicos no aceleran la inferencia: basta con la mitad.
-        let logical = std::thread::available_parallelism().map_or(4, |count| count.get());
-        (logical / 2).clamp(1, 16) as i32
-    }
-
-    fn context_params(size: u32) -> LlamaContextParams {
-        LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(size))
-            .with_n_batch(BATCH as u32)
-            .with_n_threads(threads())
-            .with_n_threads_batch(threads())
-    }
-
     fn context<'a>(
         backend: &LlamaBackend,
         model: &'a LlamaModel,
@@ -492,48 +476,6 @@ mod worker {
             .context("no hay memoria suficiente para el contexto; reduce su tamaño o las capas en GPU")
     }
 
-    fn build_prompt(model: &LlamaModel, system: &str, messages: &[EngineMessage]) -> Result<String> {
-        let marker = mtmd_default_marker();
-        let mut turns = vec![Turn { role: "system", content: system.into() }];
-        for message in messages {
-            let role = if message.role == Role::Assistant { "assistant" } else { "user" };
-            // El texto no puede colar marcadores: el número de imágenes no cuadraría.
-            let text = message.text.replace(marker, "").replace('\0', "");
-            let content = format!("{}{text}", format!("{marker}\n").repeat(message.images.len()));
-            turns.push(Turn { role, content });
-        }
-        let known = turns
-            .iter()
-            .map(|turn| LlamaChatMessage::new(turn.role.into(), turn.content.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let own = model.chat_template(None).ok();
-        let source = own.as_ref().and_then(|template| template.to_str().ok()).unwrap_or_default();
-        // Qwen y otros modelos recientes razonan salvo que se les abra el
-        // turno con el razonamiento ya cerrado.
-        let mut thinks = source.contains("enable_thinking");
-        let rendered = own.as_ref().and_then(|template| model.apply_chat_template(template, &known, true).ok());
-        let mut prompt = match rendered {
-            Some(prompt) => prompt,
-            None => match crate::chat_template::render(source, &turns) {
-                Ok(prompt) if !source.is_empty() => {
-                    // La plantilla ya ha recibido `enable_thinking`.
-                    thinks = false;
-                    prompt
-                }
-                outcome => {
-                    if let Err(error) = outcome {
-                        tracing::warn!(%error, "no se pudo interpretar el formato de chat del modelo");
-                    }
-                    model.apply_chat_template(&LlamaChatTemplate::new("chatml")?, &known, true)?
-                }
-            },
-        };
-        if thinks && !prompt.trim_end().ends_with("</think>") {
-            prompt.push_str("<think>\n\n</think>\n\n");
-        }
-        Ok(prompt)
-    }
-
     /// Quita los mensajes más antiguos hasta que la petición cabe. El primero
     /// es el objetivo y se conserva siempre.
     fn fit(
@@ -543,7 +485,7 @@ mod worker {
         image_cost: usize,
     ) -> Result<String> {
         loop {
-            let prompt = build_prompt(model, &request.system, &request.messages)?;
+            let prompt = build_prompt(model, mtmd_default_marker(), &request.system, &request.messages)?;
             let images: usize = request.messages.iter().map(|message| message.images.len()).sum();
             let used = model.vocab().tokenize(prompt.as_bytes(), true, true).len() + images * image_cost;
             if used <= limit {
@@ -652,29 +594,6 @@ mod worker {
         Ok(text)
     }
 
-    fn evaluate_text(
-        model: &LlamaModel,
-        context: &mut LlamaContext<'_>,
-        prompt: &str,
-        cancel: &CancellationToken,
-    ) -> Result<i32> {
-        let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
-        let last = tokens.len().checked_sub(1).context("petición vacía")?;
-        let mut batch = LlamaBatch::new(BATCH, 1);
-        for (index, chunk) in tokens.chunks(BATCH).enumerate() {
-            if cancel.is_cancelled() {
-                bail!(CANCELLED);
-            }
-            batch.clear();
-            for (offset, token) in chunk.iter().enumerate() {
-                let position = index * BATCH + offset;
-                batch.add(*token, position as i32, &[0], position == last)?;
-            }
-            context.decode(&mut batch)?;
-        }
-        Ok(tokens.len() as i32)
-    }
-
     fn evaluate_images(
         vision: &mut MtmdContext,
         context: &mut LlamaContext<'_>,
@@ -696,17 +615,6 @@ mod worker {
             bail!("La captura no cabe en el contexto del modelo local. Aumenta su tamaño en Ajustes.");
         }
         Ok(chunks.eval_chunks(vision, context, 0, 0, BATCH as i32, true)?)
-    }
-
-    /// Saca de `bytes` el texto completo y deja dentro un carácter a medias.
-    fn take_utf8(bytes: &mut Vec<u8>) -> String {
-        let complete = match std::str::from_utf8(bytes) {
-            Ok(_) => bytes.len(),
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            Err(_) => bytes.len(),
-        };
-        let taken: Vec<u8> = bytes.drain(..complete).collect();
-        String::from_utf8_lossy(&taken).into_owned()
     }
 
     fn embed(
@@ -750,6 +658,7 @@ mod worker {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::model_engine::EngineMessage;
 
         #[test]
         fn split_characters_wait_for_their_end() {
@@ -851,7 +760,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str, kind: &str| {
             let path = folder.path().join(name);
-            std::fs::write(&path, crate::model_search::testing::mmproj(kind)).unwrap();
+            std::fs::write(&path, crate::gguf::testing::mmproj(kind)).unwrap();
             path.to_string_lossy().into_owned()
         };
         let mut settings = EngineSettings { model_path: "uno.gguf".into(), ..EngineSettings::default() };

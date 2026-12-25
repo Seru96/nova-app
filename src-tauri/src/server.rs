@@ -253,7 +253,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
         .route("/artifacts/{id}/file", get(artifact_file).put(update_word).layer(DefaultBodyLimit::max(WORD_BODY)))
         .route("/artifacts/{id}/open", post(open_artifact))
-        .route("/conversations/{id}/import", post(import_conversation))
+        .route("/conversations/{id}/import", post(import_conversation).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/settings", get(read_settings).put(write_settings))
         .route("/secrets/{name}", put(write_secret))
         .route("/accounts/{id}", delete(delete_account))
@@ -505,6 +505,9 @@ async fn open_artifact(State(server): App, Path(id): Path<String>) -> Api<Json<V
 struct Imported {
     conversation: Conversation,
     messages: Vec<ChatMessage>,
+    /// Imágenes creadas en el móvil.
+    #[serde(default)]
+    artifacts: Vec<Artifact>,
 }
 
 async fn import_conversation(
@@ -515,8 +518,9 @@ async fn import_conversation(
     if imported.conversation.id != id {
         return Err(ApiError(StatusCode::BAD_REQUEST, "La conversación no coincide.".into()));
     }
-    server.brain.import_conversation(imported.conversation, &imported.messages)?;
-    Ok(Json(json!({})))
+    server.brain.import_conversation(imported.conversation, &imported.messages, &imported.artifacts)?;
+    // El móvil no borra sus imágenes hasta que se le dice cuántas han llegado.
+    Ok(Json(json!({ "artifacts": imported.artifacts.len() })))
 }
 
 async fn read_settings(State(server): App) -> Api<Json<Value>> {
@@ -1121,6 +1125,31 @@ mod tests {
         assert_eq!(import("d", "device-iphone-1").await.unwrap().status(), 400);
         assert_eq!(test.brain.store.messages("c").unwrap().len(), 1);
         assert_eq!(test.brain.store.conversation("c").unwrap().unwrap().title, "Original");
+
+        // Con una imagen hecha en el móvil.
+        use base64::Engine;
+        let png = crate::pictures::testing::png(1_024, 1_024, [1, 2, 3, 255]);
+        let picture = uuid::Uuid::new_v4().to_string();
+        let send = |id: &str, run_id: &str| {
+            let content = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
+            http.post(format!("{url}/api/v1/conversations/c/import")).bearer_auth(server.token()).json(&json!({
+                "conversation": { "id": "c", "title": "Otro", "updated_at": "2026-12-24T10:00:00Z" },
+                "messages": [],
+                "artifacts": [{
+                    "id": id, "conversation_id": "c", "title": "Gato", "kind": "image", "language": null,
+                    "content": content, "created_in": run_id, "updated_at": "2026-12-24T10:00:00Z",
+                }],
+            })).send()
+        };
+        assert_eq!(send("../../fuera", "device-iphone-images-1").await.unwrap().status(), 400);
+        assert_eq!(send(&picture, "otra").await.unwrap().status(), 400);
+        for _ in 0..2 {
+            let reply: Value = send(&picture, "device-iphone-images-1").await.unwrap().json().await.unwrap();
+            assert_eq!(reply["artifacts"], 1);
+        }
+        let saved = test.brain.store.artifacts("c").unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(std::fs::read(saved[0].path.as_ref().unwrap()).unwrap(), png);
     }
 
     #[tokio::test]

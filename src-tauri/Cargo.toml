@@ -25,7 +25,7 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
 tokio-util = "0.7"
 futures-util = "0.3"
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
@@ -41,6 +41,10 @@ anthropic = { version = "0.5", default-features = false, features = ["native-tls
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 base64 = "0.22"
 thiserror = "2"
+# Formatos de chat de los modelos que llama.cpp no reconoce por su nombre.
+minijinja = { version = "3.1", features = ["json", "loop_controls"] }
+minijinja-contrib = { version = "3.1", features = ["pycompat"] }
+regex = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -53,16 +57,12 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
-tokio = { version = "1", features = ["process", "fs", "signal"] }
+tokio = { version = "1", features = ["process", "signal"] }
 axum = { version = "0.8", features = ["ws"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 keyring = "4"
 if-addrs = "0.16"
 encoding_rs = "0.8"
-regex = "1"
-# Formatos de chat de los modelos que llama.cpp no reconoce por su nombre.
-minijinja = { version = "3.1", features = ["json", "loop_controls"] }
-minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 async-stream = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pdf-extract = "0.12"
@@ -81,6 +81,8 @@ device_query = "4"
 # La 0.1.161 publicada es anterior a Qwen4-35B-A3B y no reconoce su tokenizador.
 # Vuelve a crates.io en cuanto salga la siguiente.
 llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", default-features = false, features = ["common", "mtmd"], optional = true }
+# Solo para probar en Linux el motor de imágenes del iPhone.
+nova-device-images = { path = "device-images", optional = true }
 sysinfo = { version = "0.38.4", default-features = false, features = ["disk"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -89,7 +91,7 @@ libc = "0.2"
 # La app Fotos del Mac, el iPhone y el iPad.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError", "NSString", "NSURL", "NSValue"] }
 objc2-photos = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "PHAssetChangeRequest", "PHAssetCreationRequest", "PHAssetResource", "PHChangeRequest", "PHPhotoLibrary", "PhotosTypes"] }
 
 # Los controles de la pantalla, por Accesibilidad.
@@ -103,11 +105,16 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 # iOS: el llavero del sistema, para guardar el token de vinculación, el tema de la app y el
-# puente con el modelo que ya trae el dispositivo. Nova no lleva ningún modelo dentro.
+# puente con el modelo que ya trae el dispositivo y con la app Archivos.
 [target.'cfg(target_os = "ios")'.dependencies]
 tauri-plugin-device-model = { path = "device-model" }
+# Crear imágenes. Trae su propio ggml, oculto para que no choque con el de llama.cpp.
+nova-device-images = { path = "device-images" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["protected"] }
+# La misma revisión que en el escritorio, solo con texto. Metal va incluido en iOS.
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", default-features = false, features = ["common"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIInterface", "UIResponder", "UIView", "UIWindow"] }
 
 [dev-dependencies]
@@ -118,6 +125,7 @@ tokio = { version = "1", features = ["test-util"] }
 default = ["local-llm"]
 # Inferencia embebida con llama.cpp. En Mac con Apple Silicon usa Metal.
 local-llm = ["dep:llama-cpp-2"]
+device-images = ["dep:nova-device-images"]
 gpu-vulkan = ["local-llm", "llama-cpp-2?/vulkan"]
 gpu-cuda = ["local-llm", "llama-cpp-2?/cuda"]
 
