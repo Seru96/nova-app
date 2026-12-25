@@ -319,6 +319,8 @@ export interface LocalModels {
   sources: { id: string; name: string; file: boolean; problem: string | null; models: LocalModel[] }[];
   /** Descargas en marcha (`active`) o a medias. */
   pending: { id: string; name: string; size_bytes: number; received: number; active: boolean }[];
+  /** Modelos ligeros para empezar que aún no tiene. */
+  light: { repo: string; variant: string; name: string; description: string; size_bytes: number }[];
 }
 
 export interface DeviceCloudState {
@@ -511,6 +513,12 @@ export interface ModelInfo {
 /** Entero en la gráfica, repartido con la RAM o solo con el procesador. */
 export type ModelFit = "gpu" | "shared" | "cpu" | "too_big";
 export type ModelSort = "trending" | "downloads" | "newest";
+
+/** Cuántos parámetros puede tener el modelo. */
+export interface ModelRange {
+  min?: number;
+  max?: number;
+}
 
 export interface Hardware {
   gpu_total: number;

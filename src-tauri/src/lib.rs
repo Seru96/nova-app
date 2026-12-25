@@ -332,8 +332,9 @@ async fn device_models_search(
     device: State<'_, Arc<DeviceChat>>,
     text: String,
     sort: model_search::Sort,
+    range: model_search::Range,
 ) -> CommandResult<model_search::SearchReply> {
-    device.model.local().map_err(shown)?.search(&text, sort).await.map_err(shown)
+    device.model.local().map_err(shown)?.search(&text, sort, range).await.map_err(shown)
 }
 
 #[tauri::command]

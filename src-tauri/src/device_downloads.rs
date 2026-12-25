@@ -5,7 +5,7 @@
 
 use crate::device_local::{LocalModels, OURS};
 use crate::downloads;
-use crate::model_search::{self, Details, Hardware, SearchReply, Sort};
+use crate::model_search::{self, Details, Hardware, Range, SearchReply, Sort, PHONE_EXTRA};
 use crate::placement::Memory;
 use crate::protocol::{DownloadProgress, ServerEvent};
 use anyhow::{bail, ensure, Context, Result};
@@ -34,6 +34,57 @@ pub struct Pending {
     pub received: u64,
     /// En marcha ahora. Si no, se puede continuar.
     pub active: bool,
+}
+
+/// Un modelo ligero para empezar, sin tener que buscar.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Light {
+    pub repo: &'static str,
+    /// El archivo dentro del repositorio, como en `Variant::id`.
+    pub variant: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub size_bytes: u64,
+}
+
+const LIGHT: [Light; 4] = [
+    Light {
+        repo: "unsloth/Qwen3.5-0.8B-GGUF",
+        variant: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        name: "Qwen3.5 0.8B",
+        description: "El más ligero. Para preguntas sencillas y textos cortos.",
+        size_bytes: 532_517_120,
+    },
+    Light {
+        repo: "LiquidAI/LFM3-1.7B-GGUF",
+        variant: "LFM3-1.7B-Q4_K_M.gguf",
+        name: "LFM3 1.7B",
+        description: "Pensado para funcionar en el móvil. Habla español.",
+        size_bytes: 1_099_627_808,
+    },
+    Light {
+        repo: "unsloth/Qwen3.5-2B-GGUF",
+        variant: "Qwen3.5-2B-Q4_K_M.gguf",
+        name: "Qwen3.5 2B",
+        description: "Equilibrado entre lo que ocupa y lo bien que contesta.",
+        size_bytes: 1_280_835_840,
+    },
+    Light {
+        repo: "unsloth/Qwen3.5-4B-GGUF",
+        variant: "Qwen3.5-4B-Q4_K_M.gguf",
+        name: "Qwen3.5 4B",
+        description: "El que mejor contesta de estos. Ocupa más y va más despacio.",
+        size_bytes: 2_740_937_888,
+    },
+];
+
+/// Los que caben y no están ya aquí ni descargándose.
+pub(crate) fn light(room: u64, own: &[String], pending: &[Pending]) -> Vec<Light> {
+    let here = |light: &Light| {
+        let id = format!("{}/{}", light.repo, light.variant);
+        pending.iter().any(|item| item.id == id) || own.contains(&format!("{OURS}:{id}"))
+    };
+    LIGHT.into_iter().filter(|light| light.size_bytes + PHONE_EXTRA <= room && !here(light)).collect()
 }
 
 pub type OnEvent = Arc<dyn Fn(ServerEvent) + Send + Sync>;
@@ -104,8 +155,8 @@ impl LocalModels {
         Ok(Hardware { memory, disk_free, phone: true })
     }
 
-    pub async fn search(&self, text: &str, sort: Sort) -> Result<SearchReply> {
-        model_search::search(&self.http, &self.hub, text, sort, self.hardware().await?).await
+    pub async fn search(&self, text: &str, sort: Sort, range: Range) -> Result<SearchReply> {
+        model_search::search(&self.http, &self.hub, text, sort, range, self.hardware().await?).await
     }
 
     pub async fn details(&self, repo: &str) -> Result<Details> {
@@ -227,5 +278,39 @@ impl LocalModels {
             before += size(&path);
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+
+    #[tokio::test]
+    #[ignore = "consulta Hugging Face"]
+    async fn the_real_hub_offers_light_models() {
+        let http = reqwest::Client::new();
+        for room in [3 * GB, 6 * GB] {
+            let memory = Memory { ram_total: room, unified: true, ..Memory::default() };
+            let phone = Hardware { memory, disk_free: 100 * GB, phone: true };
+            let light = Range { min: None, max: Some(2_000_000_000) };
+            for range in [Range::default(), light] {
+                let reply = model_search::search(&http, model_search::HUB, "", Sort::Downloads, range, phone).await;
+                let reply = reply.unwrap();
+                println!("{} GB, {range:?}: {} modelos", room / GB, reply.results.len());
+                for found in &reply.results {
+                    println!("  {} {:?} {:?}", found.repo, found.parameters, found.fit);
+                }
+                assert!(reply.results.len() >= 10);
+            }
+            for light in super::light(room, &[], &[]) {
+                let details = model_search::details(&http, model_search::HUB, light.repo, phone).await.unwrap();
+                let variant = details.variants.iter().find(|variant| variant.id == light.variant).unwrap();
+                assert!(details.problem.is_none() && variant.size_bytes == light.size_bytes, "{details:?}");
+                assert_eq!(variant.fit, crate::placement::Fit::Gpu);
+                println!("  {}: recomendada {:?}", light.name, details.variants.iter().find(|v| v.recommended));
+            }
+        }
     }
 }
