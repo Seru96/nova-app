@@ -984,7 +984,8 @@ mod tests {
         Seed {
             conversation: Conversation {
                 project_id: None,
-                task: None, main: false,
+                task: None,
+                main: false,
                 id: "pc".into(),
                 title: "Viaje".into(),
                 updated_at: Utc::now(),
