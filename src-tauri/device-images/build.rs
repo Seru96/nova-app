@@ -56,6 +56,8 @@ fn main() {
         // Los programas de la GPU van dentro de la biblioteca: la app no tiene dónde buscarlos.
         // Sin esto, un Mac con Intel lo compilaría para sí mismo.
         config.define("CMAKE_OSX_ARCHITECTURES", "arm64").define("CMAKE_SYSTEM_PROCESSOR", "arm64");
+        // Las tablas sin valor inicial de ggml seguirían a la vista y se mezclarían con las de llama.cpp.
+        config.cflag("-fno-common");
         config.define("SD_METAL", "ON").define("GGML_METAL_EMBED_LIBRARY", "ON").define("GGML_BLAS", "OFF");
     } else {
         // Esos símbolos no se dejan ocultar.
