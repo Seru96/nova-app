@@ -21,7 +21,7 @@ jobs:
     # Las máquinas arm64 escasean y el trabajo se cancela sin empezar; en las Intel
     # se compila lo mismo.
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
