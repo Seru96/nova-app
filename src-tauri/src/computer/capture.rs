@@ -116,12 +116,14 @@ impl ScreenSource for Screen {
         // Sin lista de ventanas la captura sigue sirviendo.
         for window in xcap::Window::all().unwrap_or_default() {
             let (app, title) = (window.app_name().unwrap_or_default(), window.title().unwrap_or_default());
-            if window.is_focused().unwrap_or(false) {
+            if window.is_focused().unwrap_or(false) && !is_password_manager(&app) && !is_password_manager(&title) {
                 focused = Some(if title.is_empty() { app.clone() } else { format!("{app} — {title}") });
             }
-            if hide_password_managers && !window.is_minimized().unwrap_or(false) && is_password_manager(&app) {
-                if let (Ok(x), Ok(y), Ok(width), Ok(height)) =
-                    (window.x(), window.y(), window.width(), window.height())
+            if hide_password_managers
+                && !window.is_minimized().unwrap_or(false)
+                && (is_password_manager(&app) || is_password_manager(&title))
+            {
+                if let (Ok(x), Ok(y), Ok(width), Ok(height)) = (window.x(), window.y(), window.width(), window.height())
                 {
                     black_out(&mut image, area, Area { x, y, width, height });
                 }
@@ -131,7 +133,7 @@ impl ScreenSource for Screen {
     }
 }
 
-fn is_password_manager(app: &str) -> bool {
+pub(super) fn is_password_manager(app: &str) -> bool {
     let app = app.to_lowercase();
     PASSWORD_MANAGERS.iter().any(|name| app.contains(name))
 }

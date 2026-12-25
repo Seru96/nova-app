@@ -176,14 +176,22 @@ pub async fn resolve(
     cancel: CancellationToken,
 ) -> AgentStatus {
     let state = Arc::new(RunState { wants_picture: crate::intent::wants_picture(goal), ..Default::default() });
-    let wanted = Request::read_in(brain, conversation_id, goal).unwrap_or_else(|_| Request::read(goal));
+    let screen = brain.screen_request(run_id) != crate::brain::ScreenRequest::Normal;
+    let wanted = if screen {
+        Request::default()
+    } else {
+        Request::read_in(brain, conversation_id, goal).unwrap_or_else(|_| Request::read(goal))
+    };
     writer.expect(&wanted);
-    let handed_over = wanted.needs_no_model();
+    let handed_over = !screen && wanted.needs_no_model();
     let work = async {
         if handed_over {
             return Ok("Aquí lo tienes.".into());
         }
         let (mut toolbox, problems) = Toolbox::load(brain).await?;
+        if screen {
+            toolbox.for_screen(brain.simulation(run_id))?;
+        }
         let conversation = brain.store.conversation(conversation_id)?.context("No encuentro la conversación.")?;
         toolbox.project = conversation.project_id;
         let mut shared = String::new();
@@ -502,8 +510,12 @@ impl Executor {
         let settings = self.brain.settings().agent;
         let mut engine = self.brain.engines.interactive()?;
         node.update(|node| node.engine = engine.name());
-        let system = self.system_prompt(goal.depth, settings.max_depth);
-        let can_delegate = goal.depth < settings.max_depth;
+        let screen = self.brain.screen_request(&self.run_id) != crate::brain::ScreenRequest::Normal;
+        let mut system = self.system_prompt(goal.depth, if screen { 0 } else { settings.max_depth });
+        if screen {
+            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza mirando con look. Solo dispones de computer, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
+        }
+        let can_delegate = goal.depth < settings.max_depth && !screen;
         let grammar = action_grammar(&self.toolbox.names(goal.depth), can_delegate);
 
         let mut opening = format!("OBJETIVO: {}", goal.text);
@@ -547,8 +559,14 @@ impl Executor {
             }
             // Una captura solo la entiende un motor con visión.
             let needs_eyes = messages.iter().any(|message| !message.images.is_empty());
-            let current =
-                if needs_eyes && !engine.supports_vision() { self.brain.engines.vision()? } else { engine.clone() };
+            let current = if needs_eyes && !engine.supports_vision() {
+                match self.toolbox.screen.get().and_then(|s| s.vision.clone()) {
+                    Some(eyes) => eyes,
+                    None => self.brain.engines.vision()?,
+                }
+            } else {
+                engine.clone()
+            };
             if self.editing_photo && !current.is_local() {
                 for message in &mut messages {
                     message.images.clear();
@@ -567,6 +585,7 @@ impl Executor {
                 (0, _) => "Corrigiendo el resultado".to_string(),
                 (retries, _) => format!("Probando de otra forma (intento {})", retries + 1),
             });
+            self.context(goal, node).check_screen_send(&*current).await?;
             let reply = match current.generate(request, None, self.cancel.clone()).await {
                 Ok(reply) => {
                     engine_errors = 0;
@@ -782,14 +801,8 @@ impl Executor {
         });
     }
 
-    async fn act(
-        &self,
-        decision: &Decision,
-        goal: &Goal,
-        node: &NodeHandle,
-        can_delegate: bool,
-    ) -> Result<tools::ToolOutput> {
-        let context = ToolContext {
+    fn context<'a>(&'a self, goal: &'a Goal, node: &'a NodeHandle) -> ToolContext<'a> {
+        ToolContext {
             brain: &self.brain,
             run_id: &self.run_id,
             conversation_id: &self.conversation_id,
@@ -798,7 +811,17 @@ impl Executor {
             node,
             toolbox: &self.toolbox,
             task: &goal.text,
-        };
+        }
+    }
+
+    async fn act(
+        &self,
+        decision: &Decision,
+        goal: &Goal,
+        node: &NodeHandle,
+        can_delegate: bool,
+    ) -> Result<tools::ToolOutput> {
+        let context = self.context(goal, node);
         match decision.action.as_str() {
             "ask_user" => {
                 let question = text_arg(&decision.args, "question")?;
@@ -965,6 +988,7 @@ impl Executor {
         let cancel = self.cancel.child_token();
         // Al salir por tiempo, el motor deja de trabajar en el repaso.
         let _stop = cancel.clone().drop_guard();
+        self.context(goal, node).check_screen_send(engine).await?;
         let answer = tokio::time::timeout(REVIEW_TIME, engine.generate(request, None, cancel)).await;
         match answer.unwrap_or_else(|_| Err(anyhow!("el repaso ha tardado demasiado"))) {
             Ok(reply) => {
@@ -1122,6 +1146,20 @@ fn push_image(messages: &mut [EngineMessage], image: ImageData) {
 
 /// Recorta los resultados antiguos cuando la conversación no cabe.
 fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
+    let header = crate::computer::elements::HEADER;
+    let mut latest = None;
+    for (index, message) in messages.iter_mut().enumerate().rev() {
+        if message.role != Role::User || !message.text.starts_with("<resultado accion=\"computer\"") {
+            continue;
+        }
+        if let Some(start) = message.text.find(header) {
+            if latest.is_none() {
+                latest = Some(index);
+            } else if let Some(end) = message.text[start..].find("\n</resultado>") {
+                message.text.replace_range(start..start + end, "\n[lista anterior retirada]");
+            }
+        }
+    }
     let reserve = (MAX_STEP_TOKENS as usize).min(window / 3);
     let budget = window.saturating_sub(reserve + estimate_tokens(system) + 200).clamp(800, 150_000);
     let size = |messages: &[EngineMessage]| -> usize {
@@ -1133,7 +1171,10 @@ fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
             return;
         }
         let end = messages.len().saturating_sub(keep);
-        for message in messages.iter_mut().take(end).skip(1) {
+        for (index, message) in messages.iter_mut().enumerate().take(end).skip(1) {
+            if latest == Some(index) {
+                continue;
+            }
             if message.role == Role::User && message.text.chars().count() > 400 {
                 message.text = format!("{}\n[recortado para ahorrar espacio]", tools::clip(&message.text, 300));
             }
@@ -1141,10 +1182,15 @@ fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
     }
     // Después se eliminan pares completos, siempre detrás del objetivo.
     while size(messages) > budget && messages.len() > 4 {
-        messages.drain(1..3);
+        let start = if matches!(latest, Some(1 | 2)) { 3 } else { 1 };
+        if start + 2 >= messages.len() {
+            break;
+        }
+        messages.drain(start..start + 2);
+        latest = latest.map(|i| if i > start { i - 2 } else { i });
     }
     // Y si un solo resultado no cabe, se recorta.
-    if size(messages) > budget {
+    if size(messages) > budget && latest != messages.len().checked_sub(1) {
         if let Some(last) = messages.last_mut() {
             last.text = tools::clip(&last.text, budget * 2);
         }
@@ -1719,6 +1765,37 @@ mod tests {
         let (status, nodes, _) = run(&test, "Pinta").await;
         assert_eq!(status, AgentStatus::Succeeded);
         assert!(nodes[0].steps[0].output.as_ref().unwrap().contains("Azul"));
+    }
+
+    #[test]
+    fn only_latest_controls_survive() {
+        let header = crate::computer::elements::HEADER;
+        let result = |name| {
+            EngineMessage::user(format!(
+                "<resultado accion=\"computer\" estado=\"ok\">\n{header}\n{name}\n</resultado>"
+            ))
+        };
+        let mut messages = vec![EngineMessage::user("Inicio"), result("antiguo"), result("actual")];
+        compact(&mut messages, "", 8192);
+        assert!(!messages[1].text.contains("antiguo"));
+        assert!(messages[2].text.contains("actual"));
+    }
+
+    #[tokio::test]
+    async fn screen_without_vision_sends_only_controls() {
+        let test = TestBrain::new(&[
+            r#"{"thought":"","action":"computer","args":{"action":"look"}}"#,
+            r#"{"thought":"","action":"finish","args":{"result":"Veo Guardar."}}"#,
+            r#"{"ok":true,"problem":""}"#,
+        ]);
+        let mut settings = test.brain.settings();
+        settings.computer.mode = ComputerMode::DryRun;
+        test.brain.save_settings(settings).unwrap();
+        test.desktop.controls.lock().unwrap().items.push(crate::computer::testing::button("Guardar"));
+        let _ = run(&test, "Mira la pantalla").await;
+        let requests = test.engine.requests.lock().unwrap();
+        assert!(requests.iter().flat_map(|r| &r.messages).all(|m| m.images.is_empty()));
+        assert!(requests[1].messages.last().unwrap().text.contains("1 botón «Guardar»"));
     }
 
     #[tokio::test]

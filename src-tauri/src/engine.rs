@@ -65,6 +65,9 @@ pub trait ModelEngine: Send + Sync {
     /// Nombre visible, por ejemplo `local · Qwen3.5-9B` o `claude-opus-5-6`.
     fn name(&self) -> String;
     fn is_local(&self) -> bool;
+    fn screen_destination(&self) -> Option<(CloudProvider, &str)> {
+        None
+    }
     fn supports_vision(&self) -> bool;
     /// Tokens que caben entre la petición y la respuesta.
     fn context_window(&self) -> usize;

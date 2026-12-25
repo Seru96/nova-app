@@ -41,6 +41,8 @@ pub enum ClientMessage {
         project_id: Option<String>,
         text: String,
         mode: ChatMode,
+        #[serde(default)]
+        screen: bool,
         /// JPEG o PNG en base64.
         #[serde(default)]
         images: Vec<String>,
@@ -492,8 +494,32 @@ pub enum EngineState {
     Error,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenStatus {
+    pub mode: ComputerMode,
+    pub how: ScreenHow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenHow {
+    Vision,
+    Elements,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerMode {
+    Off,
+    DryRun,
+    Live,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EngineStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ScreenStatus>,
     pub state: EngineState,
     pub engine: String,
     pub vision: bool,
@@ -543,7 +569,7 @@ mod tests {
             serde_json::from_str(r#"{"type":"send_chat","text":"hola","mode":"agent"}"#).unwrap();
         assert!(matches!(
             message,
-            ClientMessage::SendChat { conversation_id: None, mode: ChatMode::Agent, images, .. } if images.is_empty()
+            ClientMessage::SendChat { conversation_id: None, mode: ChatMode::Agent, screen: false, images, .. } if images.is_empty()
         ));
         let answer: ClientMessage =
             serde_json::from_str(r#"{"type":"answer_intervention","intervention_id":"x","answer":{"kind":"reject"}}"#)
@@ -552,6 +578,18 @@ mod tests {
             answer,
             ClientMessage::AnswerIntervention { answer: InterventionAnswer::Reject { reason: None }, .. }
         ));
+    }
+
+    #[test]
+    fn screen_is_optional_in_protocol_six() {
+        let old: EngineStatus = serde_json::from_str(r#"{"state":"ready","engine":"local","vision":false}"#).unwrap();
+        assert!(old.screen.is_none());
+        assert!(serde_json::to_value(old).unwrap().get("screen").is_none());
+        let message: ClientMessage =
+            serde_json::from_str(r#"{"type":"send_chat","mode":"chat","text":"Mira","screen":true}"#).unwrap();
+        assert!(matches!(message, ClientMessage::SendChat { screen: true, mode: ChatMode::Chat, .. }));
+        let status = ScreenStatus { mode: ComputerMode::DryRun, how: ScreenHow::Elements };
+        assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!({"mode":"dry_run","how":"elements"}));
     }
 
     #[test]

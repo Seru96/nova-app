@@ -165,7 +165,13 @@ export interface ProactiveAlert {
   created_at: string;
 }
 
+export interface ScreenStatus {
+  mode: "off" | "dry_run" | "live";
+  how: "vision" | "elements" | "none";
+}
+
 export interface EngineStatus {
+  screen?: ScreenStatus;
   can_redesign?: boolean;
   state: EngineState;
   engine: string;
@@ -241,7 +247,7 @@ export type ServerEvent =
 
 export type ClientMessage =
   | { type: "sync" }
-  | { type: "send_chat"; project_id?: string | null; conversation_id?: string; text: string; mode: ChatMode; images?: string[]; files?: FileUpload[] }
+  | { type: "send_chat"; screen?: boolean; project_id?: string | null; conversation_id?: string; text: string; mode: ChatMode; images?: string[]; files?: FileUpload[] }
   | { type: "cancel_run"; run_id: string }
   | { type: "answer_intervention"; intervention_id: string; answer: InterventionAnswer }
   | { type: "resolve_alert"; alert_id: string; action: AlertAction; draft?: string }
@@ -370,7 +376,9 @@ export interface Settings {
     mcp_servers: McpServer[];
   };
   computer: {
-    mode: "off" | "dry_run" | "live";
+    mode: ScreenStatus["mode"];
+    cloud_allowed?: KeyProvider[];
+    shortcut?: boolean;
     overlay: boolean;
     max_actions: number;
     hide_password_managers: boolean;

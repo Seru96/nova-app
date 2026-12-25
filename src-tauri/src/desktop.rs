@@ -26,6 +26,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
+mod shortcut;
+pub use shortcut::shortcut_error;
+
 pub struct Desktop {
     pub server: Arc<Server>,
     stop: CancellationToken,
@@ -67,7 +70,8 @@ pub fn start(app: &AppHandle, secrets: Arc<Secrets>) -> Result<Desktop> {
         settings,
         secrets,
         local: Arc::new(local),
-        computer: ComputerControl::new(Arc::new(Screen), Arc::new(SystemInput::new(main_thread(app))), overlay),
+        computer: ComputerControl::new(Arc::new(Screen), Arc::new(SystemInput::new(main_thread(app))), overlay)
+            .desktop(app.clone()),
         launcher: Arc::new(SystemLauncher),
         data_dir,
     })?;
@@ -152,12 +156,13 @@ pub fn reopen(app: &AppHandle) -> Result<()> {
 pub fn build_tray(app: &AppHandle) -> Result<()> {
     let brain = Arc::clone(&app.state::<Desktop>().server.brain);
     let open = MenuItem::with_id(app, "open", "Abrir Nova", true, None::<&str>)?;
+    let screen = MenuItem::with_id(app, "screen", "Pedir algo en la pantalla", true, None::<&str>)?;
     let watch =
         CheckMenuItem::with_id(app, "watch", "Vigilar el correo", true, brain.settings().watcher.enabled, None::<&str>)?;
     let halt = MenuItem::with_id(app, "halt", "Parar todo lo que esté en marcha", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "quit", "Salir de Nova", true, None::<&str>)?;
     let line = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &watch, &halt, &line, &exit])?;
+    let menu = Menu::with_items(app, &[&open, &screen, &watch, &halt, &line, &exit])?;
 
     let tray = TrayIconBuilder::with_id("nova");
     // En la barra de menús de macOS va una silueta que el sistema tiñe de claro u oscuro.
@@ -174,6 +179,7 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
             let brain = &app.state::<Desktop>().server.brain;
             match event.id.as_ref() {
                 "open" => show_window(app),
+                "screen" => shortcut::open(app, true),
                 "watch" => {
                     let mut settings = brain.settings();
                     settings.watcher.enabled = !settings.watcher.enabled;
@@ -187,6 +193,9 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button_state: MouseButtonState::Down, .. } = &event {
+                tray.app_handle().state::<Desktop>().server.brain.computer.tray_pressed();
+            }
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 if !cfg!(target_os = "macos") {
                     show_window(tray.app_handle());
@@ -197,8 +206,11 @@ pub fn build_tray(app: &AppHandle) -> Result<()> {
 
     // La marca del menú sigue a los ajustes, se cambien donde se cambien.
     let mut config = brain.config_version.subscribe();
+    let app = app.clone();
+    shortcut::configure(&app, &brain);
     tauri::async_runtime::spawn(async move {
         while config.changed().await.is_ok() {
+            shortcut::configure(&app, &brain);
             if let Err(error) = watch.set_checked(brain.settings().watcher.enabled) {
                 tracing::warn!(%error, "no se pudo actualizar el menú");
             }

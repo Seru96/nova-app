@@ -103,7 +103,7 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-fn judge_target(target: &str) -> Verdict {
+pub(super) fn judge_target(target: &str) -> Verdict {
     let target = fold(target);
     RULES
         .iter()

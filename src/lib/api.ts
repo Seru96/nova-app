@@ -38,6 +38,7 @@ function request<T>(method: string, path: string, body?: unknown): Promise<T> {
 
 export const api = {
   readDocument: (id: string, format?: "docx") => invoke<ArrayBuffer>("read_document", { id, format }),
+  screenShortcutError: () => invoke<string | null>("screen_shortcut_error"),
   setEditing: (editing: boolean) => invoke<void>("set_editing", { editing }),
   updateWord: (id: string, base: string, base64: string, copy: boolean) =>
     request<Artifact>("PUT", `artifacts/${id}/file`, { base, base64, copy }),

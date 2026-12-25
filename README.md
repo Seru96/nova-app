@@ -152,7 +152,13 @@ el ratón y el teclado.
   en `APPLE_SIGNING_IDENTITY` y ten una sola copia de Nova instalada.
 - En Windows no puede manejar ventanas abiertas como administrador.
 
-La captura se envía al modelo activo. Si es de la nube, sale de tu equipo.
+El botón **Usar la pantalla**, junto al de adjuntar, hace el mensaje siguiente en la
+pantalla. `Ctrl+Mayús+Espacio` (`⌃⇧Espacio` en Mac) abre Nova con él encendido desde
+cualquier programa. Si el modelo no ve imágenes, Nova le lee los botones y textos; en
+algunos programas no se puede.
+
+La pantalla se envía al modelo activo. Si es de la nube, Nova te pide permiso la primera
+vez, y puedes retirarlo en Ajustes.
 
 ## Crear imágenes
 
@@ -256,3 +262,7 @@ licencia MIT. La inferencia local usa [llama.cpp](https://github.com/ggml-org/ll
 
 Los PDF llevan dentro las letras Carlito, Liberation Mono y DejaVu Sans; sus
 licencias están en `src-tauri/fonts/LICENSES.txt`.
+
+## Créditos del control de pantalla
+
+Nova toma ideas de Freefall (MIT) para las capturas y las decisiones de seguridad. Adapta código de [DeskDive](https://github.com/lymvista/DeskDive/tree/2320d68f77058261735b6211170a01c660d8c362) para leer controles y recuperar la ventana activa ([licencia MIT](src-tauri/licencias/DeskDive-MIT.txt)).

@@ -136,7 +136,7 @@ impl Brain {
             c.task = Some(Task::Started);
             self.emit(ServerEvent::ConversationUpserted { conversation: c.clone() });
             match self.store.messages(&c.id).ok().and_then(|v| v.into_iter().next()) {
-                Some(m) => self.launch(&c, m.content, true, Some(id.into())),
+                Some(m) => self.launch(&c, m.content, true, Some(id.into()), super::ScreenRequest::Normal, false),
                 None => *failed += 1,
             }
         }
@@ -253,6 +253,8 @@ mod tests {
         b.store.save_project(&p, true).unwrap();
         b.store.enqueue(&p.id, &[("Tren".into(), "Busca trenes".into())], false).unwrap();
         let run = |waiting| Run {
+            screen: super::super::ScreenRequest::Normal,
+            simulation: false,
             batch: Some(p.id.clone()),
             waiting,
             returning: false,
