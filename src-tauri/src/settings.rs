@@ -81,6 +81,8 @@ pub struct EngineSettings {
     pub mmproj_path: String,
     /// Modelos que el usuario ha usado por su ruta, fuera de la carpeta de Nova.
     pub custom_models: Vec<CustomModel>,
+    /// Carpetas del usuario donde Nova busca modelos.
+    pub model_folders: Vec<String>,
     pub embedding_model_path: String,
     pub context_size: u32,
     /// Capas en la GPU. 999 equivale a todas; 0 fuerza la CPU.
@@ -101,6 +103,7 @@ impl Default for EngineSettings {
             model_path: String::new(),
             mmproj_path: String::new(),
             custom_models: Vec::new(),
+            model_folders: Vec::new(),
             embedding_model_path: String::new(),
             context_size: 16_384,
             gpu_layers: 999,

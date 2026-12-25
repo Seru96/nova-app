@@ -18,6 +18,7 @@ import type {
   ImageStatus,
   Memory,
   ModelChoice,
+  ModelFolder,
   ModelDetails,
   ModelInfo,
   ModelSearch,
@@ -64,6 +65,7 @@ export const api = {
   reopenApp: () => invoke<void>("reopen_app"),
   /** Selector del sistema. Solo existe en el propio Nodo Cerebro. */
   pickPaths: (folders: boolean) => invoke<string[]>("pick_paths", { folders }),
+  pickModel: () => invoke<string[]>("pick_paths", { folders: false, models: true }),
   /** Devuelve el nombre con el que se ha guardado. */
   saveArtifact: (name: string, content: string) => invoke<string>("save_artifact", { name, content }),
   /** Igual, con un documento del Nodo Cerebro. Con `format`, lo convierte antes. */
@@ -134,6 +136,10 @@ export const api = {
   installFoundModel: (repo: string, variant: string) => request<{ id: string }>("POST", "models", { repo, variant }),
   installModel: (id: string) => request<void>("POST", `models/${id}`),
   /** Quita de la lista un modelo de otra carpeta, sin borrar su archivo. */
+  modelFolders: () => request<ModelFolder[]>("GET", "models/folders"),
+  addModelFolder: (path: string) => request<void>("POST", "models/folders", { path }),
+  removeModelFolder: (path: string) => request<void>("POST", "models/folders/remove", { path }),
+  addModelFile: (path: string) => request<void>("POST", "models/file", { path }),
   forgetModel: (path: string) => request<void>("POST", "models/forget", { path }),
   deleteModel: (id: string) => request<void>("DELETE", `models/${id}/files`),
   cancelModel: (id: string) => request<void>("DELETE", `models/${id}`),

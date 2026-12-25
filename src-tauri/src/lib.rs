@@ -42,6 +42,7 @@ desktop_modules!(
     model_engine,
     model_search,
     models,
+    own_models,
     oauth,
     office,
     overlay,
@@ -545,7 +546,7 @@ fn reopen_app(app: AppHandle) -> CommandResult<()> {
 
 /// Deja elegir archivos o carpetas de este equipo y devuelve sus rutas.
 #[tauri::command]
-async fn pick_paths(app: AppHandle, folders: bool) -> CommandResult<Vec<String>> {
+async fn pick_paths(app: AppHandle, folders: bool, models: Option<bool>) -> CommandResult<Vec<String>> {
     #[cfg(not(target_os = "ios"))]
     {
         use tauri_plugin_dialog::DialogExt;
@@ -558,7 +559,9 @@ async fn pick_paths(app: AppHandle, folders: bool) -> CommandResult<Vec<String>>
         if let Some(window) = app.get_webview_window("main") {
             dialog = dialog.set_parent(&window);
         }
-        if folders {
+        if models == Some(true) {
+            dialog.set_title("Elige un modelo").add_filter("Modelos GGUF", &["gguf"]).pick_files(answer);
+        } else if folders {
             dialog.set_title("Elige las carpetas para Nova").pick_folders(answer);
         } else {
             dialog.set_title("Elige los archivos para Nova").pick_files(answer);
@@ -568,7 +571,7 @@ async fn pick_paths(app: AppHandle, folders: bool) -> CommandResult<Vec<String>>
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app, folders);
+        let _ = (app, folders, models);
         Err("Los archivos se eligen en el Nodo Cerebro.".into())
     }
 }
