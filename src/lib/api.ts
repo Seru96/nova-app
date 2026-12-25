@@ -24,6 +24,8 @@ import type {
   ModelSearch,
   ModelSort,
   PairingInfo,
+  PairingStatus,
+  QrImage,
   Project,
   ProjectDetail,
   FileUpload,
@@ -55,6 +57,12 @@ export const api = {
   wake: () => invoke<void>("wake_connection"),
   takeLink: () => invoke<string | null>("take_link"),
   pairingInfo: () => invoke<PairingInfo>("pairing_info"),
+  startPairing: () => invoke<QrImage>("start_pairing"),
+  pairingStatus: () => invoke<PairingStatus>("pairing_status"),
+  stopPairing: () => invoke<void>("stop_pairing"),
+  /** `false` si se cierra la cámara sin escanear. */
+  scanComputer: () => invoke<boolean>("scan_computer"),
+  pairComputer: (link: string) => invoke<void>("pair_computer", { link }),
   rotateToken: () => invoke<void>("rotate_token"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   /** `null` vuelve a seguir al sistema. */
