@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// 2: los mensajes del chat admiten imágenes. 3: también archivos. 4: el modelo se
 /// elige desde el chat (`models/choices`).
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {
@@ -37,6 +37,8 @@ pub enum ClientMessage {
     SendChat {
         #[serde(default)]
         conversation_id: Option<String>,
+        #[serde(default)]
+        project_id: Option<String>,
         text: String,
         mode: ChatMode,
         /// JPEG o PNG en base64.
@@ -71,6 +73,8 @@ pub enum ClientMessage {
 pub enum ServerEvent {
     Pong,
     Snapshot { snapshot: Box<Snapshot> },
+    ProjectUpserted { project: Project },
+    ProjectDeleted { project_id: String },
     ConversationUpserted { conversation: Conversation },
     ConversationDeleted { conversation_id: String },
     MessageStarted { message: ChatMessage },
@@ -104,6 +108,8 @@ pub enum NoticeLevel {
 pub struct Snapshot {
     pub protocol_version: u32,
     pub node_name: String,
+    #[serde(default)]
+    pub projects: Vec<Project>,
     pub conversations: Vec<Conversation>,
     pub nodes: Vec<AgentNode>,
     pub interventions: Vec<Intervention>,
@@ -147,7 +153,38 @@ pub fn title_from(text: &str) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub goal: String,
+    pub instructions: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectNote {
+    pub id: String,
+    pub project_id: String,
+    pub text: String,
+    pub author: String,
+    pub exposed: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    Queued,
+    Started,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub task: Option<Task>,
     pub id: String,
     pub title: String,
     pub updated_at: DateTime<Utc>,

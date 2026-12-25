@@ -11,6 +11,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+mod projects;
+
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -122,6 +124,7 @@ impl Store {
     fn prepare(connection: Connection) -> Result<Self> {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.execute_batch(SCHEMA)?;
+        projects::migrate(&connection)?;
         let store = Self { connection: Mutex::new(connection) };
         store.recover_after_restart()?;
         Ok(store)
@@ -170,15 +173,21 @@ impl Store {
 
     pub fn save_conversation(&self, conversation: &Conversation) -> Result<()> {
         self.db().execute(
-            "INSERT INTO conversations(id, title, updated_at) VALUES (?1, ?2, ?3)
+            "INSERT INTO conversations(id, title, updated_at, project_id) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET title = ?2, updated_at = ?3",
-            params![conversation.id, conversation.title, conversation.updated_at.timestamp_millis()],
+            params![conversation.id, conversation.title, conversation.updated_at.timestamp_millis(), conversation.project_id],
         )?;
         Ok(())
     }
 
     fn conversation_from(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         Ok(Conversation {
+            project_id: row.get(3)?,
+            task: match row.get::<_, Option<String>>(4)?.as_deref() {
+                Some("queued") => Some(Task::Queued),
+                Some("started") => Some(Task::Started),
+                _ => None,
+            },
             id: row.get(0)?,
             title: row.get(1)?,
             updated_at: DateTime::from_timestamp_millis(row.get(2)?).unwrap_or_default(),
@@ -189,7 +198,7 @@ impl Store {
         Ok(self
             .db()
             .query_row(
-                "SELECT id, title, updated_at FROM conversations WHERE id = ?1",
+                "SELECT id, title, updated_at, project_id, task FROM conversations WHERE id = ?1",
                 [id],
                 Self::conversation_from,
             )
@@ -199,7 +208,10 @@ impl Store {
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let db = self.db();
         let mut statement = db.prepare_cached(
-            "SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 200",
+            "SELECT id, title, updated_at, project_id, task FROM conversations
+             WHERE project_id IS NOT NULL OR id IN (
+                SELECT id FROM conversations WHERE project_id IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT 200
+             ) ORDER BY updated_at DESC, rowid DESC",
         )?;
         let rows = statement.query_map([], Self::conversation_from)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -211,6 +223,9 @@ impl Store {
     }
 
     pub fn save_message(&self, message: &ChatMessage) -> Result<()> {
+        if !message.images.is_empty() || !message.files.is_empty() {
+            self.expose(&message.conversation_id)?;
+        }
         self.db().execute(
             "INSERT INTO messages(id, conversation_id, created_at, json) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET json = ?4",
@@ -237,6 +252,9 @@ impl Store {
                 serde_json::to_string(message)?
             ],
         )?;
+        if !attachments.is_empty() {
+            transaction.execute("UPDATE conversations SET exposed=1 WHERE id=?1", [&message.conversation_id])?;
+        }
         for image in &attachments.images {
             transaction.execute(
                 "INSERT INTO images(id, message_id, jpeg) VALUES (?1, ?2, ?3)",

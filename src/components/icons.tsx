@@ -27,6 +27,8 @@ function icon(d: string) {
   };
 }
 
+export const Temple = icon("M3 8.5L12 3l9 5.5zM5.5 8.5V18M10 8.5V18M14 8.5V18M18.5 8.5V18M3.5 18h17M2 21h20");
+
 const SHEET = "M5 2.5h9l5 5v14H5z";
 const RING = "M12 3a9 9 0 1 1 0 18a9 9 0 0 1 0-18z";
 

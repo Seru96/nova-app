@@ -9,6 +9,7 @@ import type {
   EngineStatus,
   Intervention,
   ProactiveAlert,
+  Project,
   ServerEvent,
   WatcherStatus,
 } from "./protocol";
@@ -20,6 +21,7 @@ export interface BrainState {
   protocol: number;
   /** Aumenta con cada estado completo: señal de que hay que releer lo abierto. */
   revision: number;
+  projects: Project[];
   conversations: Conversation[];
   messages: Record<string, ChatMessage[]>;
   artifacts: Record<string, Artifact>;
@@ -40,6 +42,7 @@ export const emptyBrain: BrainState = {
   nodeName: "",
   protocol: 0,
   revision: 0,
+  projects: [],
   conversations: [],
   messages: {},
   artifacts: {},
@@ -66,7 +69,7 @@ export function byId<T extends { id: string }>(items: T[]): Record<string, T> {
   return Object.fromEntries(items.map((item) => [item.id, item]));
 }
 
-export function byDate(conversations: Conversation[]): Conversation[] {
+export function byDate<T extends { updated_at: string }>(conversations: T[]): T[] {
   return [...conversations].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
 }
 
@@ -82,6 +85,7 @@ export function reduce(state: BrainState, event: ServerEvent): BrainState {
       const there = snapshot.conversations.filter((item) => !here.some((other) => other.id === item.id));
       return {
         ...state,
+        projects: byDate(snapshot.projects ?? []),
         nodeName: snapshot.node_name,
         protocol: snapshot.protocol_version,
         revision: state.revision + 1,
@@ -96,6 +100,15 @@ export function reduce(state: BrainState, event: ServerEvent): BrainState {
         writing: snapshot.active_runs.length ? state.writing : [],
       };
     }
+    case "project_upserted":
+      return { ...state, projects: byDate(upsert(state.projects, event.project)) };
+    case "project_deleted":
+      return {
+        ...state,
+        projects: state.projects.filter((item) => item.id !== event.project_id),
+        conversations: state.conversations.map((c) =>
+          c.project_id === event.project_id ? { ...c, project_id: null } : c),
+      };
     case "conversation_upserted":
       return {
         ...state,
@@ -193,6 +206,8 @@ export function reduce(state: BrainState, event: ServerEvent): BrainState {
       return { ...state, downloads: { ...state.downloads, [event.download.id]: event.download } };
     case "computer_frame":
       return { ...state, frame: event.frame };
+    default:
+      return state;
   }
 }
 

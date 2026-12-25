@@ -27,6 +27,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
+mod project;
 mod office_files;
 mod shown_files;
 
@@ -75,7 +76,7 @@ const FILES_AND_SHELL: &[Spec] = &[
     },
     Spec {
         name: "create_image",
-        usage: r#"{"title":"…","prompt":"…","shape":"square|landscape|portrait","from":"id"}: Crea imágenes en el idioma del usuario. Si la foto está en el chat usa from (id o lista de 1 a 3 ids). Sin from inventas una imagen. «Otra versión» parte de la original con otra propuesta. «En esa, cambia…» parte de la última creada. Omite shape salvo petición expresa. En prompt explica qué cambia y qué conservas. En una habitación conserva encuadre, perspectiva, paredes, techo, ventanas, puertas y proporciones. Cambia muebles, textiles, colores, luz y decoración según lo pedido. Si falta estilo, elige uno y dilo sin preguntar."#,
+        usage: r#"{"title":"…","prompt":"…","shape":"square|landscape|portrait","from":"id"}: Crea imágenes en el idioma del usuario. Si la foto está en el chat usa from (id o lista de 1 a 3 ids). Sin from inventas una imagen. «Otra versión» parte de la original con otra propuesta. «En esa, cambia…» parte de la última creada. Omite shape salvo petición expresa. No hay fondos transparentes: pide un fondo liso y díselo al usuario. En prompt explica qué cambia y qué conservas. En una habitación conserva encuadre, perspectiva, paredes, techo, ventanas, puertas y proporciones. Cambia muebles, textiles, colores, luz y decoración según lo pedido. Si falta estilo, elige uno y dilo sin preguntar."#,
     },
     Spec {
         name: "show_image",
@@ -181,6 +182,9 @@ díselo. Tras cada acción recibes la pantalla. Usa otra herramienta si puede ha
 
 /// Herramientas disponibles para un objetivo concreto.
 pub struct Toolbox {
+    pub project: Option<String>,
+    pub rules: String,
+    pub can_distribute: bool,
     pub workspace: PathBuf,
     /// Carpetas del usuario, resueltas, y si se pueden cambiar.
     folders: Vec<(PathBuf, bool)>,
@@ -208,6 +212,7 @@ impl Toolbox {
         // Sin un modelo que vea, la herramienta de pantalla solo daría errores.
         let computer = if brain.engines.vision().is_ok() { settings.computer.mode } else { ComputerMode::Off };
         let toolbox = Self {
+            project: None, rules: String::new(), can_distribute: false,
             workspace: clean_path(&workspace.canonicalize()?),
             folders,
             mail: !brain.store.accounts()?.is_empty(),
@@ -217,20 +222,21 @@ impl Toolbox {
         Ok((toolbox, problems))
     }
 
-    fn specs(&self) -> impl Iterator<Item = &'static Spec> {
+    fn specs(&self, depth: u32) -> impl Iterator<Item = &'static Spec> {
         FILES_AND_SHELL.iter().chain(if self.mail { MAIL } else { &[] })
+            .chain(self.project_specs(depth))
     }
 
-    pub fn names(&self) -> Vec<String> {
-        self.specs()
+    pub fn names(&self, depth: u32) -> Vec<String> {
+        self.specs(depth)
             .map(|spec| spec.name.to_string())
             .chain((self.computer != ComputerMode::Off).then(|| "computer".to_string()))
             .chain(self.mcp.iter().map(|tool| tool.name.clone()))
             .collect()
     }
 
-    pub fn describe(&self) -> String {
-        let mut lines: Vec<String> = self.specs().map(|spec| format!("- {} {}", spec.name, spec.usage)).collect();
+    pub fn describe(&self, depth: u32) -> String {
+        let mut lines: Vec<String> = self.specs(depth).map(|spec| format!("- {} {}", spec.name, spec.usage)).collect();
         if self.computer != ComputerMode::Off {
             let mode = if self.computer == ComputerMode::DryRun {
                 " Está en modo simulación: verás dónde actuarías, pero nada se pulsa de verdad."
@@ -292,6 +298,7 @@ impl Toolbox {
 
     pub async fn run(&self, name: &str, args: &Value, context: &ToolContext<'_>) -> Result<ToolOutput> {
         let text = match name {
+            "start_chats" | "read_chat" | "project_note" => context.project_tool(name, args).await?,
             "list_dir" => context.list_dir(args).await?,
             "read_file" => return context.read_file(args).await,
             "write_file" => context.write_file(args).await?,
@@ -328,7 +335,7 @@ impl Toolbox {
             "computer" if self.computer != ComputerMode::Off => return context.computer(args).await,
             _ => match self.mcp.iter().find(|tool| tool.name == name) {
                 Some(tool) => context.call_mcp(tool, args).await?,
-                None => bail!("No existe la herramienta «{name}». Disponibles: {}.", self.names().join(", ")),
+                None => bail!("No existe la herramienta «{name}». Disponibles: {}.", self.names(context.node.get().depth).join(", ")),
             },
         };
         Ok(ToolOutput::text(clip(&text, MAX_OUTPUT_CHARS)))
@@ -355,6 +362,7 @@ impl ToolContext<'_> {
 
     fn taint(&self) {
         self.state.tainted.store(true, Ordering::SeqCst);
+        self.record_exposure();
     }
 
     fn private(&self) -> bool {
@@ -363,6 +371,7 @@ impl ToolContext<'_> {
 
     fn mark_private(&self) {
         self.state.private.store(true, Ordering::SeqCst);
+        self.record_exposure();
     }
 
     /// Se consulta en cada acción: apagarlo hace efecto al momento.
@@ -499,6 +508,10 @@ impl ToolContext<'_> {
 
     async fn readable(&self, args: &Value) -> Result<PathBuf> {
         let path = self.resolve(args["path"].as_str().unwrap_or("."))?;
+        if path.starts_with(self.toolbox.workspace.join("proyectos")) {
+            self.state.inherit_exposure();
+            self.brain.store.expose(self.conversation_id)?;
+        }
         if !path.starts_with(&self.toolbox.workspace) {
             self.mark_private();
         }
@@ -631,6 +644,11 @@ impl ToolContext<'_> {
 
     async fn search_files(&self, args: &Value) -> Result<String> {
         let folder = self.readable(args).await?;
+        let projects = self.toolbox.workspace.join("proyectos");
+        if projects.starts_with(&folder) && projects.exists() {
+            self.state.inherit_exposure();
+            self.brain.store.expose(self.conversation_id)?;
+        }
         let pattern = text_arg(args, "pattern")?;
         let regex = regex::RegexBuilder::new(&pattern)
             .case_insensitive(true)
@@ -932,6 +950,8 @@ impl ToolContext<'_> {
         }
         let title = text_arg(args, "title")?;
         let prompt = text_arg(args, "prompt")?;
+        let wants_transparency = [self.task, &title, &prompt].iter().any(|text| NO_BACKDROP.is_match(text));
+        let (title, prompt) = (plain_backdrop(&title), plain_backdrop(&prompt));
         let shape = args["shape"].as_str();
         let catalog = images::Catalog::load(self.brain, self.conversation_id)?;
         let sources = catalog.select(args.get("from"))?;
@@ -969,7 +989,7 @@ impl ToolContext<'_> {
         let label: String = title.chars().filter(|c| c.is_alphanumeric() || matches!(*c, ' ' | '-' | '_')).take(48).collect();
         let path = folder.join(format!("{}-{id}.{extension}", label.trim()));
         std::fs::File::create_new(&path)?.write_all(&bytes)?;
-        let text = format!(
+        let mut text = format!(
             "Imagen {} · {}×{} píxeles · {} · {}. El usuario ya la ve en el chat.",
             catalog.short(&id),
             picture.width,
@@ -977,6 +997,12 @@ impl ToolContext<'_> {
             plan.provider,
             path.display()
         );
+        if wants_transparency {
+            text.push_str(
+                " No tiene fondo transparente: Nova no puede crearlo y ha pedido uno liso. Díselo al usuario y no digas \
+                 que es transparente.",
+            );
+        }
         self.show(
             Artifact {
                 id,
@@ -1386,6 +1412,28 @@ fn found_pictures(reply: &Value) -> Vec<(String, String, String)> {
             Some((name.into(), picture.into(), info["descriptionurl"].as_str().unwrap_or(picture).into()))
         })
         .collect()
+}
+
+/// Los modelos de imágenes no hacen transparencias: dibujan un tablero de cuadros.
+static NO_BACKDROP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?iu)\b(?:(?:sin|no|con|un|el|with|without|a|an|the)\s+)*(?:fondo\s+(?:(?:totalmente|completamente|es|sea|de)\s+)*transparen(?:te|cia)|(?:fully\s+|completely\s+)?transparent\s+(?:background|backdrop|png)|(?:png|imagen)\s+transparente|(?:background|backdrop)\s+(?:is\s+)?transparent|canal\s+alfa|alpha\s+channel)\b|\bsin\s+fondo\b|\b(?:no|without(?:\s+a)?)\s+background\b",
+    )
+    .unwrap()
+});
+
+fn plain_backdrop(text: &str) -> String {
+    NO_BACKDROP
+        .replace_all(text, |found: &regex::Captures| {
+            let english = ["background", "backdrop", "transparent png", "channel"];
+            let phrase = found[0].to_lowercase();
+            if english.iter().any(|word| phrase.contains(word)) {
+                "on a plain solid-color background"
+            } else {
+                "con fondo liso de un solo color"
+            }
+        })
+        .into_owned()
 }
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
@@ -1853,6 +1901,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn transparent_backdrops_become_plain_ones() {
+        for (text, expected) in [
+            ("Un búho con fondo transparente, sin sombras", "Un búho con fondo liso de un solo color, sin sombras"),
+            ("Logo sin fondo", "Logo con fondo liso de un solo color"),
+            ("An owl with a transparent background", "An owl on a plain solid-color background"),
+            ("Un vaso transparente sobre fondo azul", "Un vaso transparente sobre fondo azul"),
+        ] {
+            assert_eq!(plain_backdrop(text), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_never_called_transparent() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let sent = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen = Arc::clone(&sent);
+        let server = axum::Router::new().route(
+            "/v1/images/generations",
+            axum::routing::post(move |body: String| {
+                *seen.lock().unwrap() = body;
+                async {
+                    let png = pictures::testing::png(20, 20, [1, 2, 3, 255]);
+                    axum::Json(serde_json::json!({"data":[{"b64_json":STANDARD.encode(png)}]}))
+                }
+            }),
+        );
+        let base = serve(server).await;
+        // Lo pide el modelo, o solo el usuario.
+        for (task, prompt) in [
+            ("Crea un icono", "Búho con fondo transparente"),
+            ("Crea un icono con fondo transparente", "Búho"),
+            ("Crea un icono", "Búho en un vaso transparente"),
+        ] {
+            let create = call("create_image", serde_json::json!({"title":"Búho","prompt":prompt}));
+            let test = automatic(&[&create, END, OK]);
+            test.brain.settings.write().unwrap().images.cloud_without_asking = true;
+            test.brain.secrets.set("openai_api_key", "prueba").unwrap();
+            *test.brain.images.endpoint.lock().unwrap() = Some(base.clone());
+            let steps = run(&test, task).await;
+            let warned = steps[0].output.as_ref().unwrap().contains("No tiene fondo transparente");
+            assert_eq!(warned, !prompt.contains("vaso"), "{steps:?}");
+            assert!(!sent.lock().unwrap().contains("fondo transparente"));
+        }
+    }
+
     #[tokio::test]
     async fn generated_pictures_require_consent_and_keep_both_originals() {
         use base64::{engine::general_purpose::STANDARD, Engine};
@@ -2186,6 +2280,7 @@ mod tests {
     #[test]
     fn the_closest_shared_folder_decides() {
         let toolbox = Toolbox {
+            project: None, rules: String::new(), can_distribute: false,
             workspace: "/trabajo".into(),
             folders: vec![("/casa/docs".into(), true), ("/casa/docs/legal".into(), false)],
             mail: false,

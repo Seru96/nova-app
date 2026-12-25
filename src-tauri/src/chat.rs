@@ -62,20 +62,26 @@ pub fn file_block(name: &str, content: &str) -> String {
     format!("<archivo nombre=\"{}\">\n{}\n</archivo>\n\n", name.replace('"', "'"), content.trim_end())
 }
 
+const PROJECT_ACTION: &str = "\nPara leer un archivo o una conversación entera, guardar un apunte o repartir trabajo, responde <actuar/>.";
+
 /// Tokens para la respuesta y para el historial.
-fn limits(engine: &dyn ModelEngine, done: &str) -> (u32, usize) {
+fn limits(engine: &dyn ModelEngine, done: &str, project: &crate::projects::ProjectContext) -> (u32, usize) {
     let window = engine.context_window();
-    let max_tokens = MAX_REPLY_TOKENS.min((window / 3) as u32);
-    let budget = window
-        .saturating_sub(max_tokens as usize + estimate_tokens(PROMPT) + estimate_tokens(done) + 600)
-        .clamp(500, MAX_HISTORY_TOKENS);
+    let extra = if project.rules.is_empty() { 0 } else { project.tokens() + estimate_tokens(PROJECT_ACTION) };
+    let room = window.saturating_sub(estimate_tokens(PROMPT) + estimate_tokens(done) + 600 + extra);
+    let mut max_tokens = MAX_REPLY_TOKENS.min((window / 3) as u32);
+    if extra > 0 {
+        max_tokens = max_tokens.min((room / 2).max(1) as u32);
+    }
+    let minimum = if extra == 0 { 500 } else { 0 };
+    let budget = room.saturating_sub(max_tokens as usize).clamp(minimum, MAX_HISTORY_TOKENS);
     (max_tokens, budget)
 }
 
 /// `true` si los adjuntos caben enteros: contestar tras leer solo una parte
 /// engaña. Los archivos que no caben los lee por partes el agente; las
 /// imágenes no tienen partes y se rechazan.
-pub fn fits(brain: &Brain, conversation_id: Option<&str>, text: &str, attachments: &Attachments) -> Result<bool> {
+pub fn fits(brain: &Brain, conversation_id: Option<&str>, project_id: Option<&str>, text: &str, attachments: &Attachments) -> Result<bool> {
     if attachments.is_empty() {
         return Ok(true);
     }
@@ -87,7 +93,15 @@ pub fn fits(brain: &Brain, conversation_id: Option<&str>, text: &str, attachment
         Some(id) => crate::agent_loop::earlier_steps(brain, id, None)?,
         None => String::new(),
     };
-    let (_, budget) = limits(&*engine, &done);
+    let id = match conversation_id {
+        Some(id) => brain.store.conversation(id)?.and_then(|c| c.project_id),
+        None => project_id.map(str::to_owned),
+    };
+    let project = match id {
+        Some(id) => crate::projects::build(brain, &id, conversation_id.unwrap_or_default(), engine.context_window())?,
+        None => Default::default(),
+    };
+    let (_, budget) = limits(&*engine, &done, &project);
     let files: usize = attachments.files.iter().map(|file| estimate_tokens(&file_block(&file.info.name, &file.text))).sum();
     let needed = estimate_tokens(text) + files + attachments.images.len() * IMAGE_TOKENS;
     if needed <= budget {
@@ -476,7 +490,9 @@ async fn generate(
         }
     }
     let done = crate::agent_loop::earlier_steps(brain, conversation_id, None)?;
-    let (max_tokens, budget) = limits(&*engine, &done);
+    let project = crate::projects::context(brain, conversation_id, engine.context_window())?;
+    let (max_tokens, budget) = limits(&*engine, &done, &project);
+    let action = if project.rules.is_empty() { "" } else { PROJECT_ACTION };
     let messages = history(brain, conversation_id, budget, engine.supports_vision(), true)?;
     // Lo que ha escrito el usuario, sin el contenido de sus archivos.
     let question = earlier.iter().rfind(|message| message.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
@@ -489,7 +505,7 @@ async fn generate(
         return writer.deliver(&cancel).await;
     }
     let request = GenerateRequest {
-        system: format!("{PROMPT}\n\n{}\n\n{done}{note}", context_note(&memories)),
+        system: format!("{PROMPT}\n\n{}\n\n{done}{note}{}{action}{}", context_note(&memories), project.rules, project.shared),
         messages,
         max_tokens,
         format: OutputFormat::Text,
@@ -787,7 +803,7 @@ mod tests {
     #[test]
     fn long_histories_lose_the_oldest_messages() {
         let test = TestBrain::new(&[]);
-        let conversation = Conversation { id: "c".into(), title: "t".into(), updated_at: Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "t".into(), updated_at: Utc::now() };
         test.brain.store.save_conversation(&conversation).unwrap();
         for index in 0..10 {
             test.brain

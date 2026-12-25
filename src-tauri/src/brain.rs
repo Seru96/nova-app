@@ -25,7 +25,13 @@ use tokio_util::sync::CancellationToken;
 /// Eventos que un cliente lento puede acumular antes de pedir el estado entero.
 const EVENT_BUFFER: usize = 8192;
 
+mod queue;
+
 struct Run {
+    batch: Option<String>,
+    waiting: usize,
+    /// Ya tiene respuesta y espera sitio para seguir.
+    returning: bool,
     conversation_id: String,
     cancel: CancellationToken,
 }
@@ -51,6 +57,8 @@ pub struct Brain {
     /// Pide una revisión inmediata del correo.
     pub check_mail: tokio::sync::Notify,
     events: broadcast::Sender<ServerEvent>,
+    queue: Mutex<queue::Queue>,
+    slots: tokio::sync::Notify,
     runs: Mutex<HashMap<String, Run>>,
     interventions: Mutex<HashMap<String, Pending>>,
     watcher: Mutex<WatcherStatus>,
@@ -90,6 +98,8 @@ impl Brain {
             config_version: watch::Sender::new(0),
             check_mail: tokio::sync::Notify::new(),
             events: broadcast::Sender::new(EVENT_BUFFER),
+            queue: Mutex::default(),
+            slots: tokio::sync::Notify::new(),
             runs: Mutex::default(),
             interventions: Mutex::default(),
             watcher: Mutex::default(),
@@ -151,6 +161,7 @@ impl Brain {
         Ok(Snapshot {
             protocol_version: PROTOCOL_VERSION,
             node_name: node_name(&settings),
+            projects: self.store.projects()?,
             conversations: self.store.conversations()?,
             nodes: self.store.recent_nodes(20)?,
             interventions,
@@ -182,9 +193,9 @@ impl Brain {
         match message {
             ClientMessage::Ping => self.emit(ServerEvent::Pong),
             ClientMessage::Sync => self.emit(ServerEvent::Snapshot { snapshot: Box::new(self.snapshot()?) }),
-            ClientMessage::SendChat { conversation_id, text, mode, images, files } => {
+            ClientMessage::SendChat { conversation_id, project_id, text, mode, images, files } => {
                 let attachments = Attachments::read(images, files).await?;
-                self.send_chat(conversation_id, &text, mode, attachments)?;
+                self.send_in_project(conversation_id, project_id, &text, mode, attachments)?;
             }
             ClientMessage::CancelRun { run_id } => self.cancel_run(&run_id),
             ClientMessage::AnswerIntervention { intervention_id, answer } => {
@@ -209,6 +220,18 @@ impl Brain {
         mode: ChatMode,
         attachments: Attachments,
     ) -> Result<String> {
+        self.send_in_project(conversation_id, None, text, mode, attachments)
+    }
+
+    pub fn send_in_project(
+        self: &Arc<Self>,
+        conversation_id: Option<String>,
+        project_id: Option<String>,
+        text: &str,
+        mode: ChatMode,
+        attachments: Attachments,
+    ) -> Result<String> {
+        let _guard = self.queue.lock().unwrap();
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
             bail!("El mensaje está vacío.");
@@ -233,15 +256,22 @@ impl Brain {
             || follow_up
             || mode == ChatMode::Agent
             || crate::intent::is_order(text, !attachments.is_empty())
-            || !chat::fits(self, conversation_id.as_deref(), text, &attachments)?;
+            || !chat::fits(self, conversation_id.as_deref(), project_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
         let now = Utc::now();
         let mut conversation = match &conversation_id {
             Some(id) => self.store.conversation(id)?.context("Esa conversación ya no existe.")?,
-            None => Conversation { id: new_id(), title: chat::title_from(&attachments.title(text)), updated_at: now },
+            None => Conversation { project_id, task: None, id: new_id(), title: chat::title_from(&attachments.title(text)), updated_at: now },
         };
         if self.runs.lock().unwrap().values().any(|run| run.conversation_id == conversation.id) {
             bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
+        }
+        if conversation.task == Some(Task::Queued) {
+            if conversation.project_id.is_some() {
+                bail!("Empieza los trabajos del proyecto antes de escribir en esta conversación.");
+            }
+            self.store.claim_task(&conversation.id)?;
+            conversation.task = Some(Task::Started);
         }
         conversation.updated_at = now;
         self.store.save_conversation(&conversation)?;
@@ -261,13 +291,18 @@ impl Brain {
         self.store.save_message_with(&message, &attachments)?;
         self.emit(ServerEvent::MessageCompleted { message });
 
+        self.launch(&conversation, named, act, None);
+        Ok(conversation.id)
+    }
+
+    fn launch(self: &Arc<Self>, conversation: &Conversation, goal: String, act: bool, batch: Option<String>) {
         let run_id = new_id();
         let cancel = CancellationToken::new();
         self.runs.lock().unwrap().insert(
             run_id.clone(),
-            Run { conversation_id: conversation.id.clone(), cancel: cancel.clone() },
+            Run { batch, waiting: 0, returning: false, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
         );
-        let (brain, conversation_id, goal) = (Arc::clone(self), conversation.id.clone(), named);
+        let (brain, conversation_id) = (Arc::clone(self), conversation.id.clone());
         tokio::spawn(async move {
             // En su propia tarea, para que un fallo interno no deje el objetivo
             // marcado como activo para siempre.
@@ -289,10 +324,8 @@ impl Brain {
             });
             brain.computer.release(&run_id).await;
             brain.forget_interventions(&run_id);
-            brain.runs.lock().unwrap().remove(&run_id);
-            brain.emit(ServerEvent::RunFinished { run_id, status });
+            brain.finish_run(run_id, status);
         });
-        Ok(conversation.id)
     }
 
     /// Lo que se está contestando ahora en una conversación.
@@ -308,9 +341,20 @@ impl Brain {
     }
 
     pub fn cancel_all(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        queue.batches.clear();
         for run in self.runs.lock().unwrap().values() {
             run.cancel.cancel();
         }
+    }
+
+    pub fn waiting(&self, id: &str) -> bool {
+        self.interventions.lock().unwrap().values().any(|p| p.intervention.conversation_id == id)
+    }
+
+    pub(crate) fn with_members<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _guard = self.queue.lock().unwrap();
+        read()
     }
 
     pub fn busy(&self) -> bool {
@@ -318,6 +362,7 @@ impl Brain {
     }
 
     fn delete_conversation(&self, id: &str) -> Result<()> {
+        let _guard = self.queue.lock().unwrap();
         if self.runs.lock().unwrap().values().any(|run| run.conversation_id == id) {
             bail!("Para el trabajo en curso antes de borrar la conversación.");
         }
@@ -328,6 +373,7 @@ impl Brain {
 
     /// Recibe lo que el móvil habló sin conexión. Repetirlo no duplica nada.
     pub fn import_conversation(&self, conversation: Conversation, messages: &[ChatMessage]) -> Result<()> {
+        let _guard = self.queue.lock().unwrap();
         let valid = |message: &ChatMessage| {
             message.conversation_id == conversation.id
                 && message.role != Role::System
@@ -338,7 +384,7 @@ impl Brain {
         }
         let merged = match self.store.conversation(&conversation.id)? {
             Some(known) => Conversation { updated_at: known.updated_at.max(conversation.updated_at), ..known },
-            None => conversation,
+            None => Conversation { project_id: None, task: None, ..conversation },
         };
         self.store.save_conversation(&merged)?;
         for message in messages {
@@ -352,22 +398,26 @@ impl Brain {
     // ----------------------------------------------------- Intervenciones ---
 
     /// Pregunta al usuario y espera, en el PC, el móvil o Telegram.
-    pub async fn ask(&self, intervention: Intervention, cancel: &CancellationToken) -> Result<InterventionAnswer> {
+    pub async fn ask(self: &Arc<Self>, intervention: Intervention, cancel: &CancellationToken) -> Result<InterventionAnswer> {
         let (sender, receiver) = oneshot::channel();
         let id = intervention.id.clone();
         self.interventions
             .lock()
             .unwrap()
             .insert(id.clone(), Pending { intervention: intervention.clone(), answer: sender });
+        let run = intervention.run_id.clone();
         self.emit(ServerEvent::InterventionRequested { intervention });
-        tokio::select! {
+        self.yield_slot(&run);
+        let result = tokio::select! {
             answer = receiver => answer.context(CANCELLED),
             _ = cancel.cancelled() => {
                 self.interventions.lock().unwrap().remove(&id);
                 self.emit(ServerEvent::InterventionResolved { intervention_id: id });
-                bail!(CANCELLED)
+                Err(anyhow::anyhow!(CANCELLED))
             }
-        }
+        };
+        self.reclaim_slot(&run, cancel).await;
+        result
     }
 
     pub fn answer(&self, id: &str, answer: InterventionAnswer) -> Result<()> {

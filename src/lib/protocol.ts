@@ -10,7 +10,33 @@ export type AlertAction = "approve_and_send" | "save_draft" | "ignore";
 export type EmailProvider = "gmail" | "outlook";
 export type EngineState = "unconfigured" | "idle" | "loading" | "ready" | "generating" | "error";
 
+export interface Project {
+  id: string;
+  name: string;
+  goal: string;
+  instructions: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectNote {
+  id: string;
+  project_id: string;
+  text: string;
+  author: "user" | "nova";
+  exposed: boolean;
+  created_at: string;
+}
+
+export interface ProjectDetail {
+  project: Project;
+  notes: ProjectNote[];
+  files: MessageFile[];
+}
+
 export interface Conversation {
+  project_id?: string | null;
+  task?: "queued" | "started" | null;
   id: string;
   title: string;
   updated_at: string;
@@ -175,6 +201,7 @@ export interface ComputerFrame {
 export interface Snapshot {
   protocol_version: number;
   node_name: string;
+  projects?: Project[];
   conversations: Conversation[];
   nodes: AgentNode[];
   interventions: Intervention[];
@@ -190,6 +217,8 @@ export type NoticeLevel = "info" | "error";
 export type ServerEvent =
   | { type: "pong" }
   | { type: "snapshot"; snapshot: Snapshot }
+  | { type: "project_upserted"; project: Project }
+  | { type: "project_deleted"; project_id: string }
   | { type: "conversation_upserted"; conversation: Conversation }
   | { type: "conversation_deleted"; conversation_id: string }
   | { type: "message_started"; message: ChatMessage }
@@ -212,7 +241,7 @@ export type ServerEvent =
 
 export type ClientMessage =
   | { type: "sync" }
-  | { type: "send_chat"; conversation_id?: string; text: string; mode: ChatMode; images?: string[]; files?: FileUpload[] }
+  | { type: "send_chat"; project_id?: string | null; conversation_id?: string; text: string; mode: ChatMode; images?: string[]; files?: FileUpload[] }
   | { type: "cancel_run"; run_id: string }
   | { type: "answer_intervention"; intervention_id: string; answer: InterventionAnswer }
   | { type: "resolve_alert"; alert_id: string; action: AlertAction; draft?: string }

@@ -49,6 +49,7 @@ desktop_modules!(
     placement,
     previews,
     proactive_watcher,
+    projects,
     requested_files,
     server,
     settings,

@@ -1,3 +1,4 @@
+import { chatStatus, projectSummary } from "./projects";
 import { describe, expect, it } from "vitest";
 import { imageSource } from "../components/Artifact";
 import { fileName, originalImage } from "./names";
@@ -18,6 +19,41 @@ function node(id: string, parent_id: string | null, started_at = at): AgentNode 
     engine: "", steps: [], result: null, finished_at: null,
   };
 }
+
+describe("Proyectos", () => {
+  const project = { id: "p", name: "Viaje", goal: "", instructions: "", created_at: at, updated_at: at };
+  const chat = { id: "c", project_id: "p", title: "Ruta", updated_at: at };
+
+  it("actualiza sin duplicar, ignora eventos desconocidos y deja sueltas las conversaciones", () => {
+    const state = play(
+      { type: "project_upserted", project },
+      { type: "project_upserted", project: { ...project, goal: "Llegar a Roma" } },
+      { type: "conversation_upserted", conversation: chat },
+    );
+    expect(state.projects).toEqual([{ ...project, goal: "Llegar a Roma" }]);
+    expect(reduce(state, { type: "futuro" } as unknown as ServerEvent)).toBe(state);
+    const removed = reduce(state, { type: "project_deleted", project_id: "p" });
+    expect(removed.projects).toEqual([]);
+    expect(removed.conversations[0]?.project_id).toBeNull();
+  });
+
+  it("distingue la cola, la ejecución, las preguntas y el resultado del último objetivo", () => {
+    expect(chatStatus(emptyBrain, chat)).toBeUndefined();
+    expect(chatStatus(emptyBrain, { ...chat, task: "queued" })).toBe("Sin empezar");
+    const running = play({ type: "message_started", message: message() });
+    expect(chatStatus(running, chat)).toBe("Trabajando");
+    const waiting = reduce(running, { type: "intervention_requested", intervention: {
+      id: "i", node_id: "n", conversation_id: "c", run_id: "r", kind: "question",
+      question: "¿Cuándo?", options: [], detail: null, created_at: at,
+    } });
+    const brain = { ...waiting, conversations: [chat, { ...chat, id: "x", project_id: "otro" }] };
+    expect(projectSummary(brain, "p")).toMatchObject({ active: true, status: "Te espera" });
+    expect(projectSummary(brain, "otro").active).toBe(false);
+    const root = node("n", null);
+    expect(chatStatus({ ...emptyBrain, nodes: { n: { ...root, status: "failed" } } }, chat)).toBe("Ha fallado");
+    expect(chatStatus({ ...emptyBrain, nodes: { n: { ...root, status: "succeeded" } } }, chat)).toBe("Hecho");
+  });
+});
 
 describe("reduce", () => {
   it("une los tokens y deja el texto definitivo", () => {

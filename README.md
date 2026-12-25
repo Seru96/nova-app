@@ -48,6 +48,10 @@ de NVIDIA, AMD o Intel.
 Para añadir un segundo equipo, pulsa el nombre del actual al pie del menú y elige **Añadir equipo**.
 Copia la dirección y el token del segundo ordenador desde **Ajustes → Este dispositivo**. En el mismo menú puedes cambiar de equipo, incluso si el actual está apagado.
 
+### Proyectos
+Reúne conversaciones, instrucciones, apuntes y archivos bajo una meta y pide a Nova que reparta el trabajo entre agentes.
+Los proyectos se guardan en el ordenador y requieren conexión con él desde el iPhone o el iPad. Encontrarás el Centro Proactivo en Ajustes.
+
 ### Apariencia
 
 En **Ajustes → Apariencia** eliges **Sistema**, **Claro** u **Oscuro**. Cada

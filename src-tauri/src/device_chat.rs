@@ -338,7 +338,13 @@ impl DeviceChat {
                 (None, None) => {
                     let private = state.saved.mode == AnswerMode::Device || computer.is_none();
                     let computer = if private { None } else { computer };
-                    let conversation = Conversation { id: new_id(), title: title_from(text), updated_at: Utc::now() };
+                    let conversation = Conversation {
+                        project_id: None,
+                        task: None,
+                        id: new_id(),
+                        title: title_from(text),
+                        updated_at: Utc::now(),
+                    };
                     state.saved.chats.push(Chat { conversation, messages: Vec::new(), private, computer });
                     state.saved.chats.len() - 1
                 }
@@ -738,7 +744,13 @@ mod tests {
             created_at: Utc::now(),
         };
         Seed {
-            conversation: Conversation { id: "pc".into(), title: "Viaje".into(), updated_at: Utc::now() },
+            conversation: Conversation {
+                project_id: None,
+                task: None,
+                id: "pc".into(),
+                title: "Viaje".into(),
+                updated_at: Utc::now(),
+            },
             messages: vec![
                 message("a", Role::User, "Prepara el viaje"),
                 message("b", Role::Assistant, "Listo: [[artifact:x-1]] fin"),

@@ -452,7 +452,7 @@ impl RemoteClient {
     ) -> Result<std::convert::Infallible, SocketError> {
         let base = &session.base;
         let token = &session.token;
-        let mut url = base.join("api/v1/ws").map_err(lost)?;
+        let mut url = base.join("api/v1/ws?protocol=6").map_err(lost)?;
         let scheme = if base.scheme() == "https" { "wss" } else { "ws" };
         url.set_scheme(scheme).map_err(|_| lost("dirección no válida"))?;
         let mut request = url.as_str().into_client_request().map_err(lost)?;
@@ -529,7 +529,11 @@ fn root_cause(error: &dyn std::error::Error) -> String {
 
 /// Une una ruta de la API sin dejar que apunte a otro servidor.
 fn api_url(base: &Url, path: &str) -> Result<Url> {
-    let url = base.join(&format!("api/v1/{}", path.trim_start_matches('/')))?;
+    let path = match path.trim_start_matches('/') {
+        "events" => "events?protocol=6",
+        other => other,
+    };
+    let url = base.join(&format!("api/v1/{path}"))?;
     if url.origin() != base.origin() || !url.path().contains("/api/v1/") {
         bail!("ruta de API no válida");
     }
@@ -625,6 +629,7 @@ mod tests {
     fn api_paths_stay_on_the_server() {
         let base = normalize_url("mi-pc").unwrap();
         assert_eq!(api_url(&base, "/settings").unwrap().path(), "/api/v1/settings");
+        assert_eq!(api_url(&base, "/events").unwrap().query(), Some("protocol=6"));
         assert!(api_url(&base, "../../otro").is_err());
     }
 }

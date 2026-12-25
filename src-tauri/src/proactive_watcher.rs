@@ -117,8 +117,8 @@ async fn sync_accounts(brain: &Arc<Brain>) -> Result<()> {
 }
 
 /// El modelo es uno solo: el chat y los agentes van primero.
-async fn wait_until_idle(brain: &Brain, stop: &CancellationToken) -> Result<()> {
-    while brain.busy() {
+pub(crate) async fn wait_until_idle(brain: &Brain, stop: &CancellationToken) -> Result<()> {
+    while brain.user_busy() {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             _ = stop.cancelled() => bail!(crate::model_engine::CANCELLED),
