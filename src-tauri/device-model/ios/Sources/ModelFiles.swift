@@ -75,8 +75,9 @@ final class ModelFiles: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentati
         try? onEvent.send("memory")
       },
     ]
-    return ModelsStart(
-      folder: folder.path, gpu: MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0)
+    var gpu: UInt64 = 0
+    if #available(iOS 16.0, *) { gpu = MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0 }
+    return ModelsStart(folder: folder.path, gpu: gpu)
   }
 
   /// Unos segundos más para parar la respuesta, guardarla y soltar la memoria.

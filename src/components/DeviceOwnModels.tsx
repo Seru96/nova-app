@@ -17,15 +17,8 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
   const { device } = cloud.apple;
   const blocked = busy || answering;
 
-  useEffect(() => {
-    // Al volver de copiar un modelo en Archivos, ya tiene que estar en la lista.
-    const again = () => {
-      if (document.visibilityState === "visible") void attempt(refreshDevice);
-    };
-    again();
-    document.addEventListener("visibilitychange", again);
-    return () => document.removeEventListener("visibilitychange", again);
-  }, [attempt, refreshDevice]);
+  // Al volver de otra app ya la actualiza `wake`, en la tienda.
+  useEffect(() => void attempt(refreshDevice), [attempt, refreshDevice]);
 
   async function change(action: () => Promise<unknown>) {
     setBusy(true);
@@ -73,7 +66,7 @@ export function DeviceOwnModels({ cloud, local }: { cloud: DeviceCloudState; loc
     if (model.problem) return null;
     if (model.warning) {
       return (
-        <InlineConfirmation label="Usar" question={model.warning} confirmLabel="Usar de todos modos"
+        <InlineConfirmation label="Usar" question="¿Usarlo de todos modos?" confirmLabel="Usar"
           disabled={blocked} onConfirm={() => use(model.id)} />
       );
     }

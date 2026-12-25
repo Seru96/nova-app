@@ -294,6 +294,7 @@ fn fit(model: &LlamaModel, request: &DeviceRequest, limit: usize) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn reasoning_is_not_shown() {
@@ -308,7 +309,8 @@ mod tests {
     #[ignore = "necesita un modelo GGUF"]
     async fn real_model_on_the_device() {
         let plan = Plan { path: std::env::var("NOVA_TEST_MODEL").unwrap().into(), context: 2_048 };
-        let engine = Llama::start(|| 64 << 30).unwrap();
+        static LEFT: AtomicU64 = AtomicU64::new(64 << 30);
+        let engine = Llama::start(|| LEFT.load(Ordering::Relaxed)).unwrap();
         let request = |prompt: &str, history| DeviceRequest {
             id: "run".into(),
             instructions: "Contesta en español.".into(),
@@ -348,10 +350,10 @@ mod tests {
         assert!(engine.loaded().is_none());
 
         // Sin memoria libre, la carga se corta sola.
-        let full = Llama::start(|| STOP_ROOM).unwrap();
+        LEFT.store(STOP_ROOM, Ordering::Relaxed);
         let (texts, _seen) = tokio::sync::mpsc::unbounded_channel();
-        let result = full.run(plan, request("Hola", vec![]), texts, CancellationToken::new()).await;
+        let result = engine.run(plan, request("Hola", vec![]), texts, CancellationToken::new()).await;
         assert_eq!(result.unwrap_err().to_string(), LOW_MEMORY);
-        assert!(full.loaded().is_none());
+        assert!(engine.loaded().is_none());
     }
 }

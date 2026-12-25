@@ -238,7 +238,6 @@ mod worker {
     use crate::llama_text::{build_prompt, context_params, evaluate_text, take_utf8, threads, BATCH};
     use crate::model_engine::{is_looping, EngineMessage, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
-    use crate::protocol::Role;
     use anyhow::{bail, Context};
     use base64::Engine;
     use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
