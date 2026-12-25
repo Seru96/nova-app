@@ -89,6 +89,7 @@ pub fn wants_picture(text: &str) -> bool {
 
 /// `true` si pide varias cosas que se pueden hacer por separado: «prepara dos
 /// textos y júntalos en un Word».
+#[cfg(not(target_os = "ios"))]
 pub fn has_parts(text: &str) -> bool {
     static PARTS: LazyLock<Regex> = LazyLock::new(|| {
         let make = r"\b(?:prepara|haz|crea|escribe|redacta|genera|investiga|busca|organiza)(?:me|nos)?|\b(?:necesito|quiero|make|write|prepare|create)";
