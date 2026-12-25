@@ -36,7 +36,8 @@ detail the user gave and any text that must appear, in quotes and in its origina
 description.";
 /// Si no la tiene en este rato, se usa lo que ha escrito el usuario.
 const PICTURE_PROMPT_TIME: Duration = Duration::from_secs(40);
-const NO_IMAGES: &str = "Este dispositivo aún no puede crear imágenes. Descarga el modelo en Ajustes → Crear imágenes: \
+const NO_IMAGES: &str =
+    "Este dispositivo aún no puede crear imágenes. Descarga el modelo en Ajustes → Crear imágenes: \
 ocupa 4,3 GB, es gratis y después funciona sin internet. Cuando termine, vuelve a pedírmela.";
 
 /// Quién contesta en el móvil.
@@ -395,7 +396,11 @@ impl DeviceChat {
         let cloud = engine.is_cloud() && !painting;
         let suffix = if painting {
             "-images".into()
-        } else if engine != Engine::Apple { format!("-{}", engine.id()) } else { String::new() };
+        } else if engine != Engine::Apple {
+            format!("-{}", engine.id())
+        } else {
+            String::new()
+        };
         let run_id = format!("{DEVICE_RUN}{}{suffix}-{}", status.device.to_lowercase(), new_id());
         let (request, conversation, messages) = {
             let mut state = self.state();
@@ -580,6 +585,7 @@ impl DeviceChat {
         tokio::pin!(work);
         let png = loop {
             tokio::select! {
+                biased;
                 Some((done, all)) = steps.recv() => {
                     let text = if done < all {
                         format!("Creando la imagen… paso {} de {all}.", done + 1)
@@ -608,12 +614,11 @@ impl DeviceChat {
             updated_at: Utc::now(),
         };
         let path = self.picture_path(&picture.id);
-        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, png)).context(
-            "No se pudo guardar la imagen en este dispositivo",
-        )?;
-        if let Some(chat) =
-            self.state().saved.chats.iter_mut().find(|chat| chat.conversation.id == conversation_id)
-        {
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, png))
+            .context("No se pudo guardar la imagen en este dispositivo")?;
+        if let Some(chat) = self.state().saved.chats.iter_mut().find(|chat| chat.conversation.id == conversation_id) {
             chat.pictures.push(picture.clone());
         }
         for artifact in self.filled(std::slice::from_ref(&picture)) {
@@ -1181,5 +1186,97 @@ mod tests {
         let picked = history(&messages, 130);
         assert!(picked.len() < 6 && picked[0].0 == Role::User);
         assert!(picked.last().unwrap().1.starts_with("19"));
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    async fn painter(
+        texts: &[&'static str],
+        installed: bool,
+        hang: bool,
+    ) -> (Fixture, Arc<crate::device_images::testing::Phone>) {
+        use crate::device_images::testing::{images, Phone};
+        let mut test = fixture(texts, false);
+        let phone = Arc::new(Phone { room: (6 << 30).into(), hang, ..Phone::default() });
+        let images = images(test.folder.path(), &phone, test.chat.sink.clone(), installed);
+        let secrets = Arc::new(crate::secrets::Secrets::in_memory());
+        // El mismo reparto de memoria para los dos, como en el iPhone.
+        let models = DeviceModels::new(test.model.clone(), secrets).unwrap().with_local(images.local.clone());
+        let path = test.folder.path().join("chats.json");
+        let chat = DeviceChat::with_models(models, test.chat.sink.clone(), path).unwrap();
+        test.chat = Arc::new(chat.with_images(images));
+        (test, phone)
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn a_picture_is_made_kept_and_handed_to_the_computer() {
+        let (mut test, phone) = painter(&["A white cat, oil painting"], true, false).await;
+        let id = test.chat.send(Some("pc".into()), None, None, "Hazme una imagen de un gato").await.unwrap();
+        let events = test.finish().await;
+        let made = events.iter().find(|event| event["type"] == "artifact_completed").unwrap()["artifact"].clone();
+        assert!(made["content"].as_str().unwrap().starts_with("data:image/png;base64,iVBOR"));
+        assert!(made["created_in"].as_str().unwrap().starts_with("device-iphone-images-"));
+        assert!(events.iter().any(|event| event["message"]["content"] == "Creando la imagen… paso 2 de 4."));
+        assert_eq!(phone.orders.lock().unwrap()[0].0, "A white cat, oil painting");
+
+        // Al abrir otra vez la conversación, la imagen sigue ahí; en el archivo no va su contenido.
+        let picture = made["id"].as_str().unwrap().to_string();
+        let detail = test.chat.conversation(&id).unwrap();
+        assert_eq!(detail["messages"][1]["content"], format!("[[artifact:{picture}]]"));
+        assert_eq!(detail["artifacts"][0], made);
+        assert!(!std::fs::read_to_string(test.folder.path().join("chats.json")).unwrap().contains("iVBOR"));
+        assert!(test.chat.picture(&picture).unwrap().unwrap().starts_with(b"\x89PNG"));
+        assert!(test.chat.picture("otra").unwrap().is_none());
+
+        // «Otra versión» también es una imagen, porque la anterior lo era.
+        test.chat.send(Some("pc".into()), Some(id.clone()), None, "Otra versión").await.unwrap();
+        test.finish().await;
+        assert_eq!(phone.orders.lock().unwrap().len(), 2);
+
+        // Un ordenador sin actualizar no confirma las imágenes: aquí no se borra nada.
+        let old = test.chat.sync(None, "pc", &[], |_, _| async { Ok(json!({})) }).await.unwrap_err();
+        assert!(old.to_string().contains("Siguen aquí"));
+        assert!(test.chat.picture(&picture).unwrap().is_some());
+        let sent = Mutex::new(Vec::new());
+        let post = |_, body: Value| {
+            sent.lock().unwrap().push(body["artifacts"][0]["id"].clone());
+            async { Ok(json!({ "artifacts": 1 })) }
+        };
+        test.chat.sync(None, "pc", &[], post).await.unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        assert!(test.chat.picture(&picture).unwrap().is_none());
+        assert_eq!(std::fs::read_dir(test.folder.path().join("device-images")).unwrap().count(), 0);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn without_the_model_it_says_how_to_get_it() {
+        let (mut test, phone) = painter(&["A cat"], false, false).await;
+        let id = test.chat.send(None, None, None, "Dibújame un gato").await.unwrap();
+        test.finish().await;
+        let reply = test.chat.conversation(&id).unwrap()["messages"][1].clone();
+        assert!(reply["content"].as_str().unwrap().contains("4,3 GB") && reply["error"].is_null());
+        assert!(phone.orders.lock().unwrap().is_empty());
+        // Lo demás lo sigue contestando el modelo de texto.
+        test.chat.send(None, Some(id), None, "Hola").await.unwrap();
+        test.finish().await;
+        assert_eq!(test.model.seen.lock().unwrap().len(), 1);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn stopping_a_picture_leaves_no_progress_behind() {
+        let (mut test, phone) = painter(&[""], true, true).await;
+        let id = test.chat.send(None, None, None, "Hazme una imagen de un gato").await.unwrap();
+        while phone.orders.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        test.chat.cancel();
+        test.finish().await;
+        let reply = test.chat.conversation(&id).unwrap()["messages"][1].clone();
+        assert_eq!((&reply["content"], &reply["error"]), (&json!(""), &json!("Respuesta parada.")));
+        // El modelo de texto no escribió nada: se pidió con las palabras del usuario.
+        assert_eq!(phone.orders.lock().unwrap()[0].0, "Hazme una imagen de un gato");
+        test.chat.delete(&id).unwrap();
     }
 }

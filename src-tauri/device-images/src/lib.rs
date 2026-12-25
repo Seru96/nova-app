@@ -222,7 +222,9 @@ pub fn create<F: FnMut(u32, u32)>(
     check(unsafe { sd_ctx_create(model.0, &mut context) })?;
     let context = Context(context);
     // SAFETY: `progress` vive más que `context`, que se libera antes al salir.
-    check(unsafe { sd_ctx_set_progress_callback(context.0, Some(on_progress::<F>), (&raw mut progress).cast(), null()) })?;
+    check(unsafe {
+        sd_ctx_set_progress_callback(context.0, Some(on_progress::<F>), (&raw mut progress).cast(), null())
+    })?;
 
     let finished = AtomicBool::new(false);
     let mut result = null_mut();

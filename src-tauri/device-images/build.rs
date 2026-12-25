@@ -44,12 +44,18 @@ fn main() {
     let source = download(&out);
 
     let mut config = cmake::Config::new(&source);
-    config.profile("Release").build_target("stable-diffusion").define("GGML_NATIVE", "OFF").define("GGML_OPENMP", "OFF");
+    config
+        .profile("Release")
+        .build_target("stable-diffusion")
+        .define("GGML_NATIVE", "OFF")
+        .define("GGML_OPENMP", "OFF");
     for off in ["SD_BUILD_EXAMPLES", "SD_OPENSSL", "SD_WEBP", "SD_WEBM", "SD_BUILD_PCH", "SD_BUILD_SHARED_LIBS"] {
         config.define(off, "OFF");
     }
     if ios {
         // Los programas de la GPU van dentro de la biblioteca: la app no tiene dónde buscarlos.
+        // Sin esto, un Mac con Intel lo compilaría para sí mismo.
+        config.define("CMAKE_OSX_ARCHITECTURES", "arm64").define("CMAKE_SYSTEM_PROCESSOR", "arm64");
         config.define("SD_METAL", "ON").define("GGML_METAL_EMBED_LIBRARY", "ON").define("GGML_BLAS", "OFF");
     }
     let build = config.build().join("build");

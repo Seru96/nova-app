@@ -1125,6 +1125,31 @@ mod tests {
         assert_eq!(import("d", "device-iphone-1").await.unwrap().status(), 400);
         assert_eq!(test.brain.store.messages("c").unwrap().len(), 1);
         assert_eq!(test.brain.store.conversation("c").unwrap().unwrap().title, "Original");
+
+        // Con una imagen hecha en el móvil.
+        use base64::Engine;
+        let png = crate::pictures::testing::png(1_024, 1_024, [1, 2, 3, 255]);
+        let picture = uuid::Uuid::new_v4().to_string();
+        let send = |id: &str, run_id: &str| {
+            let content = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
+            http.post(format!("{url}/api/v1/conversations/c/import")).bearer_auth(server.token()).json(&json!({
+                "conversation": { "id": "c", "title": "Otro", "updated_at": "2026-12-24T10:00:00Z" },
+                "messages": [],
+                "artifacts": [{
+                    "id": id, "conversation_id": "c", "title": "Gato", "kind": "image", "language": null,
+                    "content": content, "created_in": run_id, "updated_at": "2026-12-24T10:00:00Z",
+                }],
+            })).send()
+        };
+        assert_eq!(send("../../fuera", "device-iphone-images-1").await.unwrap().status(), 400);
+        assert_eq!(send(&picture, "otra").await.unwrap().status(), 400);
+        for _ in 0..2 {
+            let reply: Value = send(&picture, "device-iphone-images-1").await.unwrap().json().await.unwrap();
+            assert_eq!(reply["artifacts"], 1);
+        }
+        let saved = test.brain.store.artifacts("c").unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(std::fs::read(saved[0].path.as_ref().unwrap()).unwrap(), png);
     }
 
     #[tokio::test]
