@@ -1,4 +1,4 @@
-import { chatStatus, projectSummary } from "./projects";
+import { chatStatus, mainChat, projectSummary } from "./projects";
 import { describe, expect, it } from "vitest";
 import { imageSource } from "../components/Artifact";
 import { fileName, originalImage } from "./names";
@@ -49,6 +49,12 @@ describe("Proyectos", () => {
     const brain = { ...waiting, conversations: [chat, { ...chat, id: "x", project_id: "otro" }] };
     expect(projectSummary(brain, "p")).toMatchObject({ active: true, status: "Te espera" });
     expect(projectSummary(brain, "otro").active).toBe(false);
+    // El chat general no cuenta como hilo, pero sí se nota si trabaja.
+    const general = { ...waiting, conversations: [{ ...chat, main: true }, { ...chat, id: "y" }] };
+    expect(projectSummary(general, "p").threads.map(({ chat }) => chat.id)).toEqual(["y"]);
+    expect(projectSummary(general, "p").active).toBe(true);
+    expect(mainChat(general, "p")?.id).toBe("c");
+    expect(mainChat(brain, "p")).toBeUndefined();
     const root = node("n", null);
     expect(chatStatus({ ...emptyBrain, nodes: { n: { ...root, status: "failed" } } }, chat)).toBe("Ha fallado");
     expect(chatStatus({ ...emptyBrain, nodes: { n: { ...root, status: "succeeded" } } }, chat)).toBe("Hecho");

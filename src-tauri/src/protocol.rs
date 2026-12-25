@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// 2: los mensajes del chat admiten imágenes. 3: también archivos. 4: el modelo se
 /// elige desde el chat (`models/choices`).
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {
@@ -187,6 +187,9 @@ pub struct Conversation {
     pub project_id: Option<String>,
     #[serde(default)]
     pub task: Option<Task>,
+    /// El chat general de un proyecto. Hay uno por proyecto.
+    #[serde(default)]
+    pub main: bool,
     pub id: String,
     pub title: String,
     pub updated_at: DateTime<Utc>,

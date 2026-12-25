@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 mod projects;
+pub use projects::{split_marks, Batch};
 
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
@@ -127,6 +128,7 @@ impl Store {
         projects::migrate(&connection)?;
         let store = Self { connection: Mutex::new(connection) };
         store.recover_after_restart()?;
+        store.recover_batches()?;
         Ok(store)
     }
 
@@ -188,6 +190,7 @@ impl Store {
                 Some("started") => Some(Task::Started),
                 _ => None,
             },
+            main: row.get(5)?,
             id: row.get(0)?,
             title: row.get(1)?,
             updated_at: DateTime::from_timestamp_millis(row.get(2)?).unwrap_or_default(),
@@ -198,7 +201,7 @@ impl Store {
         Ok(self
             .db()
             .query_row(
-                "SELECT id, title, updated_at, project_id, task FROM conversations WHERE id = ?1",
+                "SELECT id, title, updated_at, project_id, task, main FROM conversations WHERE id = ?1",
                 [id],
                 Self::conversation_from,
             )
@@ -208,7 +211,7 @@ impl Store {
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let db = self.db();
         let mut statement = db.prepare_cached(
-            "SELECT id, title, updated_at, project_id, task FROM conversations
+            "SELECT id, title, updated_at, project_id, task, main FROM conversations
              WHERE project_id IS NOT NULL OR id IN (
                 SELECT id FROM conversations WHERE project_id IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT 200
              ) ORDER BY updated_at DESC, rowid DESC",

@@ -1,10 +1,26 @@
 use super::*;
+use crate::store::Batch;
 use anyhow::ensure;
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Queue {
-    // Solo los lotes activados en esta sesión.
-    pub(super) batches: HashMap<String, usize>,
+    /// Proyectos con la cola en marcha en esta sesión.
+    active: HashSet<String>,
+    /// Proyectos parados que aún tienen que cerrar algún lote.
+    stopped: HashSet<String>,
+}
+
+impl Queue {
+    pub(super) fn clear(&mut self) {
+        self.active.clear();
+        self.stopped.clear();
+    }
+
+    fn start(&mut self, id: &str) {
+        self.stopped.remove(id);
+        self.active.insert(id.into());
+    }
 }
 
 fn capacity(local: bool) -> usize {
@@ -33,14 +49,15 @@ impl Brain {
         capacity(self.engines.interactive().map_or(true, |e| e.is_local()))
     }
 
-    pub fn move_chat(&self, id: &str, project: Option<&str>) -> Result<Conversation> {
-        let _guard = self.queue.lock().unwrap();
+    pub fn move_chat(self: &Arc<Self>, id: &str, project: Option<&str>) -> Result<Conversation> {
+        let mut queue = self.queue.lock().unwrap();
         ensure!(self.active_run(id).is_none(), "Para el trabajo antes de mover la conversación.");
         if let Some(p) = project {
             self.store.project(p)?;
         }
         let c = self.store.move_chat(id, project)?;
         self.emit(ServerEvent::ConversationUpserted { conversation: c.clone() });
+        self.advance(&mut queue);
         Ok(c)
     }
 
@@ -52,29 +69,30 @@ impl Brain {
             "Para los trabajos antes de borrar el proyecto."
         );
         self.store.delete_project(id, chats)?;
-        queue.batches.remove(id);
-        for mut c in members {
-            if chats {
-                self.emit(ServerEvent::ConversationDeleted { conversation_id: c.id });
-            } else {
-                c.project_id = None;
-                self.emit(ServerEvent::ConversationUpserted { conversation: c });
-            }
+        queue.active.remove(id);
+        queue.stopped.remove(id);
+        for c in members {
+            self.emit(match self.store.conversation(&c.id)? {
+                Some(conversation) => ServerEvent::ConversationUpserted { conversation },
+                None => ServerEvent::ConversationDeleted { conversation_id: c.id },
+            });
         }
         self.emit(ServerEvent::ProjectDeleted { project_id: id.into() });
         Ok(())
     }
 
-    pub fn stop_project(&self, id: &str) -> Result<()> {
+    pub fn stop_project(self: &Arc<Self>, id: &str) -> Result<()> {
         let mut queue = self.queue.lock().unwrap();
         self.store.project(id)?;
         let members = self.store.members(id)?;
-        queue.batches.remove(id);
+        queue.active.remove(id);
+        queue.stopped.insert(id.into());
         for r in self.runs.lock().unwrap().values() {
             if members.iter().any(|c| c.id == r.conversation_id) {
                 r.cancel.cancel();
             }
         }
+        self.advance(&mut queue);
         Ok(())
     }
 
@@ -82,7 +100,8 @@ impl Brain {
         let mut queue = self.queue.lock().unwrap();
         self.store.project(id)?;
         if self.store.members(id)?.iter().any(|c| c.task == Some(Task::Queued)) {
-            queue.batches.entry(id.into()).or_default();
+            self.store.adopt_jobs(id)?;
+            queue.start(id);
             self.advance(&mut queue);
         }
         Ok(())
@@ -99,35 +118,94 @@ impl Brain {
         let mut queue = self.queue.lock().unwrap();
         ensure!(!cancel.is_cancelled(), CANCELLED);
         let c = self.store.conversation(source)?.context("No encuentro la conversación.")?;
-        ensure!(c.task.is_none(), "Un trabajo repartido no puede volver a repartir.");
+        ensure!(c.main, "Solo se reparte desde el chat general del proyecto.");
         let id = c.project_id.context("Falta el proyecto.")?;
         let exposed = self.store.exposed(source)?;
         ensure!(marked || !exposed, "Pide permiso antes de repartir.");
         let pending = self.store.members(&id)?.iter().any(|c| c.task == Some(Task::Queued));
-        for (conversation, message) in self.store.enqueue(&id, jobs, marked || exposed)? {
+        let request = self.store.messages(source)?.into_iter().rfind(|m| m.role == Role::User);
+        let request = request.map(|m| m.content).unwrap_or_default();
+        for (conversation, message) in self.store.enqueue(&id, &request, jobs, marked || exposed)? {
             self.emit(ServerEvent::ConversationUpserted { conversation });
             self.emit(ServerEvent::MessageCompleted { message });
         }
         if !pending {
-            queue.batches.entry(id.clone()).or_default();
+            queue.start(&id);
         }
-        let started = queue.batches.contains_key(&id);
+        let started = queue.active.contains(&id);
         self.advance(&mut queue);
         Ok(started)
     }
 
-    fn advance(self: &Arc<Self>, queue: &mut Queue) {
+    pub(super) fn advance(self: &Arc<Self>, queue: &mut Queue) {
         let limit = self.capacity();
-        queue.batches.retain(|id, failed| match self.pump(id, limit, failed) {
-            Ok(done) => !done,
-            Err(error) => {
-                self.notice(NoticeLevel::Error, format!("No he podido seguir con la cola. {error}"));
-                false
-            }
-        });
+        let failed = |error: anyhow::Error| {
+            self.notice(NoticeLevel::Error, format!("No he podido seguir con la cola. {error}"));
+            false
+        };
+        queue.stopped.retain(|id| self.settle(id).unwrap_or_else(failed));
+        // Los resultados finales van antes que los trabajos sin empezar.
+        queue.active.retain(|id| self.close_batches(id, limit).map(|()| true).unwrap_or_else(failed));
+        queue.active.retain(|id| self.pump(id, limit).map(|done| !done).unwrap_or_else(failed));
     }
 
-    fn pump(self: &Arc<Self>, id: &str, limit: usize, failed: &mut usize) -> Result<bool> {
+    /// Los lotes sin trabajos en cola ni en marcha, y si queda alguno a medias.
+    fn finished_batches(&self, id: &str) -> Result<(Vec<Batch>, bool)> {
+        let queued: Vec<String> =
+            self.store.members(id)?.into_iter().filter(|c| c.task == Some(Task::Queued)).map(|c| c.id).collect();
+        let (mut finished, mut working) = (Vec::new(), false);
+        for batch in self.store.open_batches(id)? {
+            let jobs = self.store.jobs(&batch.id)?;
+            if jobs.iter().any(|job| queued.contains(&job.id) || self.active_run(&job.id).is_some()) {
+                working = true;
+            } else if jobs.is_empty() {
+                self.store.end_batch(&batch.id)?;
+            } else {
+                finished.push(batch);
+            }
+        }
+        Ok((finished, working))
+    }
+
+    /// Tras «Parar todo» no hace falta el modelo para contar lo que hay.
+    fn settle(&self, id: &str) -> Result<bool> {
+        let (finished, working) = self.finished_batches(id)?;
+        for batch in finished {
+            self.report(&batch.id, "Has parado los trabajos. Esto es lo que hay de cada hilo.")?;
+        }
+        Ok(working)
+    }
+
+    fn report(&self, batch: &str, intro: &str) -> Result<()> {
+        if let Some(message) = self.store.report_batch(batch, intro)? {
+            if let Some(conversation) = self.store.conversation(&message.conversation_id)? {
+                self.emit(ServerEvent::ConversationUpserted { conversation });
+            }
+            self.emit(ServerEvent::MessageCompleted { message });
+        }
+        Ok(())
+    }
+
+    fn close_batches(self: &Arc<Self>, id: &str, limit: usize) -> Result<()> {
+        for batch in self.finished_batches(id)?.0 {
+            let mut main = self.store.main_chat(id)?;
+            // Con el chat general ocupado, lo retoma `finish_run`.
+            if self.active_run(&main.id).is_some() || claimed(&self.runs.lock().unwrap()) >= limit {
+                break;
+            }
+            if self.store.claim_batch(&batch.id)? {
+                main.updated_at = Utc::now();
+                self.store.save_conversation(&main)?;
+                self.emit(ServerEvent::ConversationUpserted { conversation: main.clone() });
+                let share = Share { project: id.into(), closing: Some(batch.id) };
+                self.launch(&main, batch.request, false, Some(share), super::ScreenRequest::Normal, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Empieza los trabajos que quepan. `true` si al proyecto no le queda nada.
+    fn pump(self: &Arc<Self>, id: &str, limit: usize) -> Result<bool> {
         for mut c in self.store.members(id)?.into_iter().rev().filter(|c| c.task == Some(Task::Queued)) {
             if claimed(&self.runs.lock().unwrap()) >= limit {
                 return Ok(false);
@@ -136,33 +214,47 @@ impl Brain {
             c.task = Some(Task::Started);
             self.emit(ServerEvent::ConversationUpserted { conversation: c.clone() });
             match self.store.messages(&c.id).ok().and_then(|v| v.into_iter().next()) {
-                Some(m) => self.launch(&c, m.content, true, Some(id.into()), super::ScreenRequest::Normal, false),
-                None => *failed += 1,
+                Some(m) => {
+                    let share = Share { project: id.into(), closing: None };
+                    self.launch(&c, m.content, true, Some(share), super::ScreenRequest::Normal, false);
+                }
+                None => self.store.set_outcome(&c.id, AgentStatus::Failed)?,
             }
         }
-        if self.runs.lock().unwrap().values().any(|r| r.batch.as_deref() == Some(id)) {
-            return Ok(false);
-        }
-        let name = self.store.project(id)?.name;
-        if *failed == 0 {
-            self.notice(NoticeLevel::Info, format!("Han terminado los trabajos de «{name}»."));
-        } else {
-            self.notice(NoticeLevel::Error, format!("Han terminado los trabajos de «{name}». Fallos: {failed}."));
-        }
-        Ok(true)
+        Ok(self.store.open_batches(id)?.is_empty())
     }
 
     pub(super) fn finish_run(self: &Arc<Self>, run_id: String, status: AgentStatus) {
         let mut queue = self.queue.lock().unwrap();
-        let batch = self.runs.lock().unwrap().remove(&run_id).and_then(|r| r.batch);
+        let run = self.runs.lock().unwrap().remove(&run_id);
         self.emit(ServerEvent::RunFinished { run_id, status });
-        if let Some(id) = batch {
-            if let Some(failed) = queue.batches.get_mut(&id) {
-                *failed += usize::from(status != AgentStatus::Succeeded);
+        if let Some(Run { batch: Some(project), closing, conversation_id, .. }) = run {
+            let saved = match closing {
+                Some(batch) => self.closed(&project, &batch, status),
+                None => self.store.set_outcome(&conversation_id, status),
+            };
+            if let Err(error) = saved {
+                self.notice(NoticeLevel::Error, format!("No he podido guardar el resultado. {error}"));
             }
-            self.advance(&mut queue);
-            self.slots.notify_waiters();
         }
+        self.advance(&mut queue);
+        self.slots.notify_waiters();
+    }
+
+    fn closed(&self, project: &str, batch: &str, status: AgentStatus) -> Result<()> {
+        if status == AgentStatus::Failed {
+            self.report(batch, "No he podido escribir el resultado final. Esto es lo que hay de cada hilo.")?;
+        } else {
+            self.store.end_batch(batch)?;
+        }
+        let name = self.store.project(project)?.name;
+        let failed = self.store.jobs(batch)?.iter().filter(|job| job.outcome.as_deref() != Some("done")).count();
+        if failed == 0 {
+            self.notice(NoticeLevel::Info, format!("Han terminado los trabajos de «{name}»."));
+        } else {
+            self.notice(NoticeLevel::Error, format!("Han terminado los trabajos de «{name}». Fallos: {failed}."));
+        }
+        Ok(())
     }
 
     pub(super) fn yield_slot(self: &Arc<Self>, run: &str) {
@@ -217,14 +309,13 @@ mod tests {
             };
             b.store.save_project(&p, true).unwrap();
             let jobs = vec![("Tren".into(), "Busca trenes".into()); 4];
-            b.store.enqueue(&p.id, &jobs, false).unwrap();
+            b.store.enqueue(&p.id, "Organiza", &jobs, false).unwrap();
             let _guard = b.queue.lock().unwrap();
-            let mut failed = 0;
             for _ in 0..2 {
-                assert!(!b.pump(&p.id, capacity(local), &mut failed).unwrap());
+                assert!(!b.pump(&p.id, capacity(local)).unwrap());
             }
             assert_eq!(occupied(&b.runs.lock().unwrap()), limit);
-            let members = b.store.members(&p.id).unwrap();
+            let members: Vec<_> = b.store.members(&p.id).unwrap().into_iter().filter(|c| !c.main).collect();
             assert_eq!(members.iter().filter(|c| c.task == Some(Task::Started)).count(), limit);
             for c in members {
                 assert_eq!(b.store.messages(&c.id).unwrap().len(), 1);
@@ -251,13 +342,14 @@ mod tests {
             updated_at: now,
         };
         b.store.save_project(&p, true).unwrap();
-        b.store.enqueue(&p.id, &[("Tren".into(), "Busca trenes".into())], false).unwrap();
+        b.store.enqueue(&p.id, "Organiza", &[("Tren".into(), "Busca trenes".into())], false).unwrap();
         let run = |waiting| Run {
             screen: super::super::ScreenRequest::Normal,
             simulation: false,
             batch: Some(p.id.clone()),
             waiting,
             returning: false,
+            closing: None,
             conversation_id: new_id(),
             cancel: CancellationToken::new(),
         };
@@ -269,9 +361,8 @@ mod tests {
         assert!(futures_util::poll!(back.as_mut()).is_pending());
 
         b.runs.lock().unwrap().remove("a");
-        let mut failed = 0;
-        assert!(!b.pump(&p.id, 1, &mut failed).unwrap());
-        assert_eq!(b.store.members(&p.id).unwrap()[0].task, Some(Task::Queued));
+        assert!(!b.pump(&p.id, 1).unwrap());
+        assert_eq!(b.store.members(&p.id).unwrap().iter().filter(|c| c.task == Some(Task::Queued)).count(), 1);
         b.slots.notify_waiters();
         back.await;
         assert_eq!(occupied(&b.runs.lock().unwrap()), 1);

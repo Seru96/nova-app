@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { MAX_FILES_BYTES, prepareFile, sizeText } from "../lib/attachments";
-import { projectSummary } from "../lib/projects";
+import { projectSummary, PROJECTS_PROTOCOL } from "../lib/projects";
 import type { Project, ProjectDetail } from "../lib/protocol";
 import { useStore } from "../store";
 import { Plus, Temple, Trash2 } from "./icons";
@@ -15,16 +15,16 @@ export function ProjectHeader() {
   const chat = useStore((s) => s.brain.conversations.find((c) => c.id === s.conversationId));
   const projects = useStore((s) => s.brain.projects);
   const project = useStore((s) => s.brain.projects.find((p) => p.id === s.projectId));
-  const supported = useStore((s) => s.brain.protocol >= 6);
+  const supported = useStore((s) => s.brain.protocol >= PROJECTS_PROTOCOL);
   const { openProject, setView, attempt } = useStore.getState();
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 font-serif text-lg">
       {project && <>
-        <button className="min-h-11 max-w-[42%] truncate hover:underline" onClick={() => openProject(project.id)}>{project.name}</button>
-        <span aria-hidden>›</span>
+        <button className={`min-h-11 truncate hover:underline ${chat?.main ? "min-w-0 flex-1 text-left" : "max-w-[42%]"}`} onClick={() => openProject(project.id)}>{project.name}</button>
+        {!chat?.main && <span aria-hidden>›</span>}
       </>}
-      <span className="min-w-0 flex-1 truncate">{chat?.title ?? "Nueva conversación"}</span>
-      {supported && chat && !chat.on_device && (
+      {!chat?.main && <span className="min-w-0 flex-1 truncate">{chat?.title ?? (project ? "Nuevo hilo" : "Nueva conversación")}</span>}
+      {supported && chat && !chat.main && !chat.on_device && (
         <label className="relative grid size-11 shrink-0 place-items-center rounded-lg hover:bg-hover focus-within:ring">
           <Temple aria-hidden size={20} />
           <select className="absolute inset-0 size-full cursor-pointer opacity-0" aria-label="Mover a un proyecto"
@@ -47,13 +47,11 @@ export function ProjectHeader() {
 export function Projects() {
   const protocol = useStore((s) => s.brain.protocol);
   const connected = useStore((s) => s.connection?.state === "connected");
-  const project = useStore((s) => s.view === "project" && s.brain.projects.find((p) => p.id === s.projectId));
   return (
     <div className="safe-bottom h-full overflow-y-auto wrap-anywhere [&_button]:min-h-11 [&_button]:min-w-11">
       <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
-        {protocol < 6 ? <p>{!connected || !protocol ? "Conéctate al ordenador para usar Proyectos." :
-          "Actualiza Nova en tu ordenador para usar Proyectos."}</p> :
-          project ? <Workspace key={project.id} project={project} /> : <ProjectList />}
+        {protocol < PROJECTS_PROTOCOL ? <p>{!connected || !protocol ? "Conéctate al ordenador para usar Proyectos." :
+          "Actualiza Nova en tu ordenador para usar Proyectos."}</p> : <ProjectList />}
       </div>
     </div>
   );
@@ -72,7 +70,7 @@ function ProjectList() {
         <h1 className="font-serif text-3xl">Proyectos</h1>
         {!creating && <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>Nuevo proyecto</Button>}
       </div>
-      {!brain.projects.length && <p className="text-soft">Reúne conversaciones, apuntes y archivos para que varios agentes trabajen juntos en una misma meta.</p>}
+      {!brain.projects.length && <p className="text-soft">Pide algo en el chat de un proyecto. Nova reparte el trabajo en hilos y te responde ahí con el resultado.</p>}
       {creating && <div className="space-y-4 rounded-xl border border-line p-4">
         <Field label="Nombre"><input autoFocus className={inputClass} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Meta"><textarea className={inputClass} maxLength={1000} value={goal} onChange={(e) => setGoal(e.target.value)} /></Field>
@@ -83,13 +81,13 @@ function ProjectList() {
       </div>}
       <ul className="divide-y divide-line">
         {brain.projects.map((p) => {
-          const { chats, status } = projectSummary(brain, p.id);
+          const { threads, status } = projectSummary(brain, p.id);
           return <li key={p.id}>
             <button className={row} onClick={() => openProject(p.id)}>
               <div className="min-w-0 space-y-1">
                 <h2 className={heading}>{p.name}</h2>
                 <p className="line-clamp-2 text-sm">{p.goal}</p>
-                <p className="text-sm text-soft">{chats.length === 1 ? "1 conversación" : `${chats.length} conversaciones`} · {status ?? timeAgo(p.updated_at)}</p>
+                <p className="text-sm text-soft">{threads.length === 1 ? "1 hilo" : `${threads.length} hilos`} · {status ?? timeAgo(p.updated_at)}</p>
               </div>
               <span aria-hidden>›</span>
             </button>
@@ -117,7 +115,7 @@ function Editable({ project, field }: { project: Project; field: keyof typeof fi
     className: inputClass + " min-h-11", onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       setDraft(e.target.value === project[field] ? undefined : e.target.value) };
   if (field === "name") return <h1>
-    <input {...props} aria-label={label} className="min-h-11 w-full rounded-lg bg-page font-serif text-3xl hover:bg-hover" />
+    <input {...props} aria-label={label} className="min-h-11 w-full rounded-lg bg-page font-serif text-2xl hover:bg-hover" />
   </h1>;
   if (field === "instructions") return <textarea {...props} aria-label={label} rows={5} />;
   return <Field label={label}>
@@ -125,73 +123,118 @@ function Editable({ project, field }: { project: Project; field: keyof typeof fi
   </Field>;
 }
 
-function Workspace({ project }: { project: Project }) {
-  const { id } = project;
+/** Lo que falta por terminar en los hilos, encima del campo de escribir. */
+export function ThreadStrip({ project }: { project: Project }) {
   const brain = useStore((s) => s.brain);
-  const { chats, queued, active } = projectSummary(brain, id);
-  const { setView, openConversation, deleteConversation, sendChat, attempt } = useStore.getState();
-  const [deleting, setDeleting] = useState(false);
-  const [deletingChat, setDeletingChat] = useState<string>();
-  const [removeChats, setRemoveChats] = useState(false);
-  const start = () => {
-    openConversation(null, id);
-    return sendChat(distribute, [], [], "agent");
-  };
-  return <>
-    <button className="mb-3 text-sm text-soft hover:text-ink" onClick={() => setView("projects")}>‹ Proyectos</button>
-    <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,36%)]">
-      <section className="min-w-0 space-y-4">
-        <Editable project={project} field="name" />
-        <Editable project={project} field="goal" />
-        <div className="flex flex-wrap gap-2">
-          <Button variant="primary" onClick={() => openConversation(null, id)}>Nueva conversación</Button>
-          <Button onClick={start}>Repartir el trabajo</Button>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-5">
-          <h2 className={heading}>Conversaciones</h2>
-          {queued && !chats.some(({ chat, status }) => chat.task === "started" && status === "Trabajando") &&
-            <Button onClick={() => attempt(() => api.projectQueue(id, "resume"))}>Empezar</Button>}
-          {active && <Button onClick={() => attempt(() => api.projectQueue(id, "stop"))}>Parar todo</Button>}
-        </div>
-        {!chats.length && <p className="text-sm text-soft">Abre una conversación o deja que Nova reparta la meta entre varios agentes.</p>}
-        <ul className="divide-y divide-line">
-          {chats.map(({ chat, status }) => deletingChat === chat.id ? <li key={chat.id} className="space-y-2 p-3 text-sm">
-            <p>¿Borrar «{chat.title}»?</p>
-            <Button variant="danger" onClick={() => deleteConversation(chat.id).then(() => setDeletingChat(undefined))}>Borrar</Button>
-            <Button variant="ghost" onClick={() => setDeletingChat(undefined)}>Cancelar</Button>
-          </li> : <li key={chat.id} className="flex items-center">
-            <button className={row} onClick={() => openConversation(chat.id)}>
-              <span className="min-w-0">{chat.title}</span>
-              <span className="shrink-0 text-sm text-soft">{status ?? timeAgo(chat.updated_at)}</span>
-            </button>
-            <IconButton label={`Borrar ${chat.title}`} onClick={() => setDeletingChat(chat.id)}>
-              <Trash2 size={16} />
-            </IconButton>
-          </li>)}
+  const { threads } = projectSummary(brain, project.id);
+  const pending = threads.filter(({ status }) => status === "Trabajando" || status === "Te espera" || status === "Sin empezar");
+  if (!pending.length) return null;
+  const waiting = pending.filter(({ status }) => status === "Te espera").length;
+  const count = pending.length === 1 ? "1 hilo sin terminar" : `${pending.length} hilos sin terminar`;
+  return <div className="mx-auto w-full max-w-3xl px-5">
+    <div className="mb-2 flex items-start gap-2 rounded-xl border border-line bg-card py-1 pr-1 pl-3 text-sm">
+      <details className="min-w-0 flex-1">
+        <summary className="min-h-11 content-center">{count}{waiting > 0 && ` · ${waiting === 1 ? "1 te espera" : `${waiting} te esperan`}`}</summary>
+        <ul className="max-h-40 overflow-y-auto pb-1">
+          {pending.map(({ chat, status }) => <ThreadRow key={chat.id} id={chat.id} title={chat.title} detail={status!} />)}
         </ul>
-        {deleting ? <div className="space-y-2 rounded-lg border border-line p-4">
-          <p>¿Borrar «{project.name}» con sus apuntes y archivos?</p>
-          <label className="flex min-h-11 items-center gap-2 text-sm">
-            <input type="checkbox" checked={removeChats} onChange={(e) => setRemoveChats(e.target.checked)} />
-            Borrar también sus conversaciones
-          </label>
-          <Button variant="danger" onClick={() => attempt(() => api.deleteProject(id, removeChats))}>Borrar proyecto</Button>
-          <Button variant="ghost" onClick={() => { setDeleting(false); setRemoveChats(false); }}>Cancelar</Button>
-        </div> : <Button variant="ghost" onClick={() => setDeleting(true)}>Borrar proyecto</Button>}
-      </section>
-      <Shared project={project} revision={brain.revision} />
+      </details>
+      <QueueButtons id={project.id} />
     </div>
+  </div>;
+}
+
+function ThreadRow({ id, title, detail }: { id: string; title: string; detail: string }) {
+  return <li><button className={row} onClick={() => useStore.getState().openConversation(id)}>
+    <span className="min-w-0 truncate">{title}</span>
+    <span className="shrink-0 text-sm text-soft">{detail}</span>
+  </button></li>;
+}
+
+function QueueButtons({ id }: { id: string }) {
+  const brain = useStore((s) => s.brain);
+  const attempt = useStore((s) => s.attempt);
+  const { threads, queued } = projectSummary(brain, id);
+  const working = threads.some(({ chat, status }) => chat.task === "started" && status === "Trabajando");
+  const active = threads.some(({ status }) => status === "Trabajando" || status === "Te espera");
+  return <>
+    {queued && !working && <Button className="min-h-11 shrink-0" onClick={() => attempt(() => api.projectQueue(id, "resume"))}>Empezar</Button>}
+    {active && <Button className="min-h-11 shrink-0" onClick={() => attempt(() => api.projectQueue(id, "stop"))}>Parar todo</Button>}
   </>;
 }
 
+/** El chat general, antes del primer mensaje. */
+export function ProjectStart() {
+  const sendChat = useStore((s) => s.sendChat);
+  return <div className="mt-4 space-y-3 text-center">
+    <p className="text-soft">Pide aquí lo que quieras. Nova lo reparte en hilos si hace falta y te responde aquí.</p>
+    <Button className="min-h-11" onClick={() => sendChat(distribute, [], [], "agent")}>Repartir el trabajo</Button>
+  </div>;
+}
+
+/** En pantallas estrechas, el chat general y el resto del proyecto. */
+export function ProjectTabs() {
+  const panel = useStore((s) => s.projectPanel);
+  const show = useStore((s) => s.showProjectPanel);
+  return <div role="group" aria-label="Vista del proyecto" className="flex shrink-0 border-b border-line">
+    {[false, true].map((value) => <button key={String(value)} aria-pressed={panel === value} onClick={() => show(value)}
+      className={`min-h-11 flex-1 border-b-2 ${panel === value ? "border-accent" : "border-transparent text-soft"}`}>
+      {value ? "Proyecto" : "Chat"}
+    </button>)}
+  </div>;
+}
+
+export function ProjectPanel({ project }: { project: Project }) {
+  const { id } = project;
+  const brain = useStore((s) => s.brain);
+  const { threads } = projectSummary(brain, id);
+  const { openConversation, deleteConversation, setView, attempt } = useStore.getState();
+  const [deleting, setDeleting] = useState(false);
+  const [deletingChat, setDeletingChat] = useState<string>();
+  const [removeChats, setRemoveChats] = useState(false);
+  return <aside aria-label="Proyecto" className="space-y-4 px-4 py-4 wrap-anywhere [&_button]:min-h-11 [&_button]:min-w-11">
+    <Editable project={project} field="name" />
+    <Editable project={project} field="goal" />
+    <section className="space-y-2 border-t border-line pt-4">
+      <h2 className={heading}>Hilos</h2>
+      <div className="flex flex-wrap gap-2">
+        <Button icon={<Plus size={16} />} onClick={() => openConversation(null, id)}>Nuevo hilo</Button>
+        <QueueButtons id={id} />
+      </div>
+      {!threads.length && <p className="text-sm text-soft">Nova abre un hilo por cada parte del trabajo que reparte.</p>}
+      <ul className="divide-y divide-line">
+        {threads.map(({ chat, status }) => deletingChat === chat.id ? <li key={chat.id} className="space-y-2 p-3 text-sm">
+          <p>¿Borrar «{chat.title}»?</p>
+          <Button variant="danger" onClick={() => deleteConversation(chat.id).then(() => setDeletingChat(undefined))}>Borrar</Button>
+          <Button variant="ghost" onClick={() => setDeletingChat(undefined)}>Cancelar</Button>
+        </li> : <li key={chat.id} className="flex items-center">
+          <button className={row} onClick={() => openConversation(chat.id)}>
+            <span className="min-w-0">{chat.title}</span>
+            <span className="shrink-0 text-sm text-soft">{status ?? timeAgo(chat.updated_at)}</span>
+          </button>
+          <IconButton label={`Borrar ${chat.title}`} onClick={() => setDeletingChat(chat.id)}>
+            <Trash2 size={16} />
+          </IconButton>
+        </li>)}
+      </ul>
+    </section>
+    <Shared project={project} revision={brain.revision} />
+    {deleting ? <div className="space-y-2 rounded-lg border border-line p-4">
+      <p>¿Borrar «{project.name}» con sus apuntes y archivos?</p>
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" checked={removeChats} onChange={(e) => setRemoveChats(e.target.checked)} />
+        Borrar también sus conversaciones
+      </label>
+      <Button variant="danger" onClick={async () => {
+        if (await attempt(() => api.deleteProject(id, removeChats))) setView("projects");
+      }}>Borrar proyecto</Button>
+      <Button variant="ghost" onClick={() => { setDeleting(false); setRemoveChats(false); }}>Cancelar</Button>
+    </div> : <Button variant="ghost" onClick={() => setDeleting(true)}>Borrar proyecto</Button>}
+  </aside>;
+}
+
 function Panel({ title, children }: { title: string; children: ReactNode }) {
-  const [open, setOpen] = useState(() => window.matchMedia("(min-width: 1024px)").matches);
-  useEffect(() => {
-    const wide = window.matchMedia("(min-width: 1024px)");
-    const resize = () => setOpen(wide.matches);
-    wide.addEventListener("change", resize);
-    return () => wide.removeEventListener("change", resize);
-  }, []);
+  const [open, setOpen] = useState(false);
   return <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="border-t border-line py-2">
     <summary className="min-h-11 py-2 font-serif text-xl">{title}</summary>
     <div className="space-y-3 pb-3">{children}</div>
@@ -227,7 +270,7 @@ function Shared({ project, revision }: { project: Project; revision: number }) {
     <IconButton className="min-w-11" label={`Borrar ${label}`} onClick={() => void attempt(() => api.removeItem(id, kind, item))}>
       <Trash2 size={16} />
     </IconButton>;
-  return <aside className="min-w-0 lg:border-l lg:border-line lg:pl-6">
+  return <div className="min-w-0">
     <Panel title="Instrucciones"><Editable project={project} field="instructions" /></Panel>
     <Panel title={`Apuntes · ${detail?.notes.length ?? 0}`}>
       <textarea className={inputClass} aria-label="Nuevo apunte" maxLength={1000} placeholder="¿Qué deben recordar todos?"
@@ -256,5 +299,5 @@ function Shared({ project, revision }: { project: Project; revision: number }) {
         {remove("files", f.id, f.name)}
       </div>)}
     </Panel>
-  </aside>;
+  </div>;
 }

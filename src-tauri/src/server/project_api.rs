@@ -30,7 +30,11 @@ fn save(brain: &Brain, mut p: Project, changes: Changes, new: bool) -> Result<Js
     if let Some(instructions) = changes.instructions {
         p.instructions = instructions;
     }
-    Ok(changed(brain, brain.store.save_project(&p, new)?))
+    let project = brain.store.save_project(&p, new)?;
+    if new {
+        brain.emit(ServerEvent::ConversationUpserted { conversation: brain.store.main_chat(&project.id)? });
+    }
+    Ok(changed(brain, project))
 }
 
 fn changed(brain: &Brain, project: Project) -> Json<Project> {
@@ -65,7 +69,7 @@ async fn update(State(s): App, Path(id): Path<String>, Json(body): Json<Changes>
 
 async fn detail(State(s): App, Path(id): Path<String>) -> Api<Json<Value>> {
     let db = &s.brain.store;
-    Ok(Json(json!({"project":db.project(&id)?,"notes":db.notes(&id)?,"files":db.project_files(&id)?})))
+    Ok(Json(json!({"project":db.project(&id)?,"main":db.main_chat(&id)?,"notes":db.notes(&id)?,"files":db.project_files(&id)?})))
 }
 
 #[derive(Deserialize)]

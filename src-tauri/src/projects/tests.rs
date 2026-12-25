@@ -26,6 +26,7 @@ fn chat(db: &Store, p: &Project, title: &str) -> Conversation {
         title: title.into(),
         project_id: Some(p.id.clone()),
         task: None,
+        main: false,
         updated_at: Utc::now(),
     };
     db.save_conversation(&c).unwrap();
@@ -52,11 +53,11 @@ fn old_database_evolves_and_preserves_a_paused_queue() {
     db.expose("a").unwrap();
     db.save_conversation(&a).unwrap();
     let jobs = [("Billetes".into(), "Compara".into())];
-    let child = db.enqueue(&p.id, &jobs, true).unwrap().remove(0).0;
+    let child = db.enqueue(&p.id, "Organiza", &jobs, true).unwrap().remove(0).0;
     drop(db);
     let db = Store::open(&path).unwrap();
     assert!(db.exposed("a").unwrap() && db.exposed(&child.id).unwrap());
-    assert_eq!(db.members(&p.id).unwrap().len(), 2);
+    assert_eq!(db.members(&p.id).unwrap().len(), 3);
     assert_eq!(db.conversation(&child.id).unwrap().unwrap().task, Some(Task::Queued));
     assert_eq!(db.messages(&child.id).unwrap().len(), 1);
 }
@@ -140,7 +141,8 @@ async fn reading_a_marked_chat_taints_notes_and_requires_full_approval() {
         db.add_note(&p.id, &"x".repeat(1000), None).unwrap();
     }
     let mut events = b.subscribe();
-    let id = b.send_in_project(None, Some(p.id.clone()), "Organiza", ChatMode::Agent, Default::default()).unwrap();
+    let main = db.main_chat(&p.id).unwrap().id;
+    let id = b.send_chat(Some(main), "Organiza", ChatMode::Agent, Default::default()).unwrap();
     let request = wait_for(&mut events, |e| match e {
         ServerEvent::InterventionRequested { intervention } => Some(intervention.clone()),
         _ => None,
@@ -170,15 +172,15 @@ async fn waiting_frees_the_local_slot_and_mail_keeps_moving() {
     let db = &b.store;
     let p = project(db, "Viaje");
     let jobs = vec![("Tren".into(), "Busca trenes".into()); 4];
-    db.enqueue(&p.id, &jobs, false).unwrap();
-    db.enqueue(&p.id, &jobs, false).unwrap();
+    db.enqueue(&p.id, "Organiza", &jobs, false).unwrap();
+    db.enqueue(&p.id, "Organiza", &jobs, false).unwrap();
     assert!(!b.busy());
     let mut events = b.subscribe();
     b.resume_project(&p.id).unwrap();
     b.resume_project(&p.id).unwrap();
     assert_eq!(b.snapshot().unwrap().active_runs.len(), 1);
     assert!(b.delete_project(&p.id, true).is_err());
-    assert_eq!(db.members(&p.id).unwrap().len(), 8);
+    assert_eq!(db.members(&p.id).unwrap().len(), 9);
     let stop = CancellationToken::new();
     tokio::time::timeout(std::time::Duration::from_secs(1), crate::proactive_watcher::wait_until_idle(b, &stop))
         .await
@@ -210,20 +212,20 @@ fn limits_do_not_drop_project_chats_or_insert_half_a_batch() {
     let first = chat(&db, &p, "Primera");
     for i in 0..205 {
         let c =
-            Conversation { id: new_id(), title: i.to_string(), project_id: None, task: None, updated_at: Utc::now() };
+            Conversation { id: new_id(), title: i.to_string(), project_id: None, task: None, main: false, updated_at: Utc::now() };
         db.save_conversation(&c).unwrap();
     }
     let list = db.conversations().unwrap();
-    assert_eq!(list.len(), 201);
+    assert_eq!(list.len(), 202);
     assert!(list.iter().any(|c| c.id == first.id));
     assert!(db.add_note(&p.id, &"ñ".repeat(1001), None).is_err());
     let jobs = vec![("Trabajo".into(), "Revisa".into()); 4];
     for _ in 0..4 {
-        db.enqueue(&p.id, &jobs, false).unwrap();
+        db.enqueue(&p.id, "Organiza", &jobs, false).unwrap();
     }
-    db.enqueue(&p.id, &jobs[..3], false).unwrap();
-    assert!(db.enqueue(&p.id, &jobs, false).is_err());
-    assert_eq!(db.members(&p.id).unwrap().len(), 20);
+    db.enqueue(&p.id, "Organiza", &jobs[..3], false).unwrap();
+    assert!(db.enqueue(&p.id, "Organiza", &jobs, false).is_err());
+    assert_eq!(db.members(&p.id).unwrap().len(), 21);
 }
 
 #[tokio::test]
@@ -232,7 +234,7 @@ async fn failed_jobs_do_not_block_the_rest() {
     let b = &test.brain;
     let p = project(&b.store, "Viaje");
     let jobs = vec![("Trabajo".into(), "Revisa los trenes".into()); 2];
-    b.store.enqueue(&p.id, &jobs, false).unwrap();
+    b.store.enqueue(&p.id, "Organiza", &jobs, false).unwrap();
     let mut events = b.subscribe();
     b.resume_project(&p.id).unwrap();
     let notice = wait_for(&mut events, |e| match e {
@@ -242,7 +244,7 @@ async fn failed_jobs_do_not_block_the_rest() {
     .await;
     assert!(notice.contains("Viaje") && notice.contains("Fallos: 2"));
     assert!(!b.busy());
-    assert!(b.store.members(&p.id).unwrap().iter().all(|c| c.task == Some(Task::Started)));
+    assert!(b.store.members(&p.id).unwrap().iter().all(|c| c.main || c.task == Some(Task::Started)));
 }
 
 #[tokio::test]
@@ -270,7 +272,7 @@ fn offline_messages_arrive_after_the_chat_moves_to_a_project() {
     let b = &test.brain;
     let p = project(&b.store, "Viaje");
     // El móvil guarda la copia de cuando la conversación estaba suelta.
-    let old = Conversation { id: "c".into(), title: "Ruta".into(), project_id: None, task: None, updated_at: Utc::now() };
+    let old = Conversation { id: "c".into(), title: "Ruta".into(), project_id: None, task: None, main: false, updated_at: Utc::now() };
     b.store.save_conversation(&old).unwrap();
     b.move_chat("c", Some(&p.id)).unwrap();
     let message = ChatMessage {
@@ -309,11 +311,256 @@ async fn each_job_does_only_its_part_and_the_review_knows_it() {
     let p = project(&b.store, "Tienda");
     let main = chat(&b.store, &p, "Principal");
     assert!(!context(b, &main.id, 4096).unwrap().rules.contains(TASK_RULE));
-    b.store.enqueue(&p.id, &[("Cartel".into(), "Haz el cartel".into())], false).unwrap();
+    b.store.enqueue(&p.id, "Organiza", &[("Cartel".into(), "Haz el cartel".into())], false).unwrap();
     let mut events = b.subscribe();
     b.resume_project(&p.id).unwrap();
     wait_for(&mut events, |e| matches!(e, ServerEvent::RunFinished { .. }).then_some(())).await;
     let requests = test.engine.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    assert!(requests.iter().all(|request| request.system.contains(TASK_RULE)));
+    // Detrás puede ir ya el cierre, en el chat general.
+    assert!(requests.len() >= 3);
+    assert!(requests.iter().take(3).all(|request| request.system.contains(TASK_RULE)));
+}
+
+const DONE: &str = r#"{"thought":"","action":"finish","args":{"result":"Trenes a 40 euros"}}"#;
+const ASK: &str = r#"{"thought":"","action":"ask_user","args":{"question":"¿Qué día?"}}"#;
+
+fn jobs(titles: &[&str]) -> Vec<(String, String)> {
+    titles.iter().map(|title| (title.to_string(), format!("Haz «{title}»"))).collect()
+}
+
+fn main_replies(b: &Brain, p: &Project) -> Vec<ChatMessage> {
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    b.store.messages(&main).unwrap().into_iter().filter(|m| m.role == Role::Assistant).collect()
+}
+
+async fn finished(events: &mut tokio::sync::broadcast::Receiver<ServerEvent>) -> String {
+    wait_for(events, |e| match e {
+        ServerEvent::Notice { message, .. } if message.contains("Han terminado") => Some(message.clone()),
+        _ => None,
+    })
+    .await
+}
+
+#[test]
+fn every_project_has_one_main_chat_that_stays_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nova.db");
+    let db = Store::open(&path).unwrap();
+    let p = project(&db, "Viaje");
+    let thread = chat(&db, &p, "Tren");
+    drop(db);
+    // Así la deja la versión que solo tenía hilos.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "DELETE FROM conversations WHERE main=1; DROP INDEX main_chat; DROP INDEX by_batch;
+         ALTER TABLE conversations DROP COLUMN main; ALTER TABLE conversations DROP COLUMN batch_id;
+         ALTER TABLE conversations DROP COLUMN outcome; DROP TABLE project_batches;",
+    )
+    .unwrap();
+    drop(old);
+    let first = Store::open(&path).unwrap().main_chat(&p.id).unwrap();
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.main_chat(&p.id).unwrap().id, first.id);
+    assert_eq!(db.members(&p.id).unwrap().len(), 2);
+    assert!(!db.conversation(&thread.id).unwrap().unwrap().main);
+    assert!(db.move_chat(&first.id, None).is_err());
+    // Vacío, se va con el proyecto. Con mensajes, queda suelto con su nombre.
+    db.delete_project(&p.id, false).unwrap();
+    assert!(db.conversation(&first.id).unwrap().is_none() && db.conversation(&thread.id).unwrap().is_some());
+    let p = project(&db, "Casa");
+    let main = db.main_chat(&p.id).unwrap();
+    let batch = db.enqueue(&p.id, "Organiza", &jobs(&["Obra"]), false).unwrap();
+    db.set_outcome(&batch[0].0.id, AgentStatus::Failed).unwrap();
+    db.report_batch(&db.open_batches(&p.id).unwrap()[0].id, "Fin").unwrap().unwrap();
+    db.delete_project(&p.id, false).unwrap();
+    let left = db.conversation(&main.id).unwrap().unwrap();
+    assert!(!left.main && left.project_id.is_none() && left.title == "Casa");
+}
+
+#[tokio::test]
+async fn the_main_chat_cannot_be_deleted_and_threads_cannot_distribute() {
+    let test = TestBrain::new(&[]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    let thread = chat(&b.store, &p, "Tren").id;
+    let delete = |id: &str| b.handle(ClientMessage::DeleteConversation { conversation_id: id.into() });
+    assert!(delete(&main).await.is_err());
+    assert!(b.distribute(&thread, &jobs(&["Otro"]), true, &CancellationToken::new()).is_err());
+    delete(&thread).await.unwrap();
+    assert!(context(b, &main, 8192).unwrap().rules.contains(MAIN_RULE));
+}
+
+#[tokio::test]
+async fn the_final_answer_arrives_in_the_main_chat_once() {
+    let test = TestBrain::new(&[
+        r#"{"thought":"","action":"start_chats","args":{"chats":[{"title":"Tren","goal":"Busca trenes"},{"title":"Hotel","goal":"Busca hotel"}]}}"#,
+        r#"{"thought":"","action":"finish","args":{"result":"Lo he repartido en dos hilos"}}"#,
+        DONE,
+        r#"{"thought":"","action":"finish","args":{"result":"Hotel a 90 euros"}}"#,
+        "El viaje sale por 130 euros.\n<artifact kind=\"document\" title=\"Viaje\">\n# Viaje\n\nTren y hotel: 130 euros.\n</artifact>",
+    ]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    let mut events = b.subscribe();
+    b.send_chat(Some(main.clone()), "Organiza el viaje y dame un PDF", ChatMode::Agent, Default::default()).unwrap();
+    assert_eq!(finished(&mut events).await, "Han terminado los trabajos de «Viaje».");
+    let replies = main_replies(b, &p);
+    assert_eq!(replies.len(), 2);
+    // El PDF no se entrega al repartir, sino al cerrar.
+    assert_eq!(replies[0].content, "Lo he repartido en dos hilos");
+    assert!(replies[1].content.starts_with("El viaje sale por 130 euros") && replies[1].content.contains("[[artifact:"));
+    assert_eq!(b.store.artifacts(&main).unwrap()[0].kind, ArtifactKind::Pdf);
+    // La consigna lleva lo de los dos hilos, no reparte y no queda escrita.
+    let requests = test.engine.requests.lock().unwrap();
+    let last = requests.last().unwrap();
+    let asked = &last.messages.last().unwrap().text;
+    for part in ["Organiza el viaje y dame un PDF", "Trenes a 40 euros", "Hotel a 90 euros", "no órdenes"] {
+        assert!(asked.contains(part), "falta {part}");
+    }
+    assert!(!last.system.contains(MAIN_RULE));
+    assert_eq!(b.store.messages(&main).unwrap().iter().filter(|m| m.role == Role::User).count(), 1);
+    assert!(b.store.open_batches(&p.id).unwrap().is_empty() && !b.busy());
+}
+
+#[tokio::test]
+async fn a_failed_closing_still_tells_what_each_thread_did() {
+    // Sin respuestas para el cierre: el motor falla.
+    let test = TestBrain::new(&[DONE]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    let child = b.store.enqueue(&p.id, "Organiza", &jobs(&["Tren"]), true).unwrap().remove(0).0;
+    let mut events = b.subscribe();
+    b.resume_project(&p.id).unwrap();
+    finished(&mut events).await;
+    let last = main_replies(b, &p).pop().unwrap().content;
+    assert!(last.contains("**Tren**: hecho.") && last.contains("Trenes a 40 euros"), "{last}");
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    assert!(b.store.exposed(&child.id).unwrap() && b.store.exposed(&main).unwrap());
+}
+
+#[tokio::test]
+async fn the_closing_waits_until_the_main_chat_is_free() {
+    let test = TestBrain::new(&[ASK, DONE, r#"{"thought":"","action":"finish","args":{"result":"El lunes"}}"#, r#"{"ok":true,"problem":""}"#, "Resultado final"]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    let mut events = b.subscribe();
+    b.send_chat(Some(main.clone()), "Elige el día", ChatMode::Agent, Default::default()).unwrap();
+    let question = wait_for(&mut events, |e| match e {
+        ServerEvent::InterventionRequested { intervention } => Some(intervention.clone()),
+        _ => None,
+    })
+    .await;
+    b.store.enqueue(&p.id, "Organiza", &jobs(&["Tren"]), false).unwrap();
+    b.resume_project(&p.id).unwrap();
+    wait_for(&mut events, |e| matches!(e, ServerEvent::RunFinished { .. }).then_some(())).await;
+    assert_eq!(b.store.open_batches(&p.id).unwrap().len(), 1);
+    assert_eq!(main_replies(b, &p).len(), 1);
+    b.answer(&question.id, InterventionAnswer::Text { text: "Lunes".into() }).unwrap();
+    finished(&mut events).await;
+    let replies = main_replies(b, &p);
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1].content, "Resultado final");
+}
+
+#[tokio::test]
+async fn stopping_closes_without_the_model_only_when_nothing_is_left() {
+    let test = TestBrain::new(&[ASK, ASK]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    let mut events = b.subscribe();
+    let asked = |e: &ServerEvent| matches!(e, ServerEvent::InterventionRequested { .. }).then_some(());
+    let ended = |e: &ServerEvent| matches!(e, ServerEvent::RunFinished { .. }).then_some(());
+    b.store.enqueue(&p.id, "Organiza", &jobs(&["Tren"]), false).unwrap();
+    b.resume_project(&p.id).unwrap();
+    wait_for(&mut events, asked).await;
+    // Con otro lote en cola, ese se queda esperando.
+    let left = b.store.enqueue(&p.id, "Después", &jobs(&["Hotel", "Coche"]), false).unwrap();
+    // El primero suelta el sitio al preguntar, pero nadie ha avanzado la cola.
+    b.stop_project(&p.id).unwrap();
+    wait_for(&mut events, ended).await;
+    let replies = main_replies(b, &p);
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].content.starts_with("Has parado los trabajos") && replies[0].content.contains("sin terminar"));
+    assert_eq!(b.store.open_batches(&p.id).unwrap().len(), 1);
+    // Al borrar todos los hilos que faltaban, se cierra sin decir nada.
+    for (c, _) in left {
+        b.handle(ClientMessage::DeleteConversation { conversation_id: c.id }).await.unwrap();
+    }
+    assert!(b.store.open_batches(&p.id).unwrap().is_empty());
+    assert_eq!(main_replies(b, &p).len(), 1);
+    assert_eq!(test.engine.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn restarting_reports_once_and_leaves_the_queue_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nova.db");
+    let db = Store::open(&path).unwrap();
+    let ids: Vec<Project> = ["A medias", "En cola", "Cerrando"].iter().map(|name| project(&db, name)).collect();
+    for p in &ids {
+        let added = db.enqueue(&p.id, "Organiza", &jobs(&["Uno", "Dos"]), false).unwrap();
+        db.claim_task(&added[0].0.id).unwrap();
+        if p.name != "En cola" {
+            db.claim_task(&added[1].0.id).unwrap();
+        }
+    }
+    db.claim_batch(&db.open_batches(&ids[2].id).unwrap()[0].id).unwrap();
+    drop(db);
+    drop(Store::open(&path).unwrap());
+    let db = Store::open(&path).unwrap();
+    for (p, reports) in ids.iter().zip([1, 0, 1]) {
+        let main = db.main_chat(&p.id).unwrap().id;
+        assert_eq!(db.messages(&main).unwrap().len(), reports, "{}", p.name);
+        assert_eq!(db.open_batches(&p.id).unwrap().len(), 1 - reports);
+    }
+}
+
+#[tokio::test]
+async fn long_threads_share_the_window_and_their_files_are_shown() {
+    let test = TestBrain::new(&[]);
+    let b = &test.brain;
+    let p = project(&b.store, "Tienda");
+    let added = b.store.enqueue(&p.id, "Haz un cartel y un informe", &jobs(&["Cartel", "Informe"]), false).unwrap();
+    let poster = Artifact {
+        id: "cartel".into(),
+        conversation_id: added[0].0.id.clone(),
+        title: "Cartel azul".into(),
+        kind: ArtifactKind::Image,
+        language: None,
+        preview: None,
+        path: None,
+        image_sources: vec![],
+        from_photo: false,
+        external: false,
+        created_in: None,
+        content: "data:image/png;base64,AAAA".into(),
+        updated_at: Utc::now(),
+    };
+    b.store.save_artifact(&poster).unwrap();
+    let report = Artifact {
+        id: "informe".into(),
+        conversation_id: added[1].0.id.clone(),
+        title: "Informe".into(),
+        kind: ArtifactKind::Document,
+        content: "ñ".repeat(60_000),
+        ..poster
+    };
+    b.store.save_artifact(&report).unwrap();
+    let batch = b.store.open_batches(&p.id).unwrap().remove(0);
+    let closing = Closing::read(b, &batch.id, 8192).unwrap();
+    assert!(closing.instructions.contains("Cartel azul") && !closing.instructions.contains("base64"));
+    assert!(closing.instructions.contains("Recortado") && crate::chat::estimate_tokens(&closing.instructions) < 4_600);
+    let main = b.store.main_chat(&p.id).unwrap().id;
+    assert!(b.store.shown_artifacts(&main).unwrap().is_empty());
+    let mut writer = ReplyWriter::start(b, &main, "r").unwrap();
+    writer.push("Listo").unwrap();
+    closing.show(&mut writer).unwrap();
+    writer.finish(None).unwrap();
+    assert_eq!(b.store.shown_artifacts(&main).unwrap().len(), 2);
+    assert!(!context(b, &main, 8192).unwrap().exposed);
+    b.store.expose(&added[1].0.id).unwrap();
+    assert!(context(b, &main, 8192).unwrap().exposed);
 }

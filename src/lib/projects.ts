@@ -24,13 +24,19 @@ export function chatStatus(brain: BrainState, chat: Conversation): Status | unde
 }
 
 export function projectSummary(brain: BrainState, id: string) {
-  const chats = brain.conversations.filter((c) => c.project_id === id)
+  const all = brain.conversations.filter((c) => c.project_id === id)
     .map((chat) => ({ chat, status: chatStatus(brain, chat) }));
-  const has = (value: Status) => chats.some(({ status }) => status === value);
+  const has = (value: Status) => all.some(({ status }) => status === value);
   return {
-    chats,
+    threads: all.filter(({ chat }) => !chat.main),
     status: priority.find(has),
     active: has("Trabajando") || has("Te espera"),
     queued: has("Sin empezar"),
   };
 }
+
+export const mainChat = (brain: BrainState, project: string | null) =>
+  project ? brain.conversations.find((c) => c.project_id === project && c.main) : undefined;
+
+/** Proyectos con chat general. */
+export const PROJECTS_PROTOCOL = 7;

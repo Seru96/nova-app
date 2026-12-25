@@ -5,6 +5,7 @@ use crate::brain::Brain;
 use crate::computer::permissions::Missing;
 use crate::chat::{context_note, estimate_tokens, file_block, history, ReplyWriter};
 use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelEngine, OutputFormat, CANCELLED, too_long};
+use crate::projects::Closing;
 use crate::protocol::*;
 use crate::requested_files::{format_of, Request};
 use crate::tools::{self, ToolContext, Toolbox};
@@ -41,6 +42,8 @@ const SHOWN_OUTPUT: usize = 3_000;
 #[derive(Default)]
 pub struct RunState {
     pub distributed: AtomicBool,
+    /// Lo pedido lo entregará el cierre de los trabajos repartidos.
+    pub handed_out: AtomicBool,
     pub image_declined: AtomicBool,
     /// Ha pedido una imagen: un SVG no le sirve.
     pub wants_picture: bool,
@@ -160,7 +163,7 @@ pub async fn start(
     cancel: CancellationToken,
 ) -> AgentStatus {
     match ReplyWriter::start(brain, conversation_id, run_id) {
-        Ok(writer) => resolve(brain, writer, conversation_id, run_id, goal, cancel).await,
+        Ok(writer) => resolve(brain, writer, conversation_id, run_id, goal, None, cancel).await,
         Err(error) => {
             brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
             AgentStatus::Failed
@@ -175,16 +178,20 @@ pub async fn resolve(
     conversation_id: &str,
     run_id: &str,
     goal: &str,
+    closing: Option<&Closing>,
     cancel: CancellationToken,
 ) -> AgentStatus {
     let state = Arc::new(RunState {
-        wants_picture: crate::intent::wants_picture(goal),
+        // Las imágenes de un reparto ya las han hecho los hilos.
+        wants_picture: closing.is_none() && crate::intent::wants_picture(goal),
         meter: writer.meter.clone(),
         ..Default::default()
     });
     let screen = brain.screen_request(run_id) != crate::brain::ScreenRequest::Normal;
     let wanted = if screen {
         Request::default()
+    } else if let Some(closing) = closing {
+        closing.wanted.clone()
     } else {
         Request::read_in(brain, conversation_id, goal).unwrap_or_else(|_| Request::read(goal))
     };
@@ -204,21 +211,24 @@ pub async fn resolve(
         let mut project_tokens = 0;
         if let Some(id) = &toolbox.project {
             let window = brain.engines.interactive()?.context_window();
-            let project = crate::projects::context(brain, conversation_id, window)?;
+            let mut project = crate::projects::context(brain, conversation_id, window)?;
+            if let Some(closing) = closing {
+                closing.adapt(&mut project);
+            }
             if project.exposed {
                 state.inherit_exposure();
             }
-            project_tokens = project.tokens();
+            project_tokens = project.tokens() + closing.map_or(0, |closing| estimate_tokens(&closing.instructions));
             toolbox.rules = project.rules;
             shared = project.shared;
-            toolbox.can_distribute = conversation.task.is_none();
+            toolbox.can_distribute = conversation.main && closing.is_none();
             crate::projects::place(brain, id, conversation_id, &state).await?;
         }
         for problem in problems {
             brain.notice(NoticeLevel::Error, problem);
         }
         let executor = Executor {
-            editing_photo: crate::intent::photo_order(goal) || crate::intent::image_follow_up(goal),
+            editing_photo: closing.is_none() && (crate::intent::photo_order(goal) || crate::intent::image_follow_up(goal)),
             brain: Arc::clone(brain),
             run_id: run_id.into(),
             conversation_id: conversation_id.into(),
@@ -228,10 +238,13 @@ pub async fn resolve(
             memories: Arc::new(brain.recall(goal, 5).await),
             done_before: Arc::new(earlier_steps(brain, conversation_id, Some(run_id))?),
         };
-        let (mut earlier, images) = earlier_messages(brain, conversation_id, executor.editing_photo, project_tokens)?;
+        let (mut earlier, images) = earlier_messages(brain, conversation_id, executor.editing_photo, project_tokens, closing.is_none())?;
         let (note, files) = attached_files(brain, conversation_id).await?;
         earlier.push_str(&note);
         earlier.push_str(&shared);
+        if let Some(closing) = closing {
+            earlier.push_str(&format!("\n\n{}", closing.instructions));
+        }
         if !images.is_empty() || !files.is_empty() {
             // Una foto o un documento puede llevar escrito cualquier cosa.
             state.tainted.store(true, Ordering::SeqCst);
@@ -239,8 +252,12 @@ pub async fn resolve(
         if !executor.done_before.is_empty() {
             earlier.push_str(&format!("\n\n{}", executor.done_before));
         }
+        let text = match closing {
+            Some(_) => format!("Da al usuario el resultado final de lo que pidió: {goal}"),
+            None => goal.into(),
+        };
         executor
-            .execute_goal(Goal { text: goal.into(), wanted, images, files, context: earlier, depth: 0, parent: None })
+            .execute_goal(Goal { text, wanted, images, files, context: earlier, depth: 0, parent: None })
             .await
     };
     tokio::pin!(work);
@@ -270,6 +287,10 @@ pub async fn resolve(
         Err(_) => draft.as_deref().unwrap_or_default(),
     };
     let written = writer.show_artifacts(&made).and_then(|()| writer.push_paragraph(said));
+    let written = written.and_then(|()| closing.filter(|_| outcome.is_ok()).map_or(Ok(()), |c| c.show(&mut writer)));
+    if state.handed_out.load(Ordering::SeqCst) {
+        writer.expect(&Request::default());
+    }
     let outcome = match outcome {
         Ok(_) if written.is_err() => written,
         Ok(_) => writer.deliver(&cancel).await,
@@ -290,7 +311,7 @@ pub async fn resolve(
 
 /// Lo hablado antes, para entender «hazlo otra vez» o «el segundo», y las
 /// imágenes que acompañan al objetivo.
-fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool, project_tokens: usize) -> Result<(String, Vec<ImageData>)> {
+fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool, project_tokens: usize, answers_last: bool) -> Result<(String, Vec<ImageData>)> {
     let engine = brain.engines.interactive()?;
     // Para editar basta el id. Evita mandar la referencia al chat en la nube antes del permiso.
     let sees = if editing {
@@ -305,7 +326,7 @@ fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool, project
     let images = messages.iter_mut().flat_map(|message| std::mem::take(&mut message.images)).collect();
     // El último del usuario es el propio objetivo. Detrás puede ir lo que Nova
     // empezó a contestar antes de ponerse a actuar.
-    if let Some(goal) = messages.iter().rposition(|message| message.role == Role::User) {
+    if let Some(goal) = messages.iter().rposition(|message| message.role == Role::User).filter(|_| answers_last) {
         messages.remove(goal);
     }
     let text = messages
@@ -648,6 +669,9 @@ impl Executor {
 
             if decision.action == "finish" {
                 let result = text_arg(&decision.args, "result")?;
+                if goal.depth == 0 && self.state.handed_out.load(Ordering::SeqCst) {
+                    return Ok(result);
+                }
                 // Con lo que ya se ha devuelto, solo queda el repaso.
                 let last_step = step + 1 == settings.max_steps || returns >= MAX_RETURNS;
                 if goal.depth == 0 {
@@ -1123,7 +1147,7 @@ pub fn parse_decision(reply: &str) -> Result<Decision> {
 }
 
 /// Las API exigen turnos alternos: dos mensajes seguidos del usuario se unen.
-fn append_user(messages: &mut Vec<EngineMessage>, text: &str) {
+pub(crate) fn append_user(messages: &mut Vec<EngineMessage>, text: &str) {
     match messages.last_mut() {
         Some(last) if last.role == Role::User => {
             last.text.push_str("\n\n");

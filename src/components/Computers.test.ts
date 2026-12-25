@@ -3,6 +3,7 @@ import { computerRows } from "./Computers";
 import { api } from "../lib/api";
 import { neverSent } from "../lib/device";
 import type { ComputerProfile, ConnectionState } from "../lib/protocol";
+import { emptyBrain } from "../lib/state";
 import { useStore } from "../store";
 
 const profile: ComputerProfile = {
@@ -45,7 +46,7 @@ test("cambiar de equipo descarta la cola y vuelve a sincronizar incluso entre do
   const here = { id: "aquí", title: "", updated_at: "", on_device: true };
   useStore.setState({
     brain: { ...useStore.getState().brain, nodeName: "Mac", conversations: [here, { ...here, id: "allí", on_device: false }] },
-    view: "project", projectId: "viaje",
+    view: "projects", projectId: "viaje",
     conversationId: "allí", artifactId: "archivo", highlightedAlert: "aviso",
   });
   handlers.get("nova-event")!({ payload: { type: "conversation_upserted", conversation: { ...here, id: "tarde" } } });
@@ -89,7 +90,10 @@ test("cambiar de equipo descarta la cola y vuelve a sincronizar incluso entre do
   expect(await useStore.getState().sendChat("Ruta")).toBe(false);
   expect(remote).toHaveBeenCalledWith(expect.objectContaining({ project_id: "viaje", text: "Ruta" }));
   expect(local).not.toHaveBeenCalled();
+  const main = { id: "general", project_id: "viaje", title: "Chat general", updated_at: "", main: true };
+  useStore.setState(({ brain }) => ({ brain: { ...brain, conversations: [main] } }));
   useStore.getState().openProject("viaje");
+  expect(useStore.getState().conversationId).toBe("general");
   handlers.get("nova-event")!({ payload: { type: "project_deleted", project_id: "viaje" } });
   flush();
   expect(useStore.getState()).toMatchObject({ view: "projects", projectId: null });
@@ -98,4 +102,20 @@ test("cambiar de equipo descarta la cola y vuelve a sincronizar incluso entre do
   stop();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+test("abre cada proyecto en su chat general, salvo si el ordenador es de antes", async () => {
+  const at = "2026-12-25T00:00:00Z";
+  const project = (id: string) => ({ id, name: id, goal: "", instructions: "", created_at: at, updated_at: at });
+  const main = { id: "general", project_id: "nuevo", title: "Chat general", updated_at: at, main: true };
+  const detail = vi.spyOn(api, "conversation").mockResolvedValue({ conversation: main, messages: [], artifacts: [], nodes: [] });
+  useStore.setState({
+    device: null, view: "settings", conversationId: null, projectId: null, projectPanel: true,
+    brain: { ...emptyBrain, projects: [project("nuevo"), project("viejo")], conversations: [main, { ...main, id: "hilo", main: false }] },
+  });
+  useStore.getState().openProject("nuevo");
+  expect(useStore.getState()).toMatchObject({ view: "chat", conversationId: "general", projectId: "nuevo", projectPanel: false });
+  expect(detail).toHaveBeenCalledWith("general");
+  useStore.getState().openProject("viejo");
+  expect(useStore.getState().view).toBe("projects");
 });

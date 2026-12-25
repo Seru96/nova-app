@@ -36,8 +36,17 @@ struct Run {
     waiting: usize,
     /// Ya tiene respuesta y espera sitio para seguir.
     returning: bool,
+    /// El lote cuyo resultado se está escribiendo en el chat general.
+    closing: Option<String>,
     conversation_id: String,
     cancel: CancellationToken,
+}
+
+/// Un objetivo que lanza la cola de un proyecto.
+struct Share {
+    project: String,
+    /// El lote que se cierra. Sin él, es un trabajo repartido.
+    closing: Option<String>,
 }
 
 struct Pending {
@@ -280,7 +289,7 @@ impl Brain {
         let follow_up = crate::intent::image_follow_up(text)
             && conversation_id
                 .as_deref()
-                .map(|id| self.store.artifacts(id))
+                .map(|id| self.store.shown_artifacts(id))
                 .transpose()?
                 .is_some_and(|items| items.iter().any(crate::images::generated));
         let act = screen != ScreenRequest::Normal || without_vision
@@ -292,7 +301,7 @@ impl Brain {
         let now = Utc::now();
         let mut conversation = match &conversation_id {
             Some(id) => self.store.conversation(id)?.context("Esa conversación ya no existe.")?,
-            None => Conversation { project_id, task: None, id: new_id(), title: chat::title_from(&attachments.title(text)), updated_at: now },
+            None => Conversation { project_id, task: None, main: false, id: new_id(), title: chat::title_from(&attachments.title(text)), updated_at: now },
         };
         if self.runs.lock().unwrap().values().any(|run| run.conversation_id == conversation.id) {
             bail!("Nova sigue con el mensaje anterior. Espera a que termine o párala.");
@@ -327,12 +336,13 @@ impl Brain {
         Ok(conversation.id)
     }
 
-    fn launch(self: &Arc<Self>, conversation: &Conversation, goal: String, act: bool, batch: Option<String>, screen: ScreenRequest, simulation: bool) {
+    fn launch(self: &Arc<Self>, conversation: &Conversation, goal: String, act: bool, share: Option<Share>, screen: ScreenRequest, simulation: bool) {
+        let (batch, closing) = share.map_or((None, None), |share| (Some(share.project), share.closing));
         let run_id = new_id();
         let cancel = CancellationToken::new();
         self.runs.lock().unwrap().insert(
             run_id.clone(),
-            Run { screen, simulation, batch, waiting: 0, returning: false, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
+            Run { screen, simulation, batch, closing: closing.clone(), waiting: 0, returning: false, conversation_id: conversation.id.clone(), cancel: cancel.clone() },
         );
         let (brain, conversation_id) = (Arc::clone(self), conversation.id.clone());
         tokio::spawn(async move {
@@ -348,10 +358,12 @@ impl Brain {
                             return AgentStatus::Failed;
                         }
                     }
-                    if act {
+                    if let Some(batch) = closing {
+                        crate::projects::close(&brain, &conversation_id, &run_id, &batch, cancel).await
+                    } else if act {
                         agent_loop::start(&brain, &conversation_id, &run_id, &goal, cancel).await
                     } else {
-                        chat::reply(&brain, &conversation_id, &run_id, &goal, cancel).await
+                        chat::reply(&brain, &conversation_id, &run_id, &goal, None, cancel).await
                     }
                 })
             };
@@ -383,7 +395,7 @@ impl Brain {
 
     pub fn cancel_all(&self) {
         let mut queue = self.queue.lock().unwrap();
-        queue.batches.clear();
+        queue.clear();
         for run in self.runs.lock().unwrap().values() {
             run.cancel.cancel();
         }
@@ -402,13 +414,17 @@ impl Brain {
         !self.runs.lock().unwrap().is_empty()
     }
 
-    fn delete_conversation(&self, id: &str) -> Result<()> {
-        let _guard = self.queue.lock().unwrap();
+    fn delete_conversation(self: &Arc<Self>, id: &str) -> Result<()> {
+        let mut queue = self.queue.lock().unwrap();
         if self.runs.lock().unwrap().values().any(|run| run.conversation_id == id) {
             bail!("Para el trabajo en curso antes de borrar la conversación.");
         }
+        if self.store.conversation(id)?.is_some_and(|c| c.main) {
+            bail!("El chat general se borra con su proyecto.");
+        }
         self.store.delete_conversation(id)?;
         self.emit(ServerEvent::ConversationDeleted { conversation_id: id.into() });
+        self.advance(&mut queue);
         Ok(())
     }
 
@@ -432,7 +448,7 @@ impl Brain {
         let pictures = pictures.collect::<Result<Vec<_>>>()?;
         let merged = match self.store.conversation(&conversation.id)? {
             Some(known) => Conversation { updated_at: known.updated_at.max(conversation.updated_at), ..known },
-            None => Conversation { project_id: None, task: None, ..conversation },
+            None => Conversation { project_id: None, task: None, main: false, ..conversation },
         };
         self.store.save_conversation(&merged)?;
         for picture in pictures {

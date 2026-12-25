@@ -70,7 +70,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           const { active, status } = projectSummary(brain, p.id);
           return (
             <li key={p.id}>
-              <Item active={projectId === p.id && (view === "project" || view === "chat")} onClick={go(() => openProject(p.id))}>
+              <Item active={projectId === p.id && view === "chat"} onClick={go(() => openProject(p.id))}>
                 <Temple size={16} className="shrink-0 text-soft" aria-hidden />
                 <span className="truncate">{p.name}</span>
                 {active && <span className="ml-auto size-2 shrink-0 rounded-full bg-fill"><span className="sr-only">{status}</span></span>}
