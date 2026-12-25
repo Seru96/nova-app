@@ -60,7 +60,8 @@ fn role(kind: UIA_CONTROLTYPE_ID) -> Role {
         UIA_ButtonControlTypeId => Role::Button,
         UIA_EditControlTypeId | UIA_ComboBoxControlTypeId => Role::Field,
         UIA_HyperlinkControlTypeId => Role::Link,
-        UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId => Role::Check,
+        UIA_CheckBoxControlTypeId => Role::Check,
+        UIA_RadioButtonControlTypeId => Role::Radio,
         UIA_MenuItemControlTypeId
         | UIA_ListItemControlTypeId
         | UIA_TabItemControlTypeId
@@ -172,7 +173,7 @@ pub(super) fn read(job: &Read, id: Id) -> Result<()> {
                         area,
                         enabled: e.CachedIsEnabled()?.as_bool(),
                         password: password.unwrap_or(true),
-                        own: false,
+                        ..Default::default()
                     });
                 }
             }

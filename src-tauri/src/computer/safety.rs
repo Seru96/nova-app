@@ -53,6 +53,17 @@ const RULES: &[Rule] = &[
 const PASSWORD_TERMS: &[&str] =
     &["contrasena", "password", "passcode", "clave", "pin", "cvv", "cvc", "codigo de seguridad", "2fa", "otp"];
 
+const CARD_TERMS: &[&str] = &[
+    "numero de tarjeta", "numero de la tarjeta", "tarjeta de credito", "tarjeta de debito", "card number", "credit card",
+    "debit card", "security code", "iban",
+];
+
+/// Un campo para los datos de una tarjeta o de una cuenta.
+pub(super) fn is_card(name: &str) -> bool {
+    let name = fold(name);
+    CARD_TERMS.iter().any(|term| has_word(&name, term))
+}
+
 /// Combinaciones que nunca se pulsan: sacan de la sesión o apagan el equipo.
 const DENIED_KEYS: &[&str] = &["ctrl+alt+delete", "meta+l", "ctrl+meta+q", "meta+shift+q", "alt+meta+escape"];
 
@@ -104,7 +115,8 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 pub(super) fn judge_target(target: &str) -> Verdict {
-    let target = fold(target);
+    // «Postal» no publica nada: es el código que piden las tiendas.
+    let target = fold(target).replace("postal", "");
     RULES
         .iter()
         .find(|rule| rule.stems.iter().any(|stem| has_stem(&target, stem)))
@@ -139,7 +151,12 @@ pub fn normalize_keys(keys: &str) -> String {
 
 pub fn judge(action: &Action) -> Verdict {
     match action {
-        Action::Look { .. } | Action::Scroll { .. } | Action::Wait { .. } | Action::Move { .. } => Verdict::Allow,
+        Action::Look { .. }
+        | Action::More
+        | Action::Find { .. }
+        | Action::Scroll { .. }
+        | Action::Wait { .. }
+        | Action::Move { .. } => Verdict::Allow,
         Action::Click { target, .. } | Action::DoubleClick { target, .. } => judge_target(target),
         // Un clic derecho solo abre un menú; lo que se elija después se juzga.
         Action::RightClick { .. } => Verdict::Allow,
@@ -148,6 +165,9 @@ pub fn judge(action: &Action) -> Verdict {
             let place = fold(target).replace("palabra clave", "").replace("palabras clave", "");
             if PASSWORD_TERMS.iter().any(|term| has_word(&place, term)) {
                 return Verdict::Deny("Nova no escribe contraseñas ni códigos: hazlo tú");
+            }
+            if is_card(target) {
+                return Verdict::Deny("Nova no escribe datos de tarjetas ni de cuentas: hazlo tú");
             }
             if text.contains('\n') {
                 return Verdict::Confirm("El texto incluye Intro y puede enviarse al escribirlo");

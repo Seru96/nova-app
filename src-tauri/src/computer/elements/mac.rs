@@ -1,9 +1,13 @@
 // Adaptado de DeskDive (MIT), 2320d68f77058261735b6211170a01c660d8c362.
 use super::*;
 use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication};
-use objc2_application_services::{AXError, AXUIElement as Ax, AXValue, AXValueType};
-use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize, Type};
-use std::ptr::NonNull;
+use objc2_application_services::{AXCopyMultipleAttributeOptions, AXError, AXUIElement as Ax, AXValue, AXValueType};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize, Type, CFURL,
+};
+use std::{collections::HashMap, ptr::NonNull, rc::Rc,
+    sync::{LazyLock, MutexGuard},
+};
 
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
@@ -65,6 +69,8 @@ fn timeout(e: &Ax) -> Result<()> {
     }
     Ok(())
 }
+type Held = CFRetained<Ax>;
+
 fn copy(e: &Ax, key: &str) -> std::result::Result<CFRetained<CFType>, AXError> {
     let mut ptr = std::ptr::null();
     // Copy entrega una referencia propia. CFRetained la libera incluso al salir por error.
@@ -75,32 +81,8 @@ fn copy(e: &Ax, key: &str) -> std::result::Result<CFRetained<CFType>, AXError> {
     let ptr = NonNull::new(ptr.cast_mut()).ok_or(AXError::NoValue)?;
     Ok(unsafe { CFRetained::from_raw(ptr) })
 }
-fn string(e: &Ax, key: &str) -> Option<String> {
-    let s = copy(e, key).ok()?.downcast::<CFString>().ok()?.to_string();
-    (!s.is_empty()).then_some(s)
-}
-fn flag(e: &Ax, key: &str) -> Option<bool> {
-    Some(copy(e, key).ok()?.downcast_ref::<CFBoolean>()?.as_bool())
-}
-fn area(e: &Ax) -> Option<Area> {
-    let pos = copy(e, "AXPosition").ok()?.downcast::<AXValue>().ok()?;
-    let size = copy(e, "AXSize").ok()?.downcast::<AXValue>().ok()?;
-    let mut p = CGPoint::default();
-    let mut s = CGSize::default();
-    // AXValue solo escribe si coincide el tipo con el búfer de salida.
-    unsafe {
-        if !pos.value(AXValueType::CGPoint, NonNull::from(&mut p).cast())
-            || !size.value(AXValueType::CGSize, NonNull::from(&mut s).cast())
-        {
-            return None;
-        }
-    }
-    Some(Area {
-        x: p.x.round() as i32,
-        y: p.y.round() as i32,
-        width: s.width.round() as u32,
-        height: s.height.round() as u32,
-    })
+fn related(e: &Ax, key: &str) -> Option<Held> {
+    copy(e, key).ok()?.downcast::<Ax>().ok()
 }
 fn enable(app: &Ax, pid: u32) {
     let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32) else { return };
@@ -124,18 +106,416 @@ fn enable(app: &Ax, pid: u32) {
     }
 }
 
-fn children(e: &Ax, stack: &mut Vec<CFRetained<Ax>>) {
-    let Ok(value) = copy(e, "AXVisibleChildren").or_else(|_| copy(e, "AXChildren")) else { return };
-    let Some(array) = value.downcast_ref::<CFArray>() else { return };
-    for i in (0..array.count().min(4096)).rev() {
-        // AXChildren contiene objetos CF prestados. Se retienen antes de soltar el array.
+/// Lo que se pide de cada elemento, de una sola vez: así una web entera tarda poco.
+const KEYS: [&str; 16] = [
+    "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXEnabled", "AXHidden",
+    "AXSelected", "AXPlaceholderValue", "AXTitleUIElement", "AXChildren", "AXVisibleChildren", "AXHelp", "AXURL",
+];
+/// Letras que se guardan de un nombre.
+const NAME: usize = 300;
+
+/// Los atributos de un elemento, en el orden de `KEYS`.
+struct Facts(Vec<std::result::Result<CFRetained<CFType>, AXError>>);
+
+impl Facts {
+    fn of(e: &Ax) -> Self {
+        thread_local! {
+            static NAMES: CFRetained<CFArray<CFString>> =
+                CFArray::from_retained_objects(&KEYS.map(CFString::from_str));
+        }
+        let mut ptr = std::ptr::null();
+        let status = NAMES.with(|names| unsafe {
+            e.copy_multiple_attribute_values(
+                names.as_opaque(),
+                AXCopyMultipleAttributeOptions::empty(),
+                NonNull::from(&mut ptr),
+            )
+        });
+        let Some(ptr) = NonNull::new(ptr.cast_mut()).filter(|_| status == AXError::Success) else {
+            return Self(KEYS.iter().map(|_| Err(status)).collect());
+        };
+        // Copy entrega el array con referencia propia.
+        let array: CFRetained<CFArray> = unsafe { CFRetained::from_raw(ptr) };
+        Self((0..KEYS.len()).map(|i| retained(&array, i).ok_or(AXError::NoValue).and_then(known)).collect())
+    }
+    fn get(&self, key: &str) -> std::result::Result<&CFType, AXError> {
+        let index = KEYS.iter().position(|k| *k == key).ok_or(AXError::AttributeUnsupported)?;
+        self.0[index].as_deref().map_err(|error| *error)
+    }
+    fn string(&self, key: &str) -> Option<String> {
+        let s = self.get(key).ok()?.downcast_ref::<CFString>()?.to_string();
+        (!s.trim().is_empty()).then_some(s)
+    }
+    fn flag(&self, key: &str) -> Option<bool> {
+        Some(self.get(key).ok()?.downcast_ref::<CFBoolean>()?.as_bool())
+    }
+    fn number(&self, key: &str) -> Option<i64> {
+        self.get(key).ok()?.downcast_ref::<CFNumber>()?.as_i64()
+    }
+    fn area(&self) -> Option<Area> {
+        let pos = self.get("AXPosition").ok()?.downcast_ref::<AXValue>()?;
+        let size = self.get("AXSize").ok()?.downcast_ref::<AXValue>()?;
+        let mut p = CGPoint::default();
+        let mut s = CGSize::default();
+        // AXValue solo escribe si coincide el tipo con el búfer de salida.
         unsafe {
-            let ptr = array.value_at_index(i).cast::<CFType>();
-            if let Some(child) = ptr.as_ref().and_then(|v| v.downcast_ref::<Ax>()) {
-                stack.push(child.retain())
+            if !pos.value(AXValueType::CGPoint, NonNull::from(&mut p).cast())
+                || !size.value(AXValueType::CGSize, NonNull::from(&mut s).cast())
+            {
+                return None;
             }
         }
+        Some(Area {
+            x: p.x.round() as i32,
+            y: p.y.round() as i32,
+            width: s.width.round() as u32,
+            height: s.height.round() as u32,
+        })
     }
+    fn children(&self, key: &str) -> Vec<Held> {
+        let Some(array) = self.get(key).ok().and_then(|value| value.downcast_ref::<CFArray>()) else {
+            return Vec::new();
+        };
+        let count = usize::try_from(array.count()).unwrap_or(0).min(4096);
+        (0..count).filter_map(|i| retained(array, i)?.downcast::<Ax>().ok()).collect()
+    }
+    /// Los que se ven, si el control lo distingue. En una web, todos.
+    fn inside(&self, web: bool) -> Vec<Held> {
+        let visible = if web { Vec::new() } else { self.children("AXVisibleChildren") };
+        if visible.is_empty() {
+            self.children("AXChildren")
+        } else {
+            visible
+        }
+    }
+    fn kind(&self) -> String {
+        self.string("AXRole").unwrap_or_default()
+    }
+    /// `None` si no se sabe: entonces se trata como si lo fuera.
+    fn password(&self) -> Option<bool> {
+        let kind = self.kind();
+        if kind == "AXSecureTextField" {
+            return Some(true);
+        }
+        if kind.is_empty() {
+            return None;
+        }
+        match self.get("AXSubrole") {
+            Ok(v) => v
+                .downcast_ref::<CFString>()
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| s == "AXSecureTextField"),
+            Err(AXError::AttributeUnsupported | AXError::NoValue) => Some(false),
+            Err(_) => None,
+        }
+    }
+    fn role(&self) -> Role {
+        match self.kind().as_str() {
+            "AXButton" | "AXMenuButton" => Role::Button,
+            "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXComboBox" => Role::Field,
+            "AXCheckBox" => Role::Check,
+            "AXRadioButton" => Role::Radio,
+            "AXLink" => Role::Link,
+            "AXStaticText" => Role::Text,
+            "AXPopUpButton" => Role::Popup,
+            "AXMenuItem" | "AXRow" => Role::Item,
+            _ => Role::Other,
+        }
+    }
+}
+
+fn retained(array: &CFArray, index: usize) -> Option<CFRetained<CFType>> {
+    // El array contiene objetos CF prestados. Se retienen antes de soltarlo.
+    unsafe { array.value_at_index(index as isize).cast::<CFType>().as_ref() }.map(Type::retain)
+}
+
+/// Los atributos que faltan llegan como un valor que lleva dentro el error.
+fn known(value: CFRetained<CFType>) -> std::result::Result<CFRetained<CFType>, AXError> {
+    let mut error = AXError::NoValue;
+    if let Some(v) = value.downcast_ref::<AXValue>() {
+        // Solo escribe si dentro hay un AXError.
+        if unsafe { v.value(AXValueType::AXError, NonNull::from(&mut error).cast()) } {
+            return Err(error);
+        }
+    }
+    Ok(value)
+}
+
+/// Une los textos de dentro, que es donde muchas webs ponen el nombre de sus enlaces.
+fn text_inside(facts: &Facts) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut size = 0;
+    let mut stack = facts.inside(true);
+    stack.reverse();
+    for _ in 0..60 {
+        let Some(e) = stack.pop() else { break };
+        if timeout(&e).is_err() {
+            break;
+        }
+        let facts = Facts::of(&e);
+        if facts.password() != Some(false) || facts.flag("AXHidden") == Some(true) {
+            continue;
+        }
+        let own = match facts.kind().as_str() {
+            "AXStaticText" => facts.string("AXValue").or_else(|| facts.string("AXTitle")),
+            "AXTextField" | "AXTextArea" | "AXComboBox" => continue,
+            _ => facts.string("AXTitle").or_else(|| facts.string("AXDescription")),
+        };
+        if let Some(own) = own {
+            let own = own.trim().to_string();
+            if parts.last() != Some(&own) {
+                size += own.chars().count();
+                parts.push(own);
+            }
+            if size > NAME {
+                break;
+            }
+            continue;
+        }
+        stack.extend(facts.inside(true).into_iter().rev());
+    }
+    parts.join(" ")
+}
+
+/// Un elemento, siempre leído igual: su nombre sirve para saber si sigue siendo el mismo.
+fn element(facts: &Facts, area: Area) -> Element {
+    let (role, password) = (facts.role(), facts.password());
+    let (name, value) = labels(password, || {
+        let value = facts.string("AXValue");
+        if role == Role::Text {
+            let title = facts.string("AXTitle").or_else(|| facts.string("AXDescription"));
+            return match title {
+                Some(title) => (title, value),
+                None => (value.unwrap_or_default(), None),
+            };
+        }
+        let labelled = || {
+            let label = Facts::of(&facts.get("AXTitleUIElement").ok()?.downcast_ref::<Ax>()?.retain());
+            let text = label.string("AXValue").or_else(|| label.string("AXTitle"));
+            text.or_else(|| Some(text_inside(&label)).filter(|text| !text.is_empty()))
+        };
+        // Lo de dentro de un campo es lo escrito en él, no su nombre.
+        let inside = || {
+            (!matches!(role, Role::Field | Role::Popup | Role::Other))
+                .then(|| text_inside(facts))
+                .filter(|text| !text.is_empty())
+        };
+        let name = facts
+            .string("AXTitle")
+            .or_else(labelled)
+            .or_else(|| facts.string("AXDescription"))
+            .or_else(inside)
+            .or_else(|| facts.string("AXPlaceholderValue"))
+            .or_else(|| facts.string("AXHelp").filter(|_| role != Role::Other))
+            .unwrap_or_default();
+        (name, value)
+    });
+    Element {
+        role,
+        name: tidy(&name),
+        value,
+        area,
+        enabled: facts.flag("AXEnabled").unwrap_or(role != Role::Field),
+        password: password.unwrap_or(true),
+        chosen: facts.flag("AXSelected") == Some(true)
+            || matches!(role, Role::Check | Role::Radio | Role::Button)
+                && (facts.number("AXValue") == Some(1) || facts.flag("AXValue") == Some(true)),
+        ..Default::default()
+    }
+}
+
+fn tidy(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME).collect()
+}
+
+/// Los controles de la última lista, para encontrarlos otra vez aunque se muevan.
+#[derive(Default)]
+struct Known {
+    items: HashMap<u64, Held>,
+    keys: HashMap<Held, u64>,
+    last: u64,
+}
+// Una referencia de accesibilidad es un objeto CF inmutable y se puede usar desde cualquier hilo.
+unsafe impl Send for Known {}
+
+fn table() -> MutexGuard<'static, Known> {
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Known {
+    fn key(&self, e: &Held) -> u64 {
+        self.keys.get(e).copied().unwrap_or(0)
+    }
+    /// Se queda solo con los de esta lista, y a los que ya conocía les deja su clave.
+    fn replace(&mut self, seen: Vec<Held>) -> Vec<u64> {
+        let old = std::mem::take(&mut self.keys);
+        self.items.clear();
+        seen.into_iter()
+            .map(|e| {
+                let key = self.keys.get(&e).or_else(|| old.get(&e)).copied().unwrap_or_else(|| {
+                    self.last += 1;
+                    self.last
+                });
+                self.keys.insert(e.clone(), key);
+                self.items.insert(key, e);
+                key
+            })
+            .collect()
+    }
+}
+
+fn held(e: &Element) -> Result<Held> {
+    let held = table().items.get(&e.key).cloned().context(AGAIN)?;
+    // Una web ocupada tarda más en contestar que un punto suelto.
+    if unsafe { held.set_messaging_timeout(1.0) } != AXError::Success {
+        bail!(AGAIN)
+    }
+    Ok(held)
+}
+pub(super) fn refresh(known: &Element) -> Result<Option<Element>> {
+    let Ok(held) = held(known) else { return Ok(None) };
+    let facts = Facts::of(&held);
+    let Some(area) = facts.area() else { return Ok(None) };
+    Ok(Some(Element { key: known.key, ..element(&facts, area) }))
+}
+pub(super) fn reveal(known: &Element) -> Result<()> {
+    // Si no sabe desplazarse, el clic ya comprueba si se ve.
+    let _ = unsafe { held(known)?.perform_action(&CFString::from_str("AXScrollToVisible")) };
+    Ok(())
+}
+pub(super) fn press(known: &Element) -> Result<()> {
+    let held = held(known)?;
+    let status = if known.role == Role::Field {
+        unsafe { held.set_attribute_value(&CFString::from_str("AXFocused"), CFBoolean::new(true)) }
+    } else {
+        unsafe { held.perform_action(&CFString::from_str("AXPress")) }
+    };
+    // Al abrir otra página, el control puede desaparecer antes de contestar.
+    if !matches!(status, AXError::Success | AXError::CannotComplete) {
+        bail!("Ese control no se deja usar. Prueba con otro o mira con «look».")
+    }
+    Ok(())
+}
+
+/// Espera a que la página termine de cargar. El navegador prepara la lectura la
+/// primera vez que se le pide, así que al principio puede salir vacía.
+fn loaded(area: &Ax, end: Instant) -> Facts {
+    loop {
+        let facts = Facts::of(area);
+        let loading = copy(area, "AXLoaded")
+            .is_ok_and(|v| v.downcast_ref::<CFBoolean>().is_some_and(|loaded| !loaded.as_bool()));
+        if (!loading && !facts.children("AXChildren").is_empty()) || Instant::now() >= end {
+            return facts;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// Lee la página entera en el orden en que está escrita.
+fn read_web(job: &Read, area: &Held, items: &mut Vec<Element>, seen: &mut Vec<Option<Held>>) -> Result<(String, String)> {
+    let facts = loaded(area, Instant::now() + Duration::from_secs(4));
+    let url = facts.get("AXURL").ok().and_then(|v| v.downcast_ref::<CFURL>().map(|url| url.string().to_string()));
+    let title = facts.string("AXTitle").or_else(|| facts.string("AXDescription")).unwrap_or_default();
+    let none: Rc<str> = "".into();
+    let start = items.len();
+    // Cada uno con su padre y con el texto que ya se ha leído de él.
+    let mut stack: Vec<(Held, usize, Rc<str>)> =
+        facts.inside(true).into_iter().rev().map(|e| (e, 0, none.clone())).collect();
+    let (mut parent, mut last_parent) = (0, 0);
+    while let Some((e, group, covered)) = stack.pop() {
+        if job.done() || items.len() - start > 5000 {
+            job.output.lock().unwrap().incomplete = true;
+            break;
+        }
+        timeout(&e)?;
+        let facts = Facts::of(&e);
+        if facts.flag("AXHidden") == Some(true) {
+            continue;
+        }
+        let (kind, role) = (facts.kind(), facts.role());
+        parent += 1;
+        let mut covered = covered;
+        let place = facts.area().unwrap_or_default();
+        if role == Role::Text {
+            let text = tidy(&element(&facts, place).name);
+            if text.is_empty() || covered.contains(&text) {
+                continue;
+            }
+            // La etiqueta de una opción suele repetirse a su lado.
+            if items[start..].last().is_some_and(|e| (e.role != Role::Text || e.heading > 0) && e.name.contains(&text)) {
+                continue;
+            }
+            // Un párrafo con negritas llega a trozos.
+            if last_parent == group && group > 0 {
+                if let Some(last) = items.last_mut().filter(|last| {
+                    last.role == Role::Text && last.heading == 0 && last.name.chars().count() < NAME
+                }) {
+                    last.name = format!("{} {text}", last.name);
+                    continue;
+                }
+            }
+            last_parent = group;
+            items.push(Element { role, name: text, area: place, enabled: true, ..Default::default() });
+            seen.push(None);
+            continue;
+        }
+        if kind == "AXHeading" {
+            let name = tidy(&text_inside(&facts));
+            let name = if name.is_empty() { facts.string("AXTitle").unwrap_or_default() } else { name };
+            if !name.is_empty() && !covered.contains(&name) {
+                let heading = facts.number("AXValue").unwrap_or(2).clamp(1, 6) as u8;
+                covered = name.as_str().into();
+                items.push(Element { role: Role::Text, name, area: place, heading, enabled: true, ..Default::default() });
+                seen.push(None);
+            }
+        } else if role != Role::Other && kind != "AXRow" {
+            let found = element(&facts, place);
+            covered = found.name.as_str().into();
+            let ends = role != Role::Link || found.password;
+            items.push(found);
+            seen.push(Some(e));
+            if ends {
+                continue;
+            }
+        }
+        stack.extend(facts.inside(true).into_iter().rev().map(|e| (e, parent, covered.clone())));
+    }
+    Ok((url.unwrap_or_default(), title))
+}
+
+/// El control al que pertenece lo que hay en un punto: en una web, bajo el ratón
+/// está el texto de un enlace y no el enlace.
+fn owner(e: Held) -> (Held, u64) {
+    let key = table().key(&e);
+    if key > 0 {
+        return (e, key);
+    }
+    let first = Facts::of(&e);
+    if first.password() != Some(false) || !matches!(first.role(), Role::Text | Role::Other) {
+        return (e, 0);
+    }
+    let mut current = e.clone();
+    for _ in 0..8 {
+        let Some(parent) = related(&current, "AXParent") else { break };
+        if timeout(&parent).is_err() {
+            break;
+        }
+        let key = table().key(&parent);
+        if key > 0 {
+            return (parent, key);
+        }
+        let facts = Facts::of(&parent);
+        if matches!(facts.kind().as_str(), "" | "AXWebArea" | "AXWindow" | "AXScrollArea") {
+            break;
+        }
+        if !matches!(facts.role(), Role::Text | Role::Other) {
+            return (parent, 0);
+        }
+        current = parent;
+    }
+    (e, 0)
 }
 
 pub(super) fn read(job: &Read, id: Id) -> Result<()> {
@@ -146,14 +526,13 @@ pub(super) fn read(job: &Read, id: Id) -> Result<()> {
     match job.query {
         Query::List => {
             enable(&app, id.0);
-            let window = copy(&app, "AXFocusedWindow").ok().and_then(|v| v.downcast::<Ax>().ok()).context(AGAIN)?;
+            let window = related(&app, "AXFocusedWindow").context(AGAIN)?;
             timeout(&window)?;
-            children(&window, &mut stack);
+            stack = Facts::of(&window).inside(false);
+            stack.reverse();
         }
         Query::Focus => {
-            let Some(e) = copy(&app, "AXFocusedUIElement").ok().and_then(|v| v.downcast::<Ax>().ok()) else {
-                return Ok(());
-            };
+            let Some(e) = related(&app, "AXFocusedUIElement") else { return Ok(()) };
             stack.push(e);
         }
         Query::At(x, y) => {
@@ -166,14 +545,63 @@ pub(super) fn read(job: &Read, id: Id) -> Result<()> {
                 bail!(AGAIN)
             }
             // La referencia devuelta por Copy pertenece a este hilo.
-            stack.push(unsafe { CFRetained::from_raw(NonNull::new(ptr.cast_mut()).context(AGAIN)?) });
+            let mut found = unsafe { CFRetained::from_raw(NonNull::new(ptr.cast_mut()).context(AGAIN)?) };
+            let mut pid = 0;
+            let ours = unsafe { found.pid(NonNull::from(&mut pid)) } == AXError::Success
+                && pid as u32 == std::process::id();
+            // La flecha de Nova va encima de todo, pero deja pasar el clic a lo que hay debajo.
+            if ours && !covered(x, y)? {
+                let mut ptr = std::ptr::null();
+                if unsafe { app.copy_element_at_position(x as f32, y as f32, NonNull::from(&mut ptr)) }
+                    != AXError::Success
+                {
+                    bail!(AGAIN)
+                }
+                found = unsafe { CFRetained::from_raw(NonNull::new(ptr.cast_mut()).context(AGAIN)?) };
+            }
+            stack.push(found);
         }
         Query::Foreground => return Ok(()),
     }
-    while let Some(e) = stack.pop() {
-        if job.done() {
+    // Lo que no es una web se lee en el tiempo de siempre.
+    let soon = Instant::now() + Duration::from_millis(1500);
+    let mut webs: Vec<(Held, Area)> = Vec::new();
+    let mut small = false;
+    let (mut items, mut seen) = (Vec::new(), Vec::new());
+    loop {
+        let Some(e) = stack.pop() else {
+            // Una web grande se lee entera. Las pequeñas, como un correo, con lo demás.
+            let size = |a: &Area| u64::from(a.width) * u64::from(a.height);
+            let main = webs.iter().max_by_key(|(_, area)| size(area));
+            if let Some((web, _)) = main.filter(|(_, area)| size(area) * 5 >= size(&job.bounds) * 2) {
+                let first = items.len();
+                let (url, title) = read_web(job, web, &mut items, &mut seen)?;
+                let keys = table().replace(seen.iter().flatten().cloned().collect());
+                let mut keys = keys.into_iter();
+                for (item, held) in items.iter_mut().zip(&seen) {
+                    item.key = if held.is_some() { keys.next().unwrap_or(0) } else { 0 };
+                }
+                let mut out = job.output.lock().unwrap();
+                out.page = Some(PageInfo { url, title, first });
+                out.items = items;
+                return Ok(());
+            }
+            if small || webs.is_empty() {
+                break;
+            }
+            small = true;
+            for (web, _) in webs.drain(..) {
+                stack.extend(Facts::of(&web).inside(false).into_iter().rev());
+            }
+            continue;
+        };
+        if job.done() || (list && Instant::now() >= soon) {
             job.output.lock().unwrap().incomplete = true;
-            break;
+            if webs.is_empty() || small {
+                break;
+            }
+            stack.clear();
+            continue;
         }
         timeout(&e)?;
         let mut pid = 0;
@@ -181,49 +609,39 @@ pub(super) fn read(job: &Read, id: Id) -> Result<()> {
             bail!(AGAIN)
         }
         if pid as u32 != id.0 {
-            if list {
+            if pid as u32 == std::process::id() {
+                if !list {
+                    job.push(Element::own());
+                }
                 continue;
             }
-            // El Dock, la barra de menús u otra ventana: se puede pulsar si no es de Nova ni está protegida.
+            // El Dock, la barra de menús u otra ventana: se puede pulsar si no está protegida.
+            // Safari puede leer sus páginas desde otro proceso.
             let other = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
             let name = other.and_then(|app| app.localizedName()).map(|s| s.to_string()).unwrap_or_default();
-            if pid as u32 == std::process::id() || is_password_manager(&name) {
-                job.push(Element::own());
+            if is_password_manager(&name) {
+                if !list {
+                    job.push(Element::own());
+                }
                 continue;
             }
         }
-        let kind = string(&e, "AXRole").unwrap_or_default();
-        let password = if kind == "AXSecureTextField" {
-            Some(true)
-        } else if kind.is_empty() {
-            None
-        } else {
-            match copy(&e, "AXSubrole") {
-                Ok(v) => v
-                    .downcast_ref::<CFString>()
-                    .map(|s| s.to_string())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s == "AXSecureTextField"),
-                Err(AXError::AttributeUnsupported | AXError::NoValue) => Some(false),
-                _ => None,
+        let (e, key) = if matches!(job.query, Query::At(..)) { owner(e) } else { (e.clone(), table().key(&e)) };
+        let facts = Facts::of(&e);
+        if list && facts.flag("AXHidden") == Some(true) {
+            continue;
+        }
+        let (role, password) = (facts.role(), facts.password());
+        if list && !small && facts.kind() == "AXWebArea" {
+            if let Some(area) = facts.area().and_then(|area| intersection(area, job.bounds)) {
+                webs.push((e, area));
             }
-        };
-        let role = match kind.as_str() {
-            "AXButton" | "AXMenuButton" => Role::Button,
-            "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXComboBox" => Role::Field,
-            "AXCheckBox" | "AXRadioButton" => Role::Check,
-            "AXLink" => Role::Link,
-            "AXStaticText" => Role::Text,
-            "AXMenuItem" | "AXRow" | "AXPopUpButton" => Role::Item,
-            _ => Role::Other,
-        };
-        if list && flag(&e, "AXHidden") == Some(true) {
             continue;
         }
         if list && password != Some(true) && !(password.is_none() && role == Role::Field) {
-            children(&e, &mut stack)
+            stack.extend(facts.inside(false).into_iter().rev());
         }
-        let area = match area(&e) {
+        let area = match facts.area() {
             Some(a) => a,
             None if list => continue,
             None => job.bounds,
@@ -231,23 +649,17 @@ pub(super) fn read(job: &Read, id: Id) -> Result<()> {
         if list && intersection(area, job.bounds).is_none() {
             continue;
         }
-        let (name, value) = labels(password, || {
-            let mut name = string(&e, "AXTitle").or_else(|| string(&e, "AXDescription")).unwrap_or_default();
-            let mut value = string(&e, "AXValue");
-            if name.is_empty() && role == Role::Text {
-                name = value.take().unwrap_or_default()
+        let found = element(&facts, area);
+        if list {
+            // Si luego aparece una web, de lo que la rodea solo interesan los controles.
+            if !matches!(role, Role::Text | Role::Other) {
+                items.push(found.clone());
+                seen.push(Some(e));
             }
-            (name, value)
-        });
-        job.push(Element {
-            role,
-            name,
-            value,
-            area,
-            enabled: flag(&e, "AXEnabled").unwrap_or(role != Role::Field),
-            password: password.unwrap_or(true),
-            own: false,
-        });
+            job.push(found);
+        } else {
+            job.push(Element { key, ..found });
+        }
     }
     Ok(())
 }

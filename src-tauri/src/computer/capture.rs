@@ -19,7 +19,7 @@ const GRID: (u32, u32) = (96, 54);
 const CELL_CHANGE: u8 = 10;
 
 /// Zona de la pantalla en las unidades que usa el ratón.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Area {
     pub x: i32,
     pub y: i32,

@@ -488,6 +488,8 @@ impl Executor {
              - Estás en el equipo del usuario y estas herramientas funcionan de verdad. Nunca digas que no puedes abrir \
              aplicaciones, navegar, enseñar imágenes o leer sus archivos sin haberlo probado: usa la herramienta y, si \
              falla, cuenta el error.\n\
+             - Para hacer algo dentro de una web o de una aplicación (elegir, configurar, rellenar, llenar una cesta), \
+             ábrela con open y sigue con computer hasta conseguirlo. http_get solo lee textos.\n\
              - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
              {{\"app\":\"Safari\",\"search\":\"Mac mini\"}}.\n\
              - Al editar una foto del chat usa create_image con from o inventarás otra. Para «otra versión» usa la \
@@ -541,7 +543,7 @@ impl Executor {
         let screen = self.brain.screen_request(&self.run_id) != crate::brain::ScreenRequest::Normal;
         let mut system = self.system_prompt(goal.depth, if screen { 0 } else { settings.max_depth });
         if screen {
-            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza mirando con look. Solo dispones de computer, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
+            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza mirando con look, o con open si hay que ir a una web. Solo dispones de las herramientas de la lista, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
         }
         let can_delegate = goal.depth < settings.max_depth && !screen;
         let grammar = action_grammar(&self.toolbox.names(goal.depth), can_delegate);
@@ -579,11 +581,16 @@ impl Executor {
         let mut reminded = false;
         let mut recent: Vec<(String, Value)> = Vec::new();
 
-        for step in 0..settings.max_steps {
+        // Lo que se hace en la pantalla tiene su propio límite de acciones.
+        let most = settings.max_steps + self.brain.settings().computer.max_actions;
+        let (mut step, mut limit) = (0, settings.max_steps);
+        while step < limit {
+            let last = step + 1 == limit;
+            step += 1;
             if self.cancel.is_cancelled() {
                 bail!(CANCELLED);
             }
-            if step + 1 == settings.max_steps && step > 0 {
+            if last && step > 1 {
                 append_user(
                     &mut messages,
                     "Es el último paso disponible: usa finish y explica qué se ha conseguido y qué ha quedado pendiente.",
@@ -678,7 +685,7 @@ impl Executor {
                     return Ok(result);
                 }
                 // Con lo que ya se ha devuelto, solo queda el repaso.
-                let last_step = step + 1 == settings.max_steps || returns >= MAX_RETURNS;
+                let last_step = last || returns >= MAX_RETURNS;
                 if goal.depth == 0 {
                     *self.state.draft.lock().unwrap() = Some(result.clone());
                 }
@@ -712,7 +719,7 @@ impl Executor {
                     ))
                 } else if goal.depth == 0
                     && reviews < MAX_REVIEWS
-                    && (step > 0 || CLAIMS_ACTION.is_match(&result))
+                    && (step > 1 || CLAIMS_ACTION.is_match(&result))
                 {
                     reviews += 1;
                     node.doing("Repasando el resultado");
@@ -760,6 +767,9 @@ impl Executor {
             };
             self.close_step(node, ok, &text);
             failures = if ok { 0 } else { failures + 1 };
+            if ok && decision.action == "computer" && limit < most {
+                limit += 1;
+            }
             if ok {
                 known_links.extend(links(&text));
                 known_links.extend(links(&one_line(&decision.args)));
@@ -773,7 +783,7 @@ impl Executor {
             );
             let same = (decision.action.clone(), decision.args.clone());
             // Mirar la pantalla o esperar sí tiene sentido repetirlo.
-            if decision.action != "computer" && recent.iter().filter(|earlier| **earlier == same).count() >= 2 {
+            if !may_repeat(&decision) && recent.iter().filter(|earlier| **earlier == same).count() >= 2 {
                 observation.push_str("\nYa has hecho exactamente esto varias veces. Cambia de enfoque o termina.");
             }
             recent.push(same);
@@ -791,7 +801,7 @@ impl Executor {
                 push_image(&mut messages, image);
             }
         }
-        bail!("Se han agotado los {} pasos sin terminar el objetivo.", settings.max_steps)
+        bail!("Se han agotado los {limit} pasos sin terminar el objetivo.")
     }
 
     /// En este objetivo ya se han creado todos los archivos pedidos.
@@ -1179,6 +1189,11 @@ fn push_image(messages: &mut [EngineMessage], image: ImageData) {
     if let Some(last) = messages.last_mut() {
         last.images.push(image);
     }
+}
+
+/// En la pantalla casi todo se puede repetir. Pulsar siempre el mismo control, no.
+fn may_repeat(decision: &Decision) -> bool {
+    decision.action == "computer" && (decision.args["element"].is_null() || decision.args["action"] == "scroll")
 }
 
 /// Recorta los resultados antiguos cuando la conversación no cabe.

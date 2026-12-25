@@ -5,10 +5,12 @@
 //! veredictos de seguridad antes de actuar y pausa si el usuario toma el ratón.
 
 pub mod aim;
+mod control;
 pub mod elements;
 mod guard;
 mod screen_model;
 mod visibility;
+mod web;
 pub use guard::Request;
 pub(crate) use screen_model::ScreenModel;
 pub mod capture;
@@ -101,6 +103,12 @@ pub enum Action {
         #[serde(default = "default_amount")]
         amount: i32,
     },
+    /// Sigue leyendo una página web.
+    More,
+    /// Busca en toda la página web.
+    Find {
+        text: String,
+    },
     Wait {
         #[serde(default)]
         seconds: f64,
@@ -126,7 +134,12 @@ impl Action {
             | Self::RightClick { x, y, .. }
             | Self::Drag { x, y, .. }
             | Self::Scroll { x, y, .. } => Some((x, y)),
-            Self::Look { .. } | Self::TypeText { .. } | Self::KeyCombo { .. } | Self::Wait { .. } => None,
+            Self::Look { .. }
+            | Self::TypeText { .. }
+            | Self::KeyCombo { .. }
+            | Self::More
+            | Self::Find { .. }
+            | Self::Wait { .. } => None,
         }
     }
 
@@ -140,8 +153,25 @@ impl Action {
         }
     }
 
-    fn touches(&self) -> bool {
-        !matches!(self, Self::Look { .. } | Self::Wait { .. })
+    /// Quien elige por número puede no decir qué es: vale el nombre del control.
+    fn name_target(&mut self, name: &str) -> Result<()> {
+        if let Self::Click { target, .. }
+        | Self::DoubleClick { target, .. }
+        | Self::RightClick { target, .. }
+        | Self::TypeText { target, .. } = self
+        {
+            if target.trim().is_empty() {
+                if name.trim().is_empty() {
+                    bail!("Ese control no tiene nombre. Di en «target» qué es.");
+                }
+                *target = name.into();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn touches(&self) -> bool {
+        !matches!(self, Self::Look { .. } | Self::More | Self::Find { .. } | Self::Wait { .. })
     }
 
     /// Frase corta para el árbol, el indicador y las peticiones de permiso.
@@ -169,6 +199,8 @@ impl Action {
                     ScrollDirection::Right => "la derecha",
                 }
             ),
+            Self::More => "Seguir leyendo la página".into(),
+            Self::Find { text } => format!("Buscar «{text}» en la página"),
             Self::Wait { .. } => "Esperar".into(),
         }
     }
@@ -212,17 +244,29 @@ struct Rejection {
     print: GrayImage,
 }
 
+const UNWATCHED: &str = "No se puede vigilar la tecla Esc, así que el control real queda desactivado.";
+
 struct Session {
     run_id: String,
     /// Cancelar esto para el objetivo entero.
     run: CancellationToken,
     /// Apaga la vigilancia de `Esc`.
     watch: CancellationToken,
+    /// Se vigila la tecla Esc.
+    watched: bool,
+    /// Ya se ha comprobado que puede usar el ratón y el teclado.
+    live: bool,
     actions: u32,
     monitor: Option<usize>,
     area: Option<Area>,
     seen: Option<GrayImage>,
     last: elements::Elements,
+    /// La web que se está usando, si la hay.
+    page: Option<web::PageView>,
+    /// El número que tiene cada control mientras exista.
+    numbers: std::collections::HashMap<u64, usize>,
+    /// Lo último que se ha usado de la página.
+    used: Option<u64>,
     base: usize,
     count: usize,
     grant: Option<elements::Grant>,
@@ -297,6 +341,7 @@ impl ComputerControl {
         if let Some(session) = slot.take() {
             session.watch.cancel();
         }
+        self.come_back();
         *self.stopper.lock().unwrap() = None;
         self.overlay.close();
     }
@@ -305,13 +350,15 @@ impl ComputerControl {
         let live = settings.mode == ComputerMode::Live;
         permissions::request(live)?;
         let watch = CancellationToken::new();
+        let mut watched = true;
         if self.watch_escape {
             let (pressing, target) = (Arc::clone(&self.pressing_escape), run.clone());
             let watching =
                 panic_key::watch(watch.clone(), move || pressing.load(Ordering::SeqCst), move || target.cancel());
             // Sin freno de emergencia no se toca nada.
-            if live && !watching {
-                bail!("No se puede vigilar la tecla Esc, así que el control real queda desactivado.");
+            watched = watching;
+            if live && !watched {
+                bail!(UNWATCHED);
             }
         }
         *self.stopper.lock().unwrap() = Some(run.clone());
@@ -319,11 +366,16 @@ impl ComputerControl {
             run_id: run_id.into(),
             run: run.clone(),
             watch,
+            watched,
+            live,
             actions: 0,
             monitor: None,
             area: None,
             seen: None,
             last: Default::default(),
+            page: None,
+            numbers: Default::default(),
+            used: None,
             base: 1,
             count: 0,
             grant: None,
@@ -390,7 +442,16 @@ impl ComputerControl {
                 self.overlay.prepare();
             }
         }
+        self.step_aside().await?;
         let session = slot.as_mut().context("sesión de pantalla cerrada")?;
+        if settings.mode == ComputerMode::Live && !session.live {
+            // Empezó en simulación y el usuario acaba de dejar que actúe.
+            permissions::request(true)?;
+            if !session.watched {
+                bail!(UNWATCHED);
+            }
+            session.live = true;
+        }
         let outcome = tokio::select! {
             biased;
             _ = session.run.clone().cancelled_owned() => Err(anyhow::anyhow!(crate::model_engine::CANCELLED)),
@@ -434,6 +495,14 @@ impl ComputerControl {
             if session.actions > settings.max_actions {
                 bail!("Se ha llegado al límite de {} acciones de pantalla por objetivo.", settings.max_actions);
             }
+            if let Some(n) = request.number.filter(|_| session.page.is_some()) {
+                let done = self.use_control(session, n, action, settings, supervisor).await?;
+                let mut observation = self.observe(session, &done, settings, supervisor, dry_run).await?;
+                if dry_run {
+                    observation.text = simulated(&done, &observation.text);
+                }
+                return Ok(observation);
+            }
             let selected = match request.number {
                 Some(n) => Some(self.resolve(session, n, area, settings.hide_password_managers).await?),
                 None => None,
@@ -452,6 +521,7 @@ impl ComputerControl {
                 cue = Some(click);
             }
             if let Some(e) = &selected {
+                resolved.name_target(&e.name)?;
                 let (x, y) = e.grid(area);
                 match &mut resolved {
                     Action::Click { x: a, y: b, .. }
@@ -471,12 +541,7 @@ impl ComputerControl {
             tokio::time::sleep(self.point_at(session, area, cue.as_ref().unwrap_or(action), settings)).await;
             if dry_run {
                 let mut observation = self.observe(session, action, settings, supervisor, true).await?;
-                observation.text = format!(
-                    "[SIMULACIÓN] {}: señalado en pantalla, sin tocar nada. No repitas la acción; describe lo que \
-                     harías a continuación. {}",
-                    action.describe(),
-                    observation.text
-                );
+                observation.text = simulated(action, &observation.text);
                 return Ok(observation);
             }
             self.check_user_is_away(session, supervisor).await?;
@@ -617,7 +682,7 @@ impl ComputerControl {
     ) -> Result<()> {
         let at = |x: i32, y: i32| area.to_screen(x, y);
         match action.clone() {
-            Action::Look { .. } | Action::Wait { .. } => Ok(()),
+            Action::Look { .. } | Action::More | Action::Find { .. } | Action::Wait { .. } => Ok(()),
             Action::Move { x, y } => {
                 let (x, y) = at(x, y);
                 self.blocking(move |input| input.move_to(x, y)).await
@@ -765,6 +830,12 @@ impl ComputerControl {
             .await
             .unwrap_or_else(|_| elements::Elements { incomplete: true, ..Default::default() });
         self.park(session, dry_run.then(|| action.describe()), settings);
+        if let Some(text) = self.read_page(session, &list, action).await? {
+            return Ok(Observation { text, image: None });
+        }
+        if matches!(action, Action::More | Action::Find { .. }) {
+            bail!("Eso solo sirve en una web que se deje leer. Usa scroll y look.");
+        }
         let unchanged = list == session.last;
         session.base += session.count;
         let (controls, count) = list.render(session.vision, session.window, session.base);
@@ -806,6 +877,47 @@ impl ComputerControl {
         Ok(Observation { text, image: Some(image) })
     }
 
+    /// Si lo de delante es una web, lo que el modelo lee de ella.
+    async fn read_page(
+        &self,
+        session: &mut Session,
+        list: &elements::Elements,
+        action: &Action,
+    ) -> Result<Option<String>> {
+        let used = session.used.take();
+        let before = session.page.take();
+        let Some(mut page) = web::PageView::new(list, &mut session.numbers, &mut session.base) else {
+            return Ok(None);
+        };
+        session.last = Default::default();
+        session.count = 0;
+        let window = session.window;
+        let text = match action {
+            Action::Find { text } => page.find(text, window),
+            Action::More => match page.more(before.as_ref(), window) {
+                Some(text) => text,
+                None => {
+                    // Muchas páginas cargan el resto al llegar abajo.
+                    if let Some(end) = page.end().cloned() {
+                        let source = Arc::clone(&self.source);
+                        tokio::task::spawn_blocking(move || source.reveal(&end)).await??;
+                    }
+                    session.page = before;
+                    bail!("No hay más por debajo. Si esperabas algo más, puede estar cargando: usa «look» o «find».")
+                }
+            },
+            _ => {
+                let text = page.around(used, before.as_ref(), window);
+                match before.filter(|_| action.touches()) {
+                    Some(before) => format!("{}\n{text}", page.changes(&before)),
+                    None => text,
+                }
+            }
+        };
+        session.page = Some(page);
+        Ok(Some(text))
+    }
+
     /// Captura suelta para comprobar permisos desde Ajustes.
     pub async fn preview(&self, settings: &ComputerSettings) -> Result<String> {
         permissions::request(false)?;
@@ -813,6 +925,14 @@ impl ComputerControl {
         tokio::time::sleep(CLEAR_DELAY).await;
         self.capture(None, settings).await?.preview()
     }
+}
+
+fn simulated(action: &Action, seen: &str) -> String {
+    format!(
+        "[SIMULACIÓN] {}: señalado en pantalla, sin tocar nada. No repitas la acción; describe lo que harías a \
+         continuación. {seen}",
+        action.describe()
+    )
 }
 
 #[cfg(test)]
@@ -861,8 +981,7 @@ pub mod testing {
             value: None,
             area: Area { x: 100, y: 120, width: 100, height: 40 },
             enabled: true,
-            password: false,
-            own: false,
+            ..Default::default()
         }
     }
 
@@ -870,17 +989,43 @@ pub mod testing {
         fn list(&self, _: bool) -> Result<elements::Elements> {
             Ok(self.controls.lock().unwrap().clone())
         }
-        fn at(&self, _: i32, _: i32) -> Result<Option<elements::Element>> {
+        fn at(&self, x: i32, y: i32) -> Result<Option<elements::Element>> {
             if self.unreadable.load(Ordering::Relaxed) {
                 return Ok(None);
             }
+            let list = self.controls.lock().unwrap();
+            if list.page.is_some() {
+                return Ok(list.items.iter().rev().find(|e| e.area.contains(x, y)).cloned());
+            }
+            drop(list);
             Ok(self.controls.lock().unwrap().items.first().cloned())
+        }
+        fn foreground(&self) -> Result<(u32, usize)> {
+            Ok(self.controls.lock().unwrap().id)
         }
         fn focused(&self) -> Result<Option<elements::Element>> {
             if self.unreadable.load(Ordering::Relaxed) {
                 return Ok(None);
             }
-            Ok(self.controls.lock().unwrap().items.first().cloned())
+            let list = self.controls.lock().unwrap();
+            let (x, y) = *self.mouse.lock().unwrap();
+            let clicked = list.page.is_some().then(|| list.items.iter().rev().find(|e| e.area.contains(x, y)));
+            Ok(clicked.unwrap_or(list.items.first()).cloned())
+        }
+        fn refresh(&self, known: &elements::Element) -> Result<Option<elements::Element>> {
+            Ok(self.controls.lock().unwrap().items.iter().find(|e| e.key == known.key).cloned())
+        }
+        /// Desplaza la página hasta dejarlo a media pantalla.
+        fn reveal(&self, known: &elements::Element) -> Result<()> {
+            let mut list = self.controls.lock().unwrap();
+            let y = list.items.iter().find(|e| e.key == known.key).map_or(0, |e| e.area.y);
+            if !(0..460).contains(&y) {
+                list.items.iter_mut().for_each(|e| e.area.y -= y - 240);
+            }
+            Ok(())
+        }
+        fn press(&self, known: &elements::Element) -> Result<()> {
+            self.note(format!("press {}", known.name))
         }
         fn secure(&self) -> bool {
             self.secure.load(Ordering::Relaxed)
@@ -956,6 +1101,7 @@ mod tests {
     }
 
     mod controls;
+    mod web;
 
     fn judge(yes: bool) -> Judge {
         Judge { yes, sees: Sighting::Unchecked, calls: Default::default(), asked: Mutex::default() }
