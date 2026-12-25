@@ -714,6 +714,8 @@ impl Executor {
                     ))
                 } else if goal.depth == 0
                     && reviews < MAX_REVIEWS
+                    // Llegar al pago es donde Nova se para: un repaso no debe empujarla a seguir.
+                    && !self.brain.computer.at_payment(&self.run_id)
                     && (step > 1 || CLAIMS_ACTION.is_match(&result))
                 {
                     reviews += 1;

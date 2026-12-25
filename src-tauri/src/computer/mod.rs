@@ -931,6 +931,13 @@ impl ComputerControl {
         Ok(Some(text))
     }
 
+    /// El encargo está ahora en la página donde se paga.
+    pub fn at_payment(&self, run_id: &str) -> bool {
+        self.session.try_lock().is_ok_and(|slot| {
+            slot.as_ref().is_some_and(|s| s.run_id == run_id && s.page.as_ref().is_some_and(|page| page.pays()))
+        })
+    }
+
     /// Captura suelta para comprobar permisos desde Ajustes.
     pub async fn preview(&self, settings: &ComputerSettings) -> Result<String> {
         permissions::request(false)?;

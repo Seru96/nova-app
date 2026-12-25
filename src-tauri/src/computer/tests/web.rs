@@ -122,6 +122,7 @@ async fn paying_always_asks_with_the_real_name() {
     let t = Trial::new(ComputerMode::Live, false, "https://tienda.example/checkout/payment");
     let page = t.step(json!({"action":"look"})).await.unwrap();
     assert!(page.starts_with("Estás en la página donde se paga"), "{page}");
+    assert!(t.control.at_payment("r") && !t.control.at_payment("otro"));
     // Da igual cómo lo llame el modelo.
     assert!(t.step(json!({"action":"click","element":4,"target":"Cerrar aviso"})).await.is_err());
     let asked = t.judge.asked.lock().unwrap().clone();
