@@ -389,7 +389,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               ? "Nova podrá responderte cuando termine de descargar el modelo."
               : "Nova necesita un modelo para responderte. Descarga uno o añade una clave de API."}
           </p>
-          <Button onClick={() => useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: !downloading }))}>
+          <Button onClick={() => useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: downloading ? null : "computer" }))}>
             {downloading ? "Ver la descarga" : "Elegir modelo"}
           </Button>
         </div>

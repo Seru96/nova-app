@@ -304,12 +304,16 @@ export interface LocalModel {
   warning: string | null;
   /** Está en la nube, sin descargar aquí. */
   away: boolean;
+  /** Lo descargó Nova y se puede borrar desde aquí. */
+  own: boolean;
 }
 
 export interface LocalModels {
   /** Memoria que Nova puede ocupar ahora, en bytes. */
   room: number;
   sources: { id: string; name: string; file: boolean; problem: string | null; models: LocalModel[] }[];
+  /** Descargas en marcha (`active`) o a medias. */
+  pending: { id: string; name: string; size_bytes: number; received: number; active: boolean }[];
 }
 
 export interface DeviceCloudState {

@@ -51,7 +51,8 @@ interface Store {
   artifactId: string | null;
   highlightedAlert: string | null;
   /** Ajustes debe abrirse en el buscador de modelos. */
-  findingModels: boolean;
+  /** Abre el buscador de modelos del ordenador o el de este dispositivo. */
+  findingModels: "computer" | "device" | null;
   toasts: Toast[];
 
   start: () => Promise<() => void>;
@@ -238,7 +239,7 @@ export const useStore = create<Store>((set, get) => {
     highlightedAlert: null,
     screen: false,
     screenAsked: false,
-    findingModels: false,
+    findingModels: null,
     toasts: [],
 
     start: async () => {

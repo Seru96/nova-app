@@ -238,7 +238,7 @@ impl Models {
         }
         let folder = self.root();
         let disk_free = tokio::task::spawn_blocking(move || model_search::disk_free(&folder)).await?;
-        Ok(Hardware { memory, disk_free })
+        Ok(Hardware { memory, disk_free, phone: false })
     }
 
     pub async fn search(&self, text: &str, sort: Sort) -> Result<SearchReply> {

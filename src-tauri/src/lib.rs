@@ -9,6 +9,7 @@ pub mod cloud_engines;
 pub mod computers;
 pub mod device_chat;
 pub mod device_cloud;
+mod device_downloads;
 #[cfg(target_os = "ios")]
 mod device_files;
 pub mod device_images;
@@ -23,8 +24,10 @@ pub mod llama_support;
 #[cfg(any(target_os = "ios", feature = "local-llm"))]
 mod llama_text;
 pub mod model_files;
+pub mod model_search;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod photos;
+pub mod placement;
 pub mod protocol;
 pub mod secrets;
 
@@ -50,14 +53,12 @@ desktop_modules!(
     mobile_bridge,
     model_choice,
     model_engine,
-    model_search,
     models,
     own_models,
     oauth,
     office,
     overlay,
     pictures,
-    placement,
     previews,
     proactive_watcher,
     projects,
@@ -324,6 +325,45 @@ fn device_images_pause(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> 
 #[tauri::command]
 fn device_images_delete(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
     device.images().and_then(|images| images.delete()).map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_search(
+    device: State<'_, Arc<DeviceChat>>,
+    text: String,
+    sort: model_search::Sort,
+) -> CommandResult<model_search::SearchReply> {
+    device.model.local().map_err(shown)?.search(&text, sort).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_details(
+    device: State<'_, Arc<DeviceChat>>,
+    repo: String,
+) -> CommandResult<model_search::Details> {
+    device.model.local().map_err(shown)?.details(&repo).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_install(device: State<'_, Arc<DeviceChat>>, repo: String, variant: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.install(&repo, &variant, device.on_event()).await.map_err(shown)
+}
+
+#[tauri::command]
+async fn device_models_resume(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.resume(&id, device.on_event()).await.map_err(shown)
+}
+
+#[tauri::command]
+fn device_models_pause(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.pause(&id);
+    Ok(())
+}
+
+/// Borra un modelo descargado por Nova. Los del usuario no se tocan.
+#[tauri::command]
+async fn device_models_delete(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
+    device.model.local().map_err(shown)?.delete(&id).await.map_err(shown)
 }
 
 #[tauri::command]
@@ -902,6 +942,12 @@ pub fn run() {
             device_images_install,
             device_images_pause,
             device_images_delete,
+            device_models_search,
+            device_models_details,
+            device_models_install,
+            device_models_resume,
+            device_models_pause,
+            device_models_delete,
             chatgpt_login,
             chatgpt_cancel_login,
             chatgpt_logout,

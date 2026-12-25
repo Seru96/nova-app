@@ -5,13 +5,17 @@
 //! borra. El acceso a ellos lo da iOS a través de `Shelf`.
 
 use crate::device_chat::{DeviceRequest, DeviceStatus};
+use crate::device_downloads::{split, Package, Pending};
 use crate::gguf::OwnHeader;
 use crate::model_files::{models_in, scan, File, Folder, Headers, OwnModel};
+use crate::model_search::HUB;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
@@ -37,7 +41,7 @@ const LEFT_APP: &str =
 const GONE: &str = "Nova ya no encuentra el modelo elegido. Elige otro en Ajustes → Modelos en este dispositivo.";
 const CRASHED: &str = "La última vez, Nova se cerró mientras lo usaba. Puede que no quepa en la memoria.";
 /// La carpeta de Nova en la app Archivos.
-const OURS: &str = "nova";
+pub(crate) const OURS: &str = "nova";
 
 /// Lo que se carga y con cuánta conversación.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +126,8 @@ struct Saved {
     /// El modelo que se está usando. Si sigue aquí al arrancar, Nova se cerró a mitad.
     loading: Option<String>,
     crashed: Option<String>,
+    /// Lo que ha descargado Nova en su carpeta.
+    packages: Vec<Package>,
 }
 
 #[derive(Default)]
@@ -150,6 +156,8 @@ pub struct LocalModel {
     /// Lo que hay que saber antes de usarlo.
     pub warning: Option<String>,
     pub away: bool,
+    /// Lo descargó Nova: se puede borrar desde aquí.
+    pub own: bool,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -168,6 +176,8 @@ pub struct LocalState {
     /// Lo que Nova puede ocupar ahora en este dispositivo, en bytes.
     pub room: u64,
     pub sources: Vec<LocalSource>,
+    /// Descargas en marcha o a medias.
+    pub pending: Vec<Pending>,
 }
 
 impl LocalState {
@@ -255,12 +265,20 @@ pub struct LocalModels {
     headers: Arc<Headers>,
     state: Mutex<State>,
     starting: tokio::sync::Mutex<()>,
-    /// Cuántos trabajos necesitan la pantalla encendida.
-    awake: tokio::sync::Mutex<usize>,
+    /// Tareas que necesitan la pantalla encendida.
+    awake: AtomicUsize,
+    pub(crate) http: reqwest::Client,
+    pub(crate) hub: String,
+    /// Descargas en marcha.
+    pub(crate) active: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl LocalModels {
-    pub fn new(shelf: Arc<dyn Shelf>, runner: Arc<dyn Runner>, path: PathBuf) -> Self {
+    pub fn new(shelf: Arc<dyn Shelf>, runner: Arc<dyn Runner>, path: PathBuf) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .user_agent(concat!("Nova/", env!("CARGO_PKG_VERSION")))
+            .build()?;
         let mut saved: Saved = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 tracing::error!(%error, "la lista de carpetas de modelos no se puede leer");
@@ -271,15 +289,18 @@ impl LocalModels {
         if let Some(id) = saved.loading.take() {
             saved.crashed = Some(id);
         }
-        Self {
+        Ok(Self {
             shelf,
             control: Arc::new(Control { runner, run: Mutex::default(), reason: Mutex::default() }),
             path,
             headers: Arc::default(),
             state: Mutex::new(State { saved, start: None }),
             starting: tokio::sync::Mutex::default(),
-            awake: tokio::sync::Mutex::default(),
-        }
+            awake: AtomicUsize::default(),
+            http,
+            hub: HUB.into(),
+            active: Mutex::default(),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -329,6 +350,44 @@ impl LocalModels {
         }
     }
 
+    /// La carpeta de Nova y la memoria que puede ocupar un modelo.
+    pub(crate) async fn place(&self) -> Result<(PathBuf, u64)> {
+        let start = self.ready().await?;
+        let room = self.room(&start);
+        Ok((start.folder.into(), room))
+    }
+
+    pub(crate) fn packages(&self) -> Vec<Package> {
+        self.state().saved.packages.clone()
+    }
+
+    pub(crate) fn change_packages(&self, change: impl FnOnce(&mut Vec<Package>)) -> Result<()> {
+        let mut state = self.state();
+        change(&mut state.saved.packages);
+        self.save(&state.saved)
+    }
+
+    pub(crate) async fn awake(&self, on: bool) {
+        // Una descarga y una respuesta pueden coincidir.
+        let changed = if on {
+            self.awake.fetch_add(1, Ordering::SeqCst) == 0
+        } else {
+            self.awake.fetch_sub(1, Ordering::SeqCst) == 1
+        };
+        if changed {
+            self.shelf.awake(on).await;
+        }
+    }
+
+    /// Suelta los archivos del modelo cargado, para poder quitarlos.
+    pub(crate) async fn free(&self) -> Result<()> {
+        if self.control.run.lock().unwrap().is_some() {
+            bail!("Espera a que termine la respuesta o párala antes de quitar un modelo.");
+        }
+        self.control.runner.unload().await;
+        Ok(())
+    }
+
     pub async fn list(&self) -> Result<LocalState> {
         let start = self.ready().await?;
         let room = self.room(&start);
@@ -337,7 +396,10 @@ impl LocalModels {
             (state.saved.sources.clone(), state.saved.crashed.clone())
         };
         let headers = Arc::clone(&self.headers);
-        let sources = tokio::task::spawn_blocking(move || {
+        let packages = self.packages();
+        let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
+        let folder = PathBuf::from(&start.folder);
+        let (sources, pending) = tokio::task::spawn_blocking(move || {
             let ours = Source {
                 id: OURS.into(),
                 name: "Archivos → Nova → Modelos".into(),
@@ -346,10 +408,16 @@ impl LocalModels {
                 path: Some(start.folder.into()),
             };
             let sources = std::iter::once(ours).chain(sources);
-            sources.map(|source| describe(source, room, crashed.as_deref(), &headers)).collect()
+            let mut sources: Vec<_> =
+                sources.map(|source| describe(source, room, crashed.as_deref(), &headers)).collect();
+            let (own, pending) = split(&packages, &folder, &active);
+            for model in &mut sources[0].models {
+                model.own = own.contains(&model.id);
+            }
+            (sources, pending)
         })
         .await?;
-        Ok(LocalState { room, sources })
+        Ok(LocalState { room, sources, pending })
     }
 
     /// Deja elegir una carpeta o un archivo. Devuelve el modelo, si es un archivo que se puede usar.
@@ -386,11 +454,8 @@ impl LocalModels {
 
     /// Olvida una carpeta o un archivo. No toca nada de lo que tiene.
     pub async fn remove(&self, id: &str) -> Result<()> {
-        if self.control.run.lock().unwrap().is_some() {
-            bail!("Espera a que termine la respuesta o párala antes de quitar un modelo.");
-        }
         // iOS cierra el acceso al archivo: antes hay que soltarlo.
-        self.control.runner.unload().await;
+        self.free().await?;
         let path = {
             let mut state = self.state();
             let index = state.saved.sources.iter().position(|source| source.id == id);
@@ -475,16 +540,6 @@ impl LocalModels {
             self.save(&state.saved)?;
         }
         Ok(())
-    }
-
-    /// Que la pantalla no se bloquee sola mientras alguien lo necesite. Cada `true` lleva su `false`.
-    pub async fn awake(&self, on: bool) {
-        let mut users = self.awake.lock().await;
-        let before = *users > 0;
-        *users = if on { *users + 1 } else { users.saturating_sub(1) };
-        if before != (*users > 0) {
-            self.shelf.awake(on).await;
-        }
     }
 
     fn begin(&self, run: &str) -> CancellationToken {
@@ -596,14 +651,14 @@ fn fitted(id: String, model: OwnModel, room: u64, crashed: Option<&str>) -> Loca
     if problem.is_none() && crashed == Some(id.as_str()) {
         warning = Some(CRASHED.into());
     }
-    LocalModel { id, name, size_bytes, room: fit, context, problem, warning, away, path: path.into() }
+    LocalModel { id, name, size_bytes, room: fit, context, problem, warning, away, own: false, path: path.into() }
 }
 
 #[cfg(all(test, not(target_os = "ios")))]
 mod tests {
     use super::*;
     use crate::gguf::testing::gguf;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
     use tokio::sync::Notify;
 
     const GB: u64 = 1 << 30;
@@ -709,13 +764,14 @@ mod tests {
             std::fs::create_dir(&ours).unwrap();
             let shelf = Arc::new(Folders { ours, ..Folders::default() });
             let runner = Arc::new(Fake { room: AtomicU64::new(6 * GB), ..Fake::default() });
-            let models = LocalModels::new(shelf.clone(), runner.clone(), root.path().join("device-models.json"));
+            let models =
+                LocalModels::new(shelf.clone(), runner.clone(), root.path().join("device-models.json")).unwrap();
             Self { root, shelf, runner, models: Arc::new(models) }
         }
 
         fn reopen(&mut self) {
             let path = self.root.path().join("device-models.json");
-            self.models = Arc::new(LocalModels::new(self.shelf.clone(), self.runner.clone(), path));
+            self.models = Arc::new(LocalModels::new(self.shelf.clone(), self.runner.clone(), path).unwrap());
         }
 
         /// Archivo del tamaño pedido que casi no ocupa disco.
@@ -860,5 +916,49 @@ mod tests {
         phone.ask(id).await.unwrap();
         phone.reopen();
         assert!(phone.models.list().await.unwrap().find(id).unwrap().warning.is_none());
+    }
+
+    #[tokio::test]
+    async fn downloads_go_to_nova_folder_and_only_those_are_deleted() {
+        let mut phone = Phone::new();
+        let hub = crate::model_search::testing::FakeHub::start().await;
+        let point = |models: &mut Arc<LocalModels>| {
+            let models = Arc::get_mut(models).unwrap();
+            models.hub = hub.url.clone();
+            models.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        };
+        point(&mut phone.models);
+        let found = phone.models.search("", Default::default()).await.unwrap();
+        assert!(found.results.iter().any(|model| model.repo == "ana/Chat-4B-GGUF"));
+        let repo = "ana/Raro-GGUF";
+        assert!(phone.models.details(repo).await.unwrap().problem.is_some());
+
+        let repo = "ana/Chat-4B-GGUF";
+        let details = phone.models.details(repo).await.unwrap();
+        let best = details.variants.iter().find(|variant| variant.recommended).unwrap();
+        assert!(details.projector.is_none() && !details.vision, "en el iPhone solo hay texto");
+        let (events, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let on_event: crate::device_downloads::OnEvent = Arc::new(move |event| drop(events.send(event)));
+        phone.models.install(repo, &best.id, on_event).await.unwrap();
+        loop {
+            let crate::protocol::ServerEvent::DownloadProgress { download } = seen.recv().await.unwrap() else {
+                continue;
+            };
+            if download.done {
+                assert_eq!(download.error, None);
+                break;
+            }
+        }
+        let id = format!("nova:{repo}/{}", best.id);
+        let file = phone.shelf.ours.join(repo).join(&best.id);
+        let mine = phone.put("Modelos/ana/Mio.gguf", GB);
+        phone.reopen();
+        let list = phone.models.list().await.unwrap();
+        assert!(list.find(&id).unwrap().own && file.is_file() && list.pending.is_empty());
+        assert!(!list.find("nova:ana/Mio.gguf").unwrap().own);
+        assert!(phone.models.delete("nova:ana/Mio.gguf").await.is_err());
+        phone.models.delete(&id).await.unwrap();
+        assert!(!file.exists() && !phone.shelf.ours.join(repo).exists() && mine.is_file());
+        assert!(phone.models.list().await.unwrap().find(&id).is_none());
     }
 }

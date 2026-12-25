@@ -174,10 +174,10 @@ export function ModelPicker() {
                   ))}
                 </div>
               ))}
-              {computer && (
+              {(computer || device?.cloud?.local) && (
                 <button type="button" role="menuitem" className={row} onClick={() => {
                   close();
-                  useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: true }));
+                  useStore.getState().navigate(() => useStore.setState({ view: "settings", findingModels: computer ? "computer" : "device" }));
                 }}>
                   Buscar más modelos
                 </button>

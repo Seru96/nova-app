@@ -6,6 +6,7 @@
 use crate::client::ClientSink;
 use crate::device_local::LocalModels;
 use crate::downloads;
+use crate::model_search::disk_free;
 use crate::protocol::{DownloadProgress, ServerEvent};
 use anyhow::{bail, ensure, Context, Result};
 use futures_util::future::BoxFuture;
@@ -196,7 +197,7 @@ impl DeviceImages {
         ensure!(!self.installed(), "El modelo de imágenes ya está descargado.");
         std::fs::create_dir_all(&self.folder).context("No se pudo crear la carpeta del modelo.")?;
         let needed = total().saturating_sub(self.saved()) + 300_000_000;
-        if free_space(&self.folder).is_some_and(|free| free < needed) {
+        if disk_free(&self.folder) < needed {
             bail!("Hacen falta {} GB libres para descargarlo.", format!("{:.1}", needed as f64 / 1e9).replace('.', ","));
         }
         if let Err(error) = keep_out_of_backups(&self.folder) {
@@ -288,23 +289,6 @@ impl DeviceImages {
             })
             .await
     }
-}
-
-#[cfg(unix)]
-fn free_space(folder: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statvfs` rellena la estructura, que solo se lee si ha ido bien.
-    unsafe {
-        let mut disk: libc::statvfs = std::mem::zeroed();
-        #[allow(clippy::unnecessary_cast)]
-        (libc::statvfs(path.as_ptr(), &mut disk) == 0).then(|| disk.f_bavail as u64 * disk.f_frsize as u64)
-    }
-}
-
-#[cfg(not(unix))]
-fn free_space(_: &Path) -> Option<u64> {
-    None
 }
 
 /// Se puede volver a descargar: no tiene que ocupar sitio en iCloud.
