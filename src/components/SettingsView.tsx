@@ -38,6 +38,7 @@ import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
 import { ModelSearch } from "./ModelSearch";
 import { OwnModels } from "./OwnModels";
+import { PairingCode } from "./PairingCode";
 import { actionsClass, controlClass, InlineConfirmation, SecretField } from "./SettingsFields";
 import {
   Button,
@@ -477,9 +478,11 @@ function CopyableText({
 
 function PairingControls({
   pairing,
+  onAllowLan,
   onChange,
 }: {
   pairing: PairingInfo;
+  onAllowLan: () => Promise<boolean>;
   onChange: (pairing: PairingInfo) => void;
 }) {
   const attempt = useStore((state) => state.attempt);
@@ -532,15 +535,19 @@ function PairingControls({
   return (
     <div className={dividerClass}>
       <div className="space-y-2">
-        <h3 className={headingClass}>Conectar otro dispositivo</h3>
+        <h3 className={headingClass}>Conectar un iPhone o un iPad</h3>
+
+        <PairingCode reachable={pairing.urls.length > 0} onAllow={onAllowLan} />
+      </div>
+
+      <div className="min-w-0 space-y-2">
+        <h3 className={headingClass}>Conectar a mano</h3>
 
         <p className={hintClass}>
           Usa una de estas direcciones y el token de este equipo.
           No compartas el token con otras personas.
         </p>
-      </div>
 
-      <div className="min-w-0 space-y-2">
         <p className={headingClass}>Token de conexión</p>
 
         <code className="block select-all break-all text-sm text-ink">
@@ -581,13 +588,7 @@ function PairingControls({
             </div>
           ))}
         </div>
-      ) : (
-        <p className={hintClass}>
-          Ahora mismo solo se puede usar Nova desde este equipo. Para conectar
-          un móvil en la misma Wi-Fi, activa «Exponer en la red local» en el
-          apartado Red de estos ajustes y guarda los cambios.
-        </p>
-      )}
+      ) : null}
 
       {!pairing.tailscale && (
         <p className="text-sm leading-5 text-warn">
@@ -1329,6 +1330,30 @@ export function SettingsView() {
     }
   }
 
+  /** Abre Nova a la red local sin guardar el resto del borrador. */
+  async function allowLan(): Promise<boolean> {
+    const result = await attempt(async () => {
+      const { settings } = await api.settings();
+      return api.saveSettings({ ...settings, server: { ...settings.server, expose_lan: true } });
+    });
+    if (!result) {
+      return false;
+    }
+    const open = (settings: Settings) => ({
+      ...settings,
+      server: { ...settings.server, expose_lan: true },
+    });
+    setData((current) =>
+      current && {
+        ...current,
+        reply: { ...current.reply, settings: open(current.reply.settings) },
+        draft: open(current.draft),
+      },
+    );
+    setTimeout(() => void loadPairing(), 500);
+    return true;
+  }
+
   async function save() {
     if (!data || savingRef.current) {
       return;
@@ -1822,6 +1847,7 @@ export function SettingsView() {
                     {pairing && (
                       <PairingControls
                         pairing={pairing}
+                        onAllowLan={allowLan}
                         onChange={setPairing}
                       />
                     )}

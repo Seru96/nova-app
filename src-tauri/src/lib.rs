@@ -25,6 +25,7 @@ pub mod llama_support;
 mod llama_text;
 pub mod model_files;
 pub mod model_search;
+pub mod pairing;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod photos;
 pub mod placement;
@@ -179,7 +180,6 @@ async fn connect_local(app: AppHandle, client: State<'_, Arc<RemoteClient>>) -> 
 
 #[tauri::command]
 async fn add_computer(
-    device: State<'_, Arc<DeviceChat>>,
     id: Option<String>,
     app: AppHandle,
     client: State<'_, Arc<RemoteClient>>,
@@ -187,12 +187,43 @@ async fn add_computer(
     token: String,
 ) -> CommandResult<()> {
     client.add(&url, token.trim(), id.as_deref()).await.map_err(shown)?;
-    device.use_computer().map_err(shown)?;
+    computer_added(&app)
+}
+
+/// Lo que sigue a vincular un ordenador, por cualquier vía.
+fn computer_added(app: &AppHandle) -> CommandResult<()> {
+    app.state::<Arc<DeviceChat>>().use_computer().map_err(shown)?;
     // Sin permiso todo funciona igual, solo que sin avisos del sistema.
     if let Err(error) = app.notification().request_permission() {
         tracing::warn!(%error, "no se pudo pedir permiso para notificar");
     }
     Ok(())
+}
+
+/// Vincula el ordenador de un enlace `nova://pair`, abierto desde la cámara del sistema.
+#[tauri::command]
+async fn pair_computer(app: AppHandle, client: State<'_, Arc<RemoteClient>>, link: String) -> CommandResult<()> {
+    client.pair(&link).await.map_err(shown)?;
+    computer_added(&app)
+}
+
+/// Lee el código QR con la cámara. Lo leído no pasa por JavaScript. Devuelve
+/// `false` si el usuario la cierra.
+#[tauri::command]
+async fn scan_computer(app: AppHandle, client: State<'_, Arc<RemoteClient>>) -> CommandResult<bool> {
+    #[cfg(target_os = "ios")]
+    {
+        let scanner = app.state::<tauri_plugin_device_model::DeviceModel<tauri::Wry>>();
+        let Some(link) = scanner.scan_code().await? else { return Ok(false) };
+        client.pair(&link).await.map_err(shown)?;
+        computer_added(&app)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, client);
+        Err("El código QR se escanea desde el iPhone o el iPad.".into())
+    }
 }
 
 #[tauri::command]
@@ -518,6 +549,26 @@ fn pairing_info(app: AppHandle) -> CommandResult<PairingInfo> {
         let _ = app;
         Err("Los datos de vinculación están en el Nodo Cerebro.".into())
     }
+}
+
+/// Un código QR nuevo para vincular un móvil. El anterior deja de valer.
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn start_pairing(desktop: State<'_, desktop::Desktop>) -> CommandResult<pairing::QrImage> {
+    let invitation = desktop.server.invite().await.map_err(shown)?;
+    pairing::qr_image(&invitation.link()).map_err(shown)
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn pairing_status(desktop: State<'_, desktop::Desktop>) -> pairing::PairingStatus {
+    desktop.server.pairing.status()
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+fn stop_pairing(desktop: State<'_, desktop::Desktop>) {
+    desktop.server.pairing.cancel();
 }
 
 #[tauri::command]
@@ -960,6 +1011,14 @@ pub fn run() {
             device_sync,
             take_link,
             pairing_info,
+            pair_computer,
+            scan_computer,
+            #[cfg(not(target_os = "ios"))]
+            start_pairing,
+            #[cfg(not(target_os = "ios"))]
+            pairing_status,
+            #[cfg(not(target_os = "ios"))]
+            stop_pairing,
             rotate_token,
             set_autostart,
             set_theme,

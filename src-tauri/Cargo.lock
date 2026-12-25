@@ -3653,6 +3653,7 @@ dependencies = [
  "objc2-ui-kit",
  "pdf-extract",
  "pulldown-cmark",
+ "qrcode",
  "quick-xml 0.42.0",
  "rand 0.10.5",
  "regex",
@@ -4682,6 +4683,12 @@ name = "pxfm"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

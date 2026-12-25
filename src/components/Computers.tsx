@@ -23,7 +23,7 @@ function Dot({ online }: { online: boolean }) {
   return <span aria-hidden className={`size-2.5 shrink-0 rounded-full ${online ? "bg-good" : "border border-line"}`} />;
 }
 
-function ComputerForm({ computer, keepToken, run }: { computer?: Computer; keepToken?: boolean; run: (action: () => Promise<void>) => Promise<void> }) {
+function ComputerForm({ computer, keepToken, run }: { computer?: Computer; keepToken?: boolean; run: (action: () => Promise<void | boolean>) => Promise<void> }) {
   const [url, setUrl] = useState(computer?.url ?? "");
   const [token, setToken] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -77,11 +77,12 @@ export function Computers({ settings, pairing, onDone }: { settings?: boolean; p
   const navigate = useStore((state) => state.navigate);
   const [results, setResults] = useState<Results>({});
   const [adding, setAdding] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [removing, setRemoving] = useState<string>();
   const [editing, setEditing] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
   const rejected = pairing && connection?.state === "rejected" ? profile?.computers.find((c) => c.id === connection.computer) : undefined;
-  const showForm = adding || !!rejected || (pairing && !desktop && !profile?.computers.length);
+  const showForm = adding || (desktop && !!rejected);
 
   useEffect(() => {
     const element = panel.current;
@@ -115,9 +116,10 @@ export function Computers({ settings, pairing, onDone }: { settings?: boolean; p
     };
   }, [alone, profile, connection?.state, connection?.computer]);
 
-  async function run(action: () => Promise<void>) {
+  /** Con `false`, el usuario se ha echado atrás y todo sigue como estaba. */
+  async function run(action: () => Promise<void | boolean>) {
     await attempt(async () => {
-      await action();
+      if ((await action()) === false) return;
       await useStore.getState().refreshComputers();
       setAdding(false);
       setRemoving(undefined);
@@ -160,11 +162,27 @@ export function Computers({ settings, pairing, onDone }: { settings?: boolean; p
           ))}
         </div>
       ))}
-      {rejected && <p role="alert" className="text-bad">El token de «{rejected.name}» ha caducado. Copia el actual en Ajustes de ese equipo.</p>}
+      {rejected && <p role="alert" className="text-bad">El token de «{rejected.name}» ha caducado. {desktop ? "Copia el actual en Ajustes de ese equipo." : "Escanea el código QR de ese equipo."}</p>}
+      {!desktop && (
+        <>
+          <Button
+            variant="primary"
+            className="min-h-12 w-full"
+            disabled={scanning}
+            onClick={() => navigate(() => {
+              setScanning(true);
+              void run(api.scanComputer).finally(() => setScanning(false));
+            })}
+          >
+            {scanning ? "Conectando…" : "Escanear código QR"}
+          </Button>
+          {!settings && <p className="text-xs text-soft">En el ordenador: Ajustes, Este dispositivo, «Mostrar código QR».</p>}
+        </>
+      )}
       {showForm ? (
         <ComputerForm key={rejected?.id} computer={rejected} run={run} />
       ) : (
-        <Button className="min-h-11 w-full" icon={<Plus size={16} aria-hidden />} onClick={() => navigate(() => setAdding(true))}>Añadir equipo</Button>
+        <Button className="min-h-11 w-full" icon={<Plus size={16} aria-hidden />} onClick={() => navigate(() => setAdding(true))}>{desktop ? "Añadir equipo" : "Escribir los datos a mano"}</Button>
       )}
     </div>
   );

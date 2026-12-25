@@ -362,6 +362,14 @@ export interface PairingInfo {
   autostart: boolean;
 }
 
+export type PairingStatus = "waiting" | "used" | "expired";
+
+export interface QrImage {
+  size: number;
+  /** Trazado SVG de los cuadros negros. */
+  path: string;
+}
+
 // ---------------------------------------------------------------- Ajustes ---
 
 export interface SharedFolder {

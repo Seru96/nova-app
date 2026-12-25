@@ -11,9 +11,9 @@
   </array>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Nova usa la red local para conectarse con tu Nodo Cerebro.</string>
-  <!-- Sin este texto, iOS cierra la app al elegir «Hacer foto». -->
+  <!-- Sin este texto, iOS cierra la app al elegir «Hacer foto» o al escanear un código. -->
   <key>NSCameraUsageDescription</key>
-  <string>Nova usa la cámara para que puedas enviarle fotos en el chat.</string>
+  <string>Nova usa la cámara para enviar fotos en el chat y para escanear el código QR de tu ordenador.</string>
   <!-- También sin este, al guardar una imagen en Fotos. -->
   <key>NSPhotoLibraryAddUsageDescription</key>
   <string>Nova guarda en Fotos las imágenes que le pides crear.</string>

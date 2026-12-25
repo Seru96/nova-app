@@ -6,6 +6,7 @@
 //! JavaScript y no hacen falta excepciones de App Transport Security.
 
 use crate::computers::{Computer, Profile};
+use crate::pairing::Invitation;
 use crate::secrets::Secrets;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -28,6 +29,8 @@ const CHANGED: &str = "Has cambiado de equipo.";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bytes por segundo de la conexión más lenta que se espera.
 const SLOWEST_UPLOAD: u64 = 100_000;
+/// Lo que se insiste en llegar al ordenador recién escaneado.
+const PAIRING_PATIENCE: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Sin noticias del servidor durante este tiempo, la conexión se da por rota.
 const SILENCE_LIMIT: Duration = Duration::from_secs(50);
@@ -209,19 +212,81 @@ impl RemoteClient {
         for c in self.profile()?.computers {
             let skip = connected.as_ref() == Some(&c.id);
             pending.push(async move {
-                let check = async {
-                    let url = normalize_url(&c.url)?.join("api/v1/status")?;
-                    let reply = self.http.get(url).send().await?;
-                    Ok::<_, anyhow::Error>(
-                        reply.status().as_u16() == 401
-                            && reply.json::<Value>().await? == serde_json::json!({"error":"Token no válido."}),
-                    )
-                };
-                let online = skip || matches!(tokio::time::timeout(Duration::from_secs(4), check).await, Ok(Ok(true)));
+                let online = skip || matches!(normalize_url(&c.url), Ok(url) if self.answers(&url).await);
                 (c.id, online)
             });
         }
         Ok(pending.collect().await)
+    }
+
+    /// Hay una Nova en esa dirección. Se pregunta sin token.
+    async fn answers(&self, base: &Url) -> bool {
+        let check = async {
+            let reply = self.http.get(base.join("api/v1/status")?).send().await?;
+            Ok::<_, anyhow::Error>(
+                reply.status().as_u16() == 401
+                    && reply.json::<Value>().await? == serde_json::json!({"error":"Token no válido."}),
+            )
+        };
+        matches!(tokio::time::timeout(Duration::from_secs(4), check).await, Ok(Ok(true)))
+    }
+
+    /// Vincula el ordenador que ha enseñado el código QR.
+    pub async fn pair(self: &Arc<Self>, link: &str) -> Result<()> {
+        let invitation = Invitation::parse(link)?;
+        let urls = invitation.urls()?;
+        let started = tokio::time::Instant::now();
+        let base = loop {
+            // A la vez, pero gana la primera de la lista que conteste.
+            let mut checks: futures_util::stream::FuturesOrdered<_> =
+                urls.iter().map(|url| async move { self.answers(url).await.then_some(url) }).collect();
+            let mut found = None;
+            while let Some(answer) = checks.next().await {
+                if answer.is_some() {
+                    found = answer;
+                    break;
+                }
+            }
+            if let Some(url) = found {
+                break url;
+            }
+            // La primera vez, iOS corta la red local hasta que el usuario acepta el aviso.
+            if started.elapsed() > PAIRING_PATIENCE {
+                bail!(
+                    "No se pudo llegar a «{}». Conecta los dos equipos a la misma Wi-Fi, o a Tailscale, y permite a \
+                     Nova usar la red local.",
+                    invitation.name
+                );
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        let reply = self
+            .http
+            .post(base.join("api/v1/pair")?)
+            .json(&serde_json::json!({ "code": invitation.code }))
+            .send()
+            .await
+            .map_err(|error| anyhow!("Se ha cortado la conexión con «{}»: {}", invitation.name, root_cause(&error)))?;
+        let status = reply.status();
+        let reply: Value = reply.json().await.unwrap_or_default();
+        if !status.is_success() {
+            let error = reply["error"].as_str().unwrap_or("El ordenador no ha aceptado el código QR.");
+            bail!("{error} Crea otro en el ordenador.");
+        }
+        let token = reply["token"].as_str().context("El ordenador no ha dado acceso.")?;
+        let known = self.known(token, &urls)?;
+        self.add(base.as_str(), token, known.as_deref()).await
+    }
+
+    /// El equipo guardado que es ese mismo ordenador, aunque ahora use otra dirección.
+    fn known(&self, token: &str, urls: &[Url]) -> Result<Option<String>> {
+        let computers = self.profile()?.computers;
+        for computer in &computers {
+            if self.secrets.get(&format!("{}_token", computer.id))?.as_deref() == Some(token) {
+                return Ok(Some(computer.id.clone()));
+            }
+        }
+        Ok(computers.into_iter().find(|c| urls.iter().any(|url| url.as_str() == c.url)).map(|c| c.id))
     }
 
     pub async fn connect(self: &Arc<Self>, mode: ConnectionMode, url: &str, token: &str) -> Result<()> {
