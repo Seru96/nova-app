@@ -494,7 +494,7 @@ impl Brain {
             .unwrap()
             .insert(id.clone(), Pending { intervention: intervention.clone(), answer: sender });
         let run = intervention.run_id.clone();
-        let local = self.screen_request(&run) == ScreenRequest::Local;
+        let local = self.screen_request(&run) == ScreenRequest::Local || self.computer.is_aside();
         let previous = local.then(|| self.computer.before_question()).flatten();
         self.emit(ServerEvent::InterventionRequested { intervention });
         self.yield_slot(&run);

@@ -21,11 +21,18 @@ impl Request {
             {
                 bail!("Usa «element» en lugar de las coordenadas.")
             }
-            let n = n
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
+            // Los modelos pequeños escriben 12, "12" o "[12]".
+            let written = n.as_str().map_or_else(|| n.to_string(), str::to_string);
+            let n = written
+                .trim_matches(|c| matches!(c, '[' | ']' | ' '))
+                .parse::<usize>()
+                .ok()
                 .filter(|v| *v > 0)
                 .context("Número de elemento no válido.")?;
+            // Con número manda el nombre real del control.
+            if args.get("target").is_none() && kind != "scroll" {
+                args["target"] = "".into();
+            }
             args["x"] = 0.into();
             args["y"] = 0.into();
             Some(n)
@@ -58,11 +65,15 @@ fn presses(action: &Action) -> bool {
         if matches!(safety::normalize_keys(keys).split('+').next_back(), Some("enter" | "space")))
 }
 
-fn judge(action: &Action, actual: Option<&Element>) -> Verdict {
+pub(super) fn judge(action: &Action, actual: Option<&Element>) -> Verdict {
     let original = safety::judge(action);
     let Some(e) = actual else { return original };
     if e.own {
         return Verdict::Deny("Nova no puede actuar sobre su propia ventana");
+    }
+    if e.role == elements::Role::Radio && matches!(action, Action::Click { .. }) {
+        // Marcar una opción no compromete a nada, aunque su texto hable de pagos.
+        return Verdict::Allow;
     }
     let name = &e.name;
     let actual = match action {
@@ -166,6 +177,10 @@ impl ComputerControl {
         }
         if let Verdict::Confirm(reason) = judge(action, destination.as_ref()) {
             decision = Verdict::Confirm(reason)
+        }
+        let commits = presses(action) || matches!(action, Action::Click { .. } | Action::DoubleClick { .. });
+        if decision == Verdict::Allow && commits && s.page.as_ref().is_some_and(|page| page.pays()) {
+            decision = Verdict::Confirm("Estás en una página de pago");
         }
         if let Verdict::Confirm(reason) = decision {
             if !Grant::take(&mut s.grant, action, id, actual.as_ref(), destination.as_ref()) {

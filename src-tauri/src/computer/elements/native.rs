@@ -20,6 +20,8 @@ enum Query {
     Foreground,
 }
 type Id = (u32, usize);
+/// En el Mac la lista incluye la página web entera, que puede tardar en cargar.
+const LIST_MS: u64 = if cfg!(target_os = "macos") { 12_000 } else { 1_500 };
 struct Read {
     query: Query,
     end: Instant,
@@ -46,7 +48,7 @@ impl Read {
             _ => id,
         };
         if id.0 == std::process::id() || target.0 == std::process::id() {
-            bail!("Nova no puede actuar sobre su propia ventana.")
+            bail!(OWN)
         }
         let mut out = self.output.lock().unwrap();
         out.id = id;
@@ -86,7 +88,7 @@ fn query(query: Query) -> Result<Elements> {
     static LIST: AtomicBool = AtomicBool::new(false);
     static POINT: AtomicBool = AtomicBool::new(false);
     let list = matches!(query, Query::List);
-    let (busy, ms) = if list { (&LIST, 1500) } else { (&POINT, 300) };
+    let (busy, ms) = if list { (&LIST, LIST_MS) } else { (&POINT, 300) };
     let end = Instant::now() + Duration::from_millis(ms);
     let output = Arc::new(Mutex::new(Elements::default()));
     let mut read = Read { query, end, output: output.clone(), bounds: Area { x: 0, y: 0, width: 0, height: 0 } };
@@ -139,7 +141,9 @@ fn query(query: Query) -> Result<Elements> {
 impl ElementSource for Native {
     fn list(&self, _: bool) -> Result<Elements> {
         let mut list = query(Query::List)?;
-        list.prioritize();
+        if list.page.is_none() {
+            list.prioritize();
+        }
         Ok(list)
     }
     fn at(&self, x: i32, y: i32) -> Result<Option<Element>> {
@@ -167,5 +171,17 @@ impl ElementSource for Native {
     #[cfg(target_os = "macos")]
     fn secure(&self) -> bool {
         platform::secure()
+    }
+    #[cfg(target_os = "macos")]
+    fn refresh(&self, e: &Element) -> Result<Option<Element>> {
+        platform::refresh(e)
+    }
+    #[cfg(target_os = "macos")]
+    fn reveal(&self, e: &Element) -> Result<()> {
+        platform::reveal(e)
+    }
+    #[cfg(target_os = "macos")]
+    fn press(&self, e: &Element) -> Result<()> {
+        platform::press(e)
     }
 }

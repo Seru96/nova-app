@@ -6,6 +6,8 @@ type WindowId = (u32, usize);
 pub(super) struct Visibility {
     pub app: Option<tauri::AppHandle>,
     tray: Mutex<Option<(std::time::Instant, WindowId)>>,
+    /// Se ha escondido sola porque tapaba lo que tenía que usar.
+    aside: AtomicBool,
     previous: Mutex<Option<(std::time::Instant, WindowId)>>,
 }
 
@@ -26,6 +28,36 @@ impl ComputerControl {
     pub(crate) fn show_main(&self) {
         if let Some(app) = &self.visibility.app {
             crate::desktop::show_window(app);
+        }
+    }
+
+    pub(crate) fn is_aside(&self) -> bool {
+        self.visibility.aside.load(Ordering::SeqCst)
+    }
+
+    /// Si la ventana de Nova está delante, se aparta. Sin esto, quien le pide algo
+    /// desde el chat sin pulsar «Usar la pantalla» solo vería fallos.
+    pub(super) async fn step_aside(&self) -> Result<()> {
+        let source = self.source.clone();
+        let covered = move || source.foreground().is_err_and(|error| error.to_string() == elements::OWN);
+        if !tokio::task::spawn_blocking(covered).await? {
+            return Ok(());
+        }
+        self.visibility.aside.store(true, Ordering::SeqCst);
+        (self.hide)()?;
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if self.source.foreground().is_ok() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Vuelve a enseñar la ventana si se había apartado.
+    pub(super) fn come_back(&self) {
+        if self.visibility.aside.swap(false, Ordering::SeqCst) {
+            self.show_main();
         }
     }
 

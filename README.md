@@ -172,6 +172,13 @@ pantalla. `Ctrl+Mayús+Espacio` (`⌃⇧Espacio` en Mac) abre Nova con él encen
 cualquier programa. Si el modelo no ve imágenes, Nova le lee los botones y textos; en
 algunos programas no se puede.
 
+En el Mac, si delante hay una web en Safari, Chrome u otro navegador basado en Chromium,
+Nova lee la página entera por Accesibilidad, numera lo que se puede usar y lleva el ratón
+hasta lo que elige, desplazando la página si hace falta. En una página de pago pregunta
+antes de cada botón, y nunca escribe contraseñas ni tarjetas. También vale pedirlo en el
+chat, sin el botón: Nova se aparta mientras trabaja. En **Simulación** pregunta si puede
+actuar de verdad solo en ese encargo. En Windows aún usa solo lo que se ve en pantalla.
+
 La pantalla se envía al modelo activo. Si es de la nube, Nova te pide permiso la primera
 vez, y puedes retirarlo en Ajustes.
 

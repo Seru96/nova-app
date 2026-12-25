@@ -118,7 +118,7 @@ fn clipping_privacy_and_limits() {
         assert_eq!(elements::labels(p, || panic!("no se debe leer")), (String::new(), None));
     }
     assert!(Request::parse(&json!({"action":"click","target":"Aceptar"}), false, 4096).is_err());
-    assert!(Request::parse(&json!({"action":"click","element":1}), false, 4096).is_err());
+    assert!(Request::parse(&json!({"action":"click","element":1}), false, 4096).is_ok());
     assert!(Request::parse(&json!({"action":"type_text","target":"Campo","text":"hola"}), false, 4096).is_err());
     for name in ["click", "double_click", "right_click", "scroll", "type_text"] {
         let args = json!({"action":name,"element":2,"target":"Campo","text":"hola","direction":"up"});
