@@ -45,7 +45,8 @@ impl Trial {
         let desktop = Arc::new(FakeDesktop::default());
         *desktop.controls.lock().unwrap() = shop(url);
         let control = control(&desktop);
-        Self { desktop, control, settings: settings(mode), run: CancellationToken::new(), judge: judge(allow) }
+        let settings = ComputerSettings { max_actions: 20, ..settings(mode) };
+        Self { desktop, control, settings, run: CancellationToken::new(), judge: judge(allow) }
     }
     async fn step(&self, args: Value) -> Result<String> {
         let request = Request::parse(&args, true, 16384)?;
@@ -119,7 +120,9 @@ async fn disabled_and_renamed_controls_are_not_pressed() {
 #[tokio::test(start_paused = true)]
 async fn paying_always_asks_with_the_real_name() {
     let t = Trial::new(ComputerMode::Live, false, "https://tienda.example/checkout/payment");
-    t.step(json!({"action":"look"})).await.unwrap();
+    let page = t.step(json!({"action":"look"})).await.unwrap();
+    assert!(page.starts_with("Estás en la página donde se paga"), "{page}");
+    assert!(t.control.at_payment("r") && !t.control.at_payment("otro"));
     // Da igual cómo lo llame el modelo.
     assert!(t.step(json!({"action":"click","element":4,"target":"Cerrar aviso"})).await.is_err());
     let asked = t.judge.asked.lock().unwrap().clone();
@@ -142,6 +145,9 @@ async fn types_only_in_the_chosen_field() {
     t.change(|items| items[7].value = Some("08001".into()));
     t.step(json!({"action":"look"})).await.unwrap();
     assert!(t.step(json!({"action":"type_text","element":4,"text":"28001"})).await.is_err());
+    let blind = json!({"action":"type_text","target":"Código postal","text":"28001","x":350,"y":420});
+    assert!(t.step(blind).await.unwrap_err().to_string().contains("«element»"));
+    assert!(t.log().is_empty());
     t.step(json!({"action":"type_text","element":7,"text":"28001"})).await.unwrap();
     let all = if cfg!(target_os = "macos") { "keys meta+a" } else { "keys ctrl+a" };
     assert_eq!(t.log()[1..], [all.to_string(), "type 28001".into()]);
@@ -211,5 +217,15 @@ async fn signing_in_always_asks() {
     let asked = t.judge.asked.lock().unwrap().clone();
     assert!(asked.len() == 3 && asked.iter().all(|text| text.contains("iniciar sesión")), "{asked:?}");
     assert!(t.step(json!({"action":"type_text","element":2,"text":"x"})).await.is_err());
+    assert!(t.log().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkout_steps_ask_but_are_not_the_end() {
+    let t = Trial::new(ComputerMode::Live, false, "https://tienda.example/checkout/entrega");
+    let page = t.step(json!({"action":"look"})).await.unwrap();
+    assert!(!page.contains("donde se paga") && !t.control.at_payment("r"), "{page}");
+    assert!(t.step(json!({"action":"click","element":4})).await.is_err());
+    assert!(t.judge.asked.lock().unwrap()[0].contains("paso de la compra"));
     assert!(t.log().is_empty());
 }

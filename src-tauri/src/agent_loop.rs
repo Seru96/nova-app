@@ -719,6 +719,8 @@ impl Executor {
                     ))
                 } else if goal.depth == 0
                     && reviews < MAX_REVIEWS
+                    // Llegar al pago es donde Nova se para: un repaso no debe empujarla a seguir.
+                    && !self.brain.computer.at_payment(&self.run_id)
                     && (step > 1 || CLAIMS_ACTION.is_match(&result))
                 {
                     reviews += 1;
@@ -871,6 +873,12 @@ impl Executor {
         match decision.action.as_str() {
             "ask_user" => {
                 let question = text_arg(&decision.args, "question")?;
+                if crate::computer::safety::asks_secret(&question) {
+                    bail!(
+                        "Nova no pide contraseñas ni datos de tarjetas. Si solo falta eso, termina con finish y di al \
+                         usuario que siga él desde ahí."
+                    );
+                }
                 let options = decision.args["options"]
                     .as_array()
                     .into_iter()

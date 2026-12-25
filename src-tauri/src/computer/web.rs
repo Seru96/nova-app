@@ -116,10 +116,17 @@ impl PageView {
         self.lines.iter().find(|(number, _)| n > 0 && *number == n).map(|(_, e)| e)
     }
 
+    fn path(&self) -> String {
+        url::Url::parse(&self.url).map(|url| url.path().to_lowercase()).unwrap_or_default()
+    }
+
     /// Por qué hay que preguntar antes de pulsar cualquier cosa en esta página.
     pub fn caution(&self) -> Option<&'static str> {
         if self.pays() {
             Some("Estás en una página de pago")
+        } else if self.path().contains("checkout") {
+            // Aún puede faltar la entrega, pero algunas tiendas cobran desde aquí.
+            Some("Estás en un paso de la compra")
         } else if self.lines.iter().any(|(_, e)| e.password) {
             // El navegador puede haber rellenado ya la contraseña.
             Some("Puede iniciar sesión con tu cuenta")
@@ -129,9 +136,9 @@ impl PageView {
     }
 
     /// Está en el paso de pagar: ahí cualquier botón puede cerrar la compra.
-    fn pays(&self) -> bool {
-        let path = url::Url::parse(&self.url).map(|url| url.path().to_lowercase()).unwrap_or_default();
-        ["payment", "checkout", "/pago", "/pay/", "billing", "placeorder", "place-order"].iter().any(|word| path.contains(word))
+    pub fn pays(&self) -> bool {
+        let path = self.path();
+        ["payment", "/pago", "/pay/", "billing", "placeorder", "place-order"].iter().any(|word| path.contains(word))
             || self.lines.iter().any(|(_, e)| e.role == Role::Field && super::safety::is_card(&e.name))
     }
 
