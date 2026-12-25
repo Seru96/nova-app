@@ -321,8 +321,18 @@ export interface DeviceCloudState {
   account: { email: string | null; enabled: boolean; paused: boolean; models: { slug: string; display_name: string }[] };
 }
 
+/** El modelo de imágenes del iPhone o el iPad. */
+export interface DeviceImages {
+  installed: boolean;
+  downloading: boolean;
+  size_bytes: number;
+  saved_bytes: number;
+  warning: string | null;
+}
+
 export interface DeviceState {
   cloud?: DeviceCloudState;
+  images?: DeviceImages | null;
   mode: AnswerMode;
   status: {
     /** «iPhone» o «iPad». */

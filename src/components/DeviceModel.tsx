@@ -1,6 +1,7 @@
 import { Cpu } from "./icons";
 import { answerModes, answerer, isCloud, providers } from "../lib/device";
 import { DeviceCloud, ManageUsage } from "./DeviceCloud";
+import { DeviceImages } from "./DeviceImages";
 import { DeviceOwnModels } from "./DeviceOwnModels";
 import { api } from "../lib/api";
 import { useStore } from "../store";
@@ -48,6 +49,7 @@ export function DeviceModelSection() {
         )}
       </Section>
       {device.cloud?.local && <DeviceOwnModels cloud={device.cloud} local={device.cloud.local} />}
+      {device.images && <DeviceImages images={device.images} device={status.device} />}
       {device.cloud && <DeviceCloud cloud={device.cloud} />}
     </>
   );

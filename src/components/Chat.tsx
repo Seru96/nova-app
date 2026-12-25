@@ -5,7 +5,7 @@ import {
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } from "../lib/attachments";
-import { answerer, deviceOfRun, engineOfRun, isDeviceRun, providers } from "../lib/device";
+import { answerer, deviceOfRun, engineOfRun, isDeviceImage, isDeviceRun, providers } from "../lib/device";
 import { type Viewer, viewerOf } from "../lib/preview";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
@@ -159,6 +159,7 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
 }
 
 function answeredBy(runId: string): string {
+  if (isDeviceImage(runId)) return `Hecho en el ${deviceOfRun(runId)}`;
   const engine = engineOfRun(runId);
   if (engine === "local") return `Contestado por tu modelo en el ${deviceOfRun(runId)}`;
   return `Contestado por ${engine === "apple" ? "el modelo de Apple" : providers[engine]} en el ${deviceOfRun(runId)}`;

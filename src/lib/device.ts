@@ -20,6 +20,11 @@ export function isCloud(engine: DeviceEngine): boolean {
   return engine !== "apple" && engine !== "local";
 }
 
+/** Una imagen creada en el propio dispositivo. */
+export function isDeviceImage(runId: string | null | undefined): boolean {
+  return /^device-(?:iphone|ipad)-images-/.test(runId ?? "");
+}
+
 export function engineOfRun(runId: string): DeviceEngine {
   const match = /^device-(?:iphone|ipad)-(chatgpt|claude|openai|gemini|local)-/.exec(runId);
   return (match?.[1] as DeviceEngine | undefined) ?? "apple";

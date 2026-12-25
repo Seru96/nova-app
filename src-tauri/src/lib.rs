@@ -11,11 +11,14 @@ pub mod device_chat;
 pub mod device_cloud;
 #[cfg(target_os = "ios")]
 mod device_files;
+pub mod device_images;
 #[cfg(any(target_os = "ios", all(test, feature = "local-llm")))]
 mod device_llama;
 pub mod device_local;
+pub mod downloads;
 pub mod engine;
 pub mod gguf;
+pub mod intent;
 pub mod llama_support;
 #[cfg(any(target_os = "ios", feature = "local-llm"))]
 mod llama_text;
@@ -39,10 +42,8 @@ desktop_modules!(
     computer,
     desktop,
     documents,
-    downloads,
     email,
     images,
-    intent,
     launcher,
     local_engine,
     mcp,
@@ -308,6 +309,21 @@ async fn device_local_remove(device: State<'_, Arc<DeviceChat>>, id: String) -> 
 #[tauri::command]
 async fn device_local_download(device: State<'_, Arc<DeviceChat>>, id: String) -> CommandResult<()> {
     device.model.local().map_err(shown)?.download(&id).await.map_err(shown)
+}
+
+#[tauri::command]
+fn device_images_install(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.images().and_then(|images| images.install()).map_err(shown)
+}
+
+#[tauri::command]
+fn device_images_pause(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.images().map(|images| images.pause()).map_err(shown)
+}
+
+#[tauri::command]
+fn device_images_delete(device: State<'_, Arc<DeviceChat>>) -> CommandResult<()> {
+    device.images().and_then(|images| images.delete()).map_err(shown)
 }
 
 #[tauri::command]
@@ -663,18 +679,26 @@ async fn save_document(
     save_download(&app, &name, &bytes)
 }
 
-/// Añade una imagen del Nodo Cerebro a la app Fotos de este dispositivo.
+/// Añade a la app Fotos una imagen creada aquí o en el Nodo Cerebro.
 #[tauri::command]
-async fn save_photo(client: State<'_, Arc<RemoteClient>>, id: String, name: String) -> CommandResult<()> {
+async fn save_photo(
+    client: State<'_, Arc<RemoteClient>>,
+    device: State<'_, Arc<DeviceChat>>,
+    id: String,
+    name: String,
+) -> CommandResult<()> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        let bytes = client.download(&format!("artifacts/{id}/file")).await.map_err(shown)?;
+        let bytes = match device.picture(&id).map_err(shown)? {
+            Some(bytes) => bytes,
+            None => client.download(&format!("artifacts/{id}/file")).await.map_err(shown)?,
+        };
         // Puede quedarse esperando a que se conteste al permiso.
         tokio::task::spawn_blocking(move || photos::save(&name, &bytes)).await.map_err(shown)?.map_err(shown)
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
-        let _ = (client, id, name);
+        let _ = (client, device, id, name);
         Err("Este dispositivo no tiene la app Fotos.".into())
     }
 }
@@ -773,8 +797,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let model = Arc::new(device_chat::NoModel);
     let models = DeviceModels::new(model, secrets.clone())?;
     #[cfg(target_os = "ios")]
-    let models = models.with_local(device_files::open(&handle, &data_dir)?);
-    let device = Arc::new(DeviceChat::with_models(models, sink.clone(), data_dir.join("device-chats.json"))?);
+    let (models, images) = {
+        let (local, painter) = device_files::open(&handle, &data_dir)?;
+        let folder = data_dir.join("device-image-model");
+        let images = device_images::DeviceImages::new(folder, local.clone(), painter, sink.clone())?;
+        (models.with_local(local), images)
+    };
+    let device = DeviceChat::with_models(models, sink.clone(), data_dir.join("device-chats.json"))?;
+    #[cfg(target_os = "ios")]
+    let device = device.with_images(images);
+    let device = Arc::new(device);
     let alone = device.mode() == AnswerMode::Device;
     app.manage(device);
     app.manage(Arc::new(RemoteClient::new(Arc::clone(&secrets), data_dir.join("connection.json"), sink)?));
@@ -867,6 +899,9 @@ pub fn run() {
             device_local_pick,
             device_local_remove,
             device_local_download,
+            device_images_install,
+            device_images_pause,
+            device_images_delete,
             chatgpt_login,
             chatgpt_cancel_login,
             chatgpt_logout,

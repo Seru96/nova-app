@@ -6,9 +6,12 @@
 
 use crate::client::ClientSink;
 use crate::device_cloud::{CloudState, DeviceModels, Engine, Selection, CONNECTION};
-use crate::engine::Meter;
+use crate::device_images::{DeviceImages, ImagesState};
+use crate::engine::{Meter, CANCELLED};
+use crate::intent;
 use crate::protocol::*;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,7 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 const PROMPT: &str = "Eres Nova, el asistente personal del usuario. Responde en su idioma, con claridad y sin relleno.
@@ -24,6 +28,16 @@ Ahora funcionas solo con el modelo de este dispositivo, sin el ordenador del usu
 usar archivos, manejar el ordenador ni consultar internet. Si te piden algo así, di que hace falta que Nova se conecte \
 al ordenador y ofrece lo que sí puedas hacer, como preparar el texto. No digas que has hecho algo que no puedes hacer. \
 Si no sabes un dato, dilo.";
+
+/// Para que el modelo que contesta describa la imagen antes de crearla.
+const PICTURE_PROMPT: &str = "You write prompts for an image generator. Read the conversation and describe the image the \
+user wants now, in English, in one paragraph of at most 80 words: subject, setting, style, light and colours. Keep every \
+detail the user gave and any text that must appear, in quotes and in its original language. Reply only with the \
+description.";
+/// Si no la tiene en este rato, se usa lo que ha escrito el usuario.
+const PICTURE_PROMPT_TIME: Duration = Duration::from_secs(40);
+const NO_IMAGES: &str = "Este dispositivo aún no puede crear imágenes. Descarga el modelo en Ajustes → Crear imágenes: \
+ocupa 4,3 GB, es gratis y después funciona sin internet. Cuando termine, vuelve a pedírmela.";
 
 /// Quién contesta en el móvil.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +97,9 @@ struct Chat {
     computer: Option<String>,
     conversation: Conversation,
     messages: Vec<ChatMessage>,
+    /// Imágenes creadas aquí, sin su contenido: va en un archivo aparte.
+    #[serde(default)]
+    pictures: Vec<Artifact>,
     /// Empezada en «Solo este dispositivo»: no pasa al ordenador hasta que el
     /// usuario la siga allí.
     private: bool,
@@ -131,11 +148,14 @@ pub struct DeviceState {
     pub mode: AnswerMode,
     pub status: DeviceStatus,
     pub cloud: CloudState,
+    /// Crear imágenes aquí mismo. En el ordenador lo lleva el Nodo Cerebro.
+    pub images: Option<ImagesState>,
     pub conversations: Vec<Value>,
 }
 
 pub struct DeviceChat {
     pub(crate) model: DeviceModels,
+    images: Option<Arc<DeviceImages>>,
     sink: Arc<dyn ClientSink>,
     path: PathBuf,
     state: Mutex<State>,
@@ -186,7 +206,43 @@ impl DeviceChat {
                 message.error = Some("Nova se cerró antes de terminar la respuesta.".into());
             }
         }
-        Ok(Self { model, sink, path, state: Mutex::new(State { saved, run: None }) })
+        Ok(Self { model, images: None, sink, path, state: Mutex::new(State { saved, run: None }) })
+    }
+
+    pub fn with_images(mut self, images: DeviceImages) -> Self {
+        self.images = Some(Arc::new(images));
+        self
+    }
+
+    pub fn images(&self) -> Result<&Arc<DeviceImages>> {
+        self.images.as_ref().context("El modelo de imágenes de este equipo está en Ajustes → Imágenes.")
+    }
+
+    fn picture_path(&self, id: &str) -> PathBuf {
+        self.path.with_file_name("device-images").join(format!("{id}.png"))
+    }
+
+    /// Una imagen creada aquí, o nada si no es de este dispositivo.
+    pub fn picture(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let known = self.state().saved.chats.iter().any(|chat| chat.pictures.iter().any(|picture| picture.id == id));
+        known.then(|| std::fs::read(self.picture_path(id)).context("No encuentro la imagen.")).transpose()
+    }
+
+    /// Con su contenido. Si el archivo ya no está, se queda fuera.
+    fn filled(&self, pictures: &[Artifact]) -> Vec<Artifact> {
+        let read = |picture: &Artifact| {
+            let bytes = std::fs::read(self.picture_path(&picture.id)).ok()?;
+            Some(Artifact { content: format!("data:image/png;base64,{}", STANDARD.encode(bytes)), ..picture.clone() })
+        };
+        pictures.iter().filter_map(read).collect()
+    }
+
+    fn forget_pictures(&self, pictures: &[Artifact]) {
+        for picture in pictures {
+            if let Err(error) = std::fs::remove_file(self.picture_path(&picture.id)) {
+                tracing::warn!(%error, "no se pudo borrar una imagen");
+            }
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -284,17 +340,18 @@ impl DeviceChat {
             mode: state.saved.mode,
             cloud,
             status,
+            images: self.images.as_ref().map(|images| images.state()),
             conversations: state.saved.chats.iter().map(|chat| shown(&chat.conversation, true)).collect(),
         })
     }
 
     /// Con la misma forma que `GET conversations/{id}`.
     pub fn conversation(&self, id: &str) -> Result<Value> {
-        let state = self.state();
-        let chat = state.saved.chats.iter().find(|chat| chat.conversation.id == id);
+        let chat = self.state().saved.chats.iter().find(|chat| chat.conversation.id == id).cloned();
         let chat = chat.context("Esa conversación ya no está en este dispositivo.")?;
         Ok(json!({
-            "conversation": shown(&chat.conversation, true), "messages": chat.messages, "artifacts": [], "nodes": [],
+            "conversation": shown(&chat.conversation, true), "messages": chat.messages,
+            "artifacts": self.filled(&chat.pictures), "nodes": [],
         }))
     }
 
@@ -312,12 +369,24 @@ impl DeviceChat {
         }
         let engine = self.state().saved.selection.engine;
         let status = self.model.status().await?;
-        if !status.available {
+        let painting = self.images.is_some() && {
+            let state = self.state();
+            let chat = state.saved.chats.iter().find(|chat| Some(&chat.conversation.id) == conversation_id.as_ref());
+            let after_picture = chat.is_some_and(|chat| {
+                let last = chat.messages.last().map(|message| message.content.as_str()).unwrap_or_default();
+                chat.pictures.iter().any(|picture| last.contains(&picture.id))
+            });
+            intent::wants_picture(text) || after_picture && intent::image_follow_up(text)
+        };
+        // Una imagen se puede crear sin ningún modelo que conteste.
+        if !status.available && !painting {
             bail!(status.detail.unwrap_or_else(|| "Este dispositivo no tiene un modelo que Nova pueda usar.".into()));
         }
 
-        let cloud = engine.is_cloud();
-        let suffix = if engine != Engine::Apple { format!("-{}", engine.id()) } else { String::new() };
+        let cloud = engine.is_cloud() && !painting;
+        let suffix = if painting {
+            "-images".into()
+        } else if engine != Engine::Apple { format!("-{}", engine.id()) } else { String::new() };
         let run_id = format!("{DEVICE_RUN}{}{suffix}-{}", status.device.to_lowercase(), new_id());
         let (request, conversation, messages) = {
             let mut state = self.state();
@@ -337,6 +406,7 @@ impl DeviceChat {
                     state.saved.chats.push(Chat {
                         conversation: seed.conversation,
                         messages: seed.messages,
+                        pictures: Vec::new(),
                         private,
                         computer: if private { None } else { computer },
                     });
@@ -353,7 +423,13 @@ impl DeviceChat {
                         title: title_from(text),
                         updated_at: Utc::now(),
                     };
-                    state.saved.chats.push(Chat { conversation, messages: Vec::new(), private, computer });
+                    state.saved.chats.push(Chat {
+                        conversation,
+                        messages: Vec::new(),
+                        pictures: Vec::new(),
+                        private,
+                        computer,
+                    });
                     state.saved.chats.len() - 1
                 }
             };
@@ -397,13 +473,28 @@ impl DeviceChat {
             self.emit(ServerEvent::MessageStarted { message });
         }
         let (chat, id) = (Arc::clone(self), conversation.id.clone());
-        tauri::async_runtime::spawn(async move { chat.answer(request, &id).await });
+        tauri::async_runtime::spawn(async move { chat.answer(request, &id, painting).await });
         Ok(conversation.id)
     }
 
-    async fn answer(&self, request: DeviceRequest, conversation_id: &str) {
+    async fn answer(&self, request: DeviceRequest, conversation_id: &str, painting: bool) {
         let run_id = request.id.clone();
         let meter = request.meter.clone();
+        let outcome = if painting {
+            let outcome = self.paint(request, conversation_id).await;
+            if outcome.is_err() {
+                // Quita el avance: debajo sale el motivo.
+                self.write(conversation_id, &run_id, String::new());
+            }
+            outcome
+        } else {
+            self.reply(request, conversation_id).await
+        };
+        self.finish(conversation_id, run_id, meter, outcome);
+    }
+
+    async fn reply(&self, request: DeviceRequest, conversation_id: &str) -> Result<()> {
+        let run_id = request.id.clone();
         let (sender, mut texts) = mpsc::unbounded_channel();
         let work = self.model.generate(request, sender);
         if self.state().run.as_ref().is_some_and(|run| run.cancelled) {
@@ -421,7 +512,109 @@ impl DeviceChat {
         while let Ok(text) = texts.try_recv() {
             self.write(conversation_id, &run_id, text);
         }
+        outcome
+    }
 
+    fn stopped(&self) -> bool {
+        self.state().run.as_ref().is_some_and(|run| run.cancelled)
+    }
+
+    /// Lo que se le pide al modelo de imágenes, que entiende mejor el inglés.
+    async fn picture_prompt(&self, request: DeviceRequest) -> String {
+        let (run_id, asked) = (request.id.clone(), request.prompt.clone());
+        if !self.model.status().await.is_ok_and(|status| status.available) || self.stopped() {
+            return asked;
+        }
+        let (sender, mut texts) = mpsc::unbounded_channel();
+        let request = DeviceRequest { instructions: PICTURE_PROMPT.into(), meter: Meter::default(), ..request };
+        let work = self.model.generate(request, sender);
+        tokio::pin!(work);
+        let late = tokio::time::sleep(PICTURE_PROMPT_TIME);
+        tokio::pin!(late);
+        let mut waiting = true;
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut work => break outcome,
+                // Se espera a que pare: soltarlo a medias dejaría el modelo ocupado.
+                () = &mut late, if waiting => {
+                    waiting = false;
+                    self.model.cancel(&run_id);
+                }
+            }
+        };
+        let mut described = String::new();
+        while let Ok(text) = texts.try_recv() {
+            described = text;
+        }
+        match outcome {
+            Ok(()) if !described.trim().is_empty() => described.trim().into(),
+            outcome => {
+                tracing::warn!(error = ?outcome.err(), "la imagen se pide con el texto del usuario");
+                asked
+            }
+        }
+    }
+
+    async fn paint(&self, request: DeviceRequest, conversation_id: &str) -> Result<()> {
+        let images = self.images()?;
+        let run_id = request.id.clone();
+        if !images.installed() {
+            self.write(conversation_id, &run_id, NO_IMAGES.into());
+            return Ok(());
+        }
+        self.write(conversation_id, &run_id, "Preparando la imagen…".into());
+        let asked = request.prompt.clone();
+        let prompt = self.picture_prompt(request).await;
+        ensure!(!self.stopped(), CANCELLED);
+        let (sender, mut steps) = mpsc::unbounded_channel();
+        let work = images.create(&run_id, &asked, prompt, sender);
+        tokio::pin!(work);
+        let png = loop {
+            tokio::select! {
+                Some((done, all)) = steps.recv() => {
+                    let text = if done < all {
+                        format!("Creando la imagen… paso {} de {all}.", done + 1)
+                    } else {
+                        "Terminando la imagen…".into()
+                    };
+                    self.write(conversation_id, &run_id, text);
+                }
+                png = &mut work => break png?,
+            }
+        };
+
+        let picture = Artifact {
+            id: new_id(),
+            conversation_id: conversation_id.into(),
+            title: title_from(&asked),
+            kind: ArtifactKind::Image,
+            language: None,
+            content: String::new(),
+            preview: None,
+            path: None,
+            external: false,
+            created_in: Some(run_id.clone()),
+            image_sources: Vec::new(),
+            from_photo: false,
+            updated_at: Utc::now(),
+        };
+        let path = self.picture_path(&picture.id);
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, png)).context(
+            "No se pudo guardar la imagen en este dispositivo",
+        )?;
+        if let Some(chat) =
+            self.state().saved.chats.iter_mut().find(|chat| chat.conversation.id == conversation_id)
+        {
+            chat.pictures.push(picture.clone());
+        }
+        for artifact in self.filled(std::slice::from_ref(&picture)) {
+            self.emit(ServerEvent::ArtifactCompleted { artifact });
+        }
+        self.write(conversation_id, &run_id, format!("[[artifact:{}]]", picture.id));
+        Ok(())
+    }
+
+    fn finish(&self, conversation_id: &str, run_id: String, meter: Meter, outcome: Result<()>) {
         let (message, status) = {
             let mut state = self.state();
             state.saved.pending_cloud = None;
@@ -482,7 +675,7 @@ impl DeviceChat {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        {
+        let pictures = {
             let mut state = self.state();
             if state.run.as_ref().is_some_and(|run| run.conversation_id == id) {
                 bail!("Para la respuesta en curso antes de borrar la conversación.");
@@ -492,9 +685,13 @@ impl DeviceChat {
                     bail!("Esta conversación también está en tu ordenador. Bórrala cuando vuelva la conexión.");
                 }
             }
+            let chat = state.saved.chats.iter().find(|chat| chat.conversation.id == id);
+            let pictures = chat.map(|chat| chat.pictures.clone()).unwrap_or_default();
             state.saved.chats.retain(|chat| chat.conversation.id != id);
             self.save(&state.saved)?;
-        }
+            pictures
+        };
+        self.forget_pictures(&pictures);
         self.emit(ServerEvent::ConversationDeleted { conversation_id: id.into() });
         Ok(())
     }
@@ -540,8 +737,15 @@ impl DeviceChat {
                 let name = computers.iter().find(|c| c.id == origin).map_or(origin, |c| c.name.as_str());
                 bail!("Esta conversación sigue en «{name}». Elige ese equipo para continuarla.");
             }
-            let body = json!({ "conversation": chat.conversation, "messages": own });
-            post(format!("conversations/{id}/import"), body).await?;
+            // Las imágenes, de una en una: juntas pueden ser demasiado para una sola petición.
+            let pictures = self.filled(&chat.pictures);
+            for one in pictures.chunks(1).chain(pictures.is_empty().then_some(&[][..])) {
+                let body = json!({ "conversation": chat.conversation, "messages": own, "artifacts": one });
+                let reply = post(format!("conversations/{id}/import"), body).await?;
+                if !one.is_empty() && reply["artifacts"] != 1 {
+                    bail!("Tu ordenador tiene una Nova anterior y no puede recibir las imágenes creadas en este dispositivo. Siguen aquí. Actualízala allí.");
+                }
+            }
             {
                 let mut state = self.state();
                 // Si se ha escrito algo mientras tanto, se vuelve a pasar luego:
@@ -556,6 +760,7 @@ impl DeviceChat {
                     continue;
                 }
             }
+            self.forget_pictures(&chat.pictures);
             self.emit_conversation(&chat.conversation, false);
         }
         Ok(())
@@ -597,14 +802,14 @@ fn history(messages: &[ChatMessage], context_size: usize) -> Vec<(Role, String)>
     picked.split_off(first)
 }
 
-/// Los artefactos están en el ordenador: aquí solo queda constancia de ellos.
+/// El modelo no recibe los artefactos: aquí solo queda constancia de ellos.
 fn without_artifacts(text: &str) -> String {
     let mut parts = text.split("[[artifact:");
     let mut clean = parts.next().unwrap_or_default().to_string();
     for part in parts {
         match part.split_once("]]") {
             Some((_, rest)) => {
-                clean.push_str("[documento guardado en el ordenador]");
+                clean.push_str("[documento o imagen]");
                 clean.push_str(rest);
             }
             None => clean.push_str(part),
@@ -816,7 +1021,7 @@ mod tests {
         test.chat.send(Some("remote".into()), Some("pc".into()), Some(computer_chat()), "Resume").await.unwrap();
         test.finish().await;
         let history = test.model.seen.lock().unwrap()[0].clone();
-        assert_eq!(history[1].1, "Listo: [documento guardado en el ordenador] fin");
+        assert_eq!(history[1].1, "Listo: [documento o imagen] fin");
         assert!(test.chat.delete("pc").is_err(), "el original está en el ordenador");
 
         // Si el ordenador falla, no se pierde nada.

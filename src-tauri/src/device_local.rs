@@ -10,6 +10,7 @@ use crate::model_files::{models_in, scan, File, Folder, Headers, OwnModel};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::mpsc::UnboundedSender;
@@ -254,6 +255,8 @@ pub struct LocalModels {
     headers: Arc<Headers>,
     state: Mutex<State>,
     starting: tokio::sync::Mutex<()>,
+    /// Cuántos trabajos necesitan la pantalla encendida.
+    awake: tokio::sync::Mutex<usize>,
 }
 
 impl LocalModels {
@@ -275,6 +278,7 @@ impl LocalModels {
             headers: Arc::default(),
             state: Mutex::new(State { saved, start: None }),
             starting: tokio::sync::Mutex::default(),
+            awake: tokio::sync::Mutex::default(),
         }
     }
 
@@ -412,12 +416,7 @@ impl LocalModels {
         if let Some(problem) = &list.find(id).context(GONE)?.problem {
             bail!("{problem}");
         }
-        let mut state = self.state();
-        if state.saved.crashed.as_deref() == Some(id) {
-            state.saved.crashed = None;
-            self.save(&state.saved)?;
-        }
-        Ok(())
+        self.forgive(id)
     }
 
     fn mark(&self, loading: Option<&str>) {
@@ -429,10 +428,73 @@ impl LocalModels {
     }
 
     pub async fn generate(&self, id: &str, request: DeviceRequest, texts: UnboundedSender<String>) -> Result<()> {
+        let cancel = self.begin(&request.id);
+        let result = self.answer(id, request, texts, cancel).await;
+        self.end(result)
+    }
+
+    /// Deja la memoria a otro trabajo, sin ningún modelo de texto cargado. Se para
+    /// como una respuesta. `work` recibe la memoria que hay; `name` lo identifica
+    /// si iOS cierra Nova a mitad.
+    pub async fn occupy<T, F>(
+        &self,
+        run: &str,
+        name: &str,
+        work: impl FnOnce(u64, CancellationToken) -> F,
+    ) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        let cancel = self.begin(run);
+        let result = async {
+            let start = self.ready().await?;
+            self.control.runner.unload().await;
+            self.mark(Some(name));
+            self.awake(true).await;
+            let result = work(self.room(&start), cancel).await;
+            self.awake(false).await;
+            self.mark(None);
+            if result.is_ok() {
+                self.forgive(name)?;
+            }
+            result
+        };
+        let result = result.await;
+        self.end(result)
+    }
+
+    /// Nova se cerró la última vez que usaba esto.
+    pub fn crashed(&self, name: &str) -> bool {
+        self.state().saved.crashed.as_deref() == Some(name)
+    }
+
+    fn forgive(&self, name: &str) -> Result<()> {
+        let mut state = self.state();
+        if state.saved.crashed.as_deref() == Some(name) {
+            state.saved.crashed = None;
+            self.save(&state.saved)?;
+        }
+        Ok(())
+    }
+
+    /// Que la pantalla no se bloquee sola mientras alguien lo necesite. Cada `true` lleva su `false`.
+    pub async fn awake(&self, on: bool) {
+        let mut users = self.awake.lock().await;
+        let before = *users > 0;
+        *users = if on { *users + 1 } else { users.saturating_sub(1) };
+        if before != (*users > 0) {
+            self.shelf.awake(on).await;
+        }
+    }
+
+    fn begin(&self, run: &str) -> CancellationToken {
         let cancel = CancellationToken::new();
         *self.control.reason.lock().unwrap() = None;
-        *self.control.run.lock().unwrap() = Some((request.id.clone(), cancel.clone()));
-        let result = self.answer(id, request, texts, cancel).await;
+        *self.control.run.lock().unwrap() = Some((run.into(), cancel.clone()));
+        cancel
+    }
+
+    fn end<T>(&self, result: Result<T>) -> Result<T> {
         *self.control.run.lock().unwrap() = None;
         let reason = self.control.reason.lock().unwrap().take();
         match reason {
@@ -464,9 +526,9 @@ impl LocalModels {
             }
         };
         self.mark(Some(id));
-        self.shelf.awake(true).await;
+        self.awake(true).await;
         let result = self.control.runner.run(plan, request, texts, cancel).await;
-        self.shelf.awake(false).await;
+        self.awake(false).await;
         self.mark(None);
         result
     }

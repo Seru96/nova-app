@@ -1,6 +1,7 @@
 //! Une `device_local` con la app Archivos, a través del puente en Swift, y con
 //! llama.cpp.
 
+use crate::device_images::StableDiffusion;
 use crate::device_llama::Llama;
 use crate::device_local::{Event, LocalModels, Picked, Shelf, Start};
 use anyhow::{anyhow, Result};
@@ -22,9 +23,10 @@ fn left() -> u64 {
 
 struct FilesApp(AppHandle);
 
-pub fn open(app: &AppHandle, data_dir: &Path) -> Result<Arc<LocalModels>> {
+pub fn open(app: &AppHandle, data_dir: &Path) -> Result<(Arc<LocalModels>, Arc<StableDiffusion>)> {
     let (shelf, runner) = (Arc::new(FilesApp(app.clone())), Arc::new(Llama::start(left)?));
-    Ok(Arc::new(LocalModels::new(shelf, runner, data_dir.join("device-models.json"))))
+    let local = LocalModels::new(shelf, runner, data_dir.join("device-models.json"));
+    Ok((Arc::new(local), Arc::new(StableDiffusion { left })))
 }
 
 impl FilesApp {

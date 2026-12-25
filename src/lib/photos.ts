@@ -76,6 +76,17 @@ export function keepPhoto(artifact: Artifact, host: Host): Promise<boolean> {
   return work;
 }
 
+/** Una imagen creada aquí mismo no depende de ninguna conexión. */
+export async function keepOwnPhoto(artifact: Artifact, host: Pick<Host, "saved" | "failed">): Promise<void> {
+  if (!savesPhotos()) return;
+  try {
+    await api.savePhoto(artifact.id, fileName(artifact));
+    host.saved();
+  } catch (error) {
+    host.failed(error);
+  }
+}
+
 /** Repasa las peticiones terminadas, por si alguna imagen llegó con Nova cerrada o sin conexión. */
 export const settlePhotos = (active: string[], host: Host) =>
   settle((item) => !active.includes(item.run) && Date.now() - item.at > RECENT, host);

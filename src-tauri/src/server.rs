@@ -253,7 +253,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/conversations/{id}", get(conversation).delete(delete_conversation))
         .route("/artifacts/{id}/file", get(artifact_file).put(update_word).layer(DefaultBodyLimit::max(WORD_BODY)))
         .route("/artifacts/{id}/open", post(open_artifact))
-        .route("/conversations/{id}/import", post(import_conversation))
+        .route("/conversations/{id}/import", post(import_conversation).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/settings", get(read_settings).put(write_settings))
         .route("/secrets/{name}", put(write_secret))
         .route("/accounts/{id}", delete(delete_account))
@@ -505,6 +505,9 @@ async fn open_artifact(State(server): App, Path(id): Path<String>) -> Api<Json<V
 struct Imported {
     conversation: Conversation,
     messages: Vec<ChatMessage>,
+    /// Imágenes creadas en el móvil.
+    #[serde(default)]
+    artifacts: Vec<Artifact>,
 }
 
 async fn import_conversation(
@@ -515,8 +518,9 @@ async fn import_conversation(
     if imported.conversation.id != id {
         return Err(ApiError(StatusCode::BAD_REQUEST, "La conversación no coincide.".into()));
     }
-    server.brain.import_conversation(imported.conversation, &imported.messages)?;
-    Ok(Json(json!({})))
+    server.brain.import_conversation(imported.conversation, &imported.messages, &imported.artifacts)?;
+    // El móvil no borra sus imágenes hasta que se le dice cuántas han llegado.
+    Ok(Json(json!({ "artifacts": imported.artifacts.len() })))
 }
 
 async fn read_settings(State(server): App) -> Api<Json<Value>> {

@@ -14,8 +14,8 @@ import type {
   NoticeLevel,
   ServerEvent,
 } from "./lib/protocol";
-import { answerer, isDeviceRun, neverSent, onlyDevice } from "./lib/device";
-import { askedHere, hasPhotos, keepPhoto, settlePhotos, settleRun } from "./lib/photos";
+import { answerer, isDeviceImage, isDeviceRun, neverSent, onlyDevice } from "./lib/device";
+import { askedHere, hasPhotos, keepOwnPhoto, keepPhoto, settlePhotos, settleRun } from "./lib/photos";
 import { viewerOf } from "./lib/preview";
 import { type BrainState, byDate, byId, emptyBrain, reduce } from "./lib/state";
 
@@ -135,7 +135,11 @@ export const useStore = create<Store>((set, get) => {
       // La conexión volvió mientras contestaba este dispositivo.
       void catchUp();
     }
-    if (event.type === "artifact_completed") void keepPhoto(event.artifact, photos);
+    if (event.type === "artifact_completed") {
+      // La misma imagen vuelve a llegar cuando pasa al ordenador, ya con su archivo allí.
+      const own = get().device && isDeviceImage(event.artifact.created_in) && !event.artifact.path;
+      void (own ? keepOwnPhoto(event.artifact, photos) : keepPhoto(event.artifact, photos));
+    }
     if (event.type === "run_finished") void settleRun(event.run_id, photos);
     if (event.type === "snapshot") {
       const { connection, profile } = get();

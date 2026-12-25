@@ -1,6 +1,7 @@
 //! Crear imágenes: motor local en un proceso aparte, u OpenAI y Gemini.
 
 use crate::brain::Brain;
+use crate::device_images::{TEXT, VAE};
 use crate::protocol::{Artifact, ArtifactKind, DownloadProgress, Role, ServerEvent};
 use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, ImageSettings, ImageSource, Settings};
 use crate::{downloads, shell};
@@ -34,10 +35,8 @@ const PROGRAM: (&str, &str, u64) = if cfg!(windows) {
 const MODELS: [(&str, &str); 3] = [
     ("https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q4_0.gguf",
      "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4"),
-    ("https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf",
-     "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"),
-    ("https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
-     "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
+    (TEXT.url, TEXT.sha256),
+    (VAE.url, VAE.sha256),
 ];
 
 /// El programa para Mac está compilado para macOS 26: en uno anterior no arranca.
