@@ -1,4 +1,5 @@
 import { Cpu } from "./icons";
+import { isCloud } from "../lib/device";
 import { useStore } from "../store";
 import { Computers } from "./Computers";
 import { Logo } from "./Logo";
@@ -38,7 +39,7 @@ export function Pairing() {
               await setAnswerMode("device");
               useStore.getState().setView("settings");
             }}>
-              Usar un modelo de la nube
+              {device.cloud?.local ? "Usar tus modelos o uno de la nube" : "Usar un modelo de la nube"}
             </Button>
             {device.status.available && (
               <Button className="min-h-12 w-full" icon={<Cpu size={18} aria-hidden />} onClick={() => setAnswerMode("device")}>
@@ -46,7 +47,9 @@ export function Pairing() {
               </Button>
             )}
             <p className="text-sm text-soft">
-              {device.cloud && device.cloud.engine !== "apple"
+              {device.cloud?.engine === "local"
+                ? device.status.detail ?? "Con tu modelo, dentro de este dispositivo y sin internet."
+                : device.cloud && isCloud(device.cloud.engine)
                 ? device.status.detail ?? "Este modelo necesita internet, aunque tu ordenador esté apagado."
                 : device.status.available
                 ? "Con el modelo de Apple Intelligence que ya trae. Es más limitado y no puede usar tu ordenador ni tu correo. Puedes cambiarlo en Ajustes."

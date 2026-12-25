@@ -81,6 +81,10 @@ export const api = {
   deviceSetKey: (provider: KeyProvider, key: string) => invoke<void>("device_cloud_set_key", { provider, key }),
   deviceSetModel: (engine: DeviceEngine, model: string) => invoke<void>("device_cloud_set_model", { engine, model }),
   deviceChoose: (engine: DeviceEngine) => invoke<void>("device_cloud_choose", { engine }),
+  /** Abre Archivos. Devuelve el modelo, si se ha elegido un archivo que Nova puede usar. */
+  deviceLocalPick: (folder: boolean) => invoke<string | null>("device_local_pick", { folder }),
+  deviceLocalRemove: (id: string) => invoke<void>("device_local_remove", { id }),
+  deviceLocalDownload: (id: string) => invoke<void>("device_local_download", { id }),
   chatgptLogin: () => invoke<void>("chatgpt_login"),
   chatgptCancelLogin: () => invoke<void>("chatgpt_cancel_login"),
   chatgptLogout: () => invoke<void>("chatgpt_logout"),

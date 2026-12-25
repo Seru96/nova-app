@@ -9,7 +9,7 @@ Agentes autónomos que viven en tu ordenador y te acompañan en el iPhone y el i
   servidor privado para tus otros dispositivos.
 - **Cliente (iOS y iPadOS):** la misma interfaz, conectada por Tailscale. Sin
   conexión, o si lo prefieres, contesta el modelo de Apple Intelligence que ya
-  trae el dispositivo o un modelo de la nube que elijas en Ajustes.
+  trae el dispositivo, un modelo GGUF tuyo guardado en él o uno de la nube.
 
 Hecha con Tauri 2, Rust, React y Tailwind. Sin Python ni servicios externos obligatorios.
 
@@ -25,6 +25,13 @@ recibe la conversación sin adjuntos. Las claves se guardan en el llavero.
 | `openai` | Clave de la API | Saldo de la API |
 | `claude` | Clave de la API | Saldo de la API |
 | `gemini` | Clave de la API | API de Google |
+
+## Tus modelos dentro del iPhone y el iPad
+
+En **Ajustes → Modelos en este iPhone** elige un archivo GGUF o una carpeta de la
+app Archivos. Nova dice cuáles caben en la memoria y los ejecuta dentro del
+dispositivo, sin internet y sin el ordenador. No los copia ni los borra. Solo
+admite texto y se para al salir de la app. Más en [XCODE_IOS.md](XCODE_IOS.md).
 
 ## Instalar
 
@@ -259,6 +266,7 @@ de macOS cuentan ×10 y los de Windows ×2.
 | `protocol.rs` | Mensajes entre el Nodo Cerebro y los clientes |
 | `client.rs` | Cliente remoto, compartido con iOS |
 | `model_engine.rs`, `local_engine.rs`, `cloud_engines.rs` | Motor local y en la nube |
+| `device_chat.rs`, `device_cloud.rs`, `device_local.rs`, `device_llama.rs` | Chat propio del iPhone y el iPad: Apple, nube y modelos GGUF |
 | `agent_loop.rs`, `tools.rs`, `mcp.rs` | Agente recursivo, herramientas y MCP |
 | `autonomy.rs` | Límites del modo automático |
 | `office/`, `documents.rs`, `requested_files.rs`, `tools/office_files.rs` | Leer, crear y modificar Word, Excel y PDF |

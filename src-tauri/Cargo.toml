@@ -41,6 +41,10 @@ anthropic = { version = "0.5", default-features = false, features = ["native-tls
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 base64 = "0.22"
 thiserror = "2"
+# Formatos de chat de los modelos que llama.cpp no reconoce por su nombre.
+minijinja = { version = "3.1", features = ["json", "loop_controls"] }
+minijinja-contrib = { version = "3.1", features = ["pycompat"] }
+regex = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -59,10 +63,6 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 keyring = "4"
 if-addrs = "0.16"
 encoding_rs = "0.8"
-regex = "1"
-# Formatos de chat de los modelos que llama.cpp no reconoce por su nombre.
-minijinja = { version = "3.1", features = ["json", "loop_controls"] }
-minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 async-stream = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pdf-extract = "0.12"
@@ -103,11 +103,13 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 # iOS: el llavero del sistema, para guardar el token de vinculación, el tema de la app y el
-# puente con el modelo que ya trae el dispositivo. Nova no lleva ningún modelo dentro.
+# puente con el modelo que ya trae el dispositivo y con la app Archivos.
 [target.'cfg(target_os = "ios")'.dependencies]
 tauri-plugin-device-model = { path = "device-model" }
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["protected"] }
+# La misma revisión que en el escritorio, solo con texto. Metal va incluido en iOS.
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", default-features = false, features = ["common"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIInterface", "UIResponder", "UIView", "UIWindow"] }
 
 [dev-dependencies]

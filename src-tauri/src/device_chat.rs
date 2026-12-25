@@ -252,7 +252,9 @@ impl DeviceChat {
         let mut next = state.saved.selection.clone();
         if let Some(model) = model {
             let model = model.trim();
-            if engine == Engine::Apple || model.is_empty() || model.len() > 256 {
+            // El de un archivo es su ruta dentro de la carpeta elegida.
+            let longest = if engine == Engine::Local { 1_024 } else { 256 };
+            if engine == Engine::Apple || model.is_empty() || model.len() > longest {
                 bail!("Revisa el nombre del modelo.");
             }
             if engine == Engine::Chatgpt && !self.model.chatgpt.account()?.models.iter().any(|m| m.slug == model) {
@@ -260,6 +262,9 @@ impl DeviceChat {
             }
             next.models.insert(engine, model.into());
         } else {
+            if engine == Engine::Local && next.models[&engine].is_empty() {
+                bail!("Elige antes un modelo en Ajustes → Modelos en este dispositivo.");
+            }
             next.engine = engine;
         }
         let old = std::mem::replace(&mut state.saved.selection, next.clone());
@@ -311,8 +316,8 @@ impl DeviceChat {
             bail!(status.detail.unwrap_or_else(|| "Este dispositivo no tiene un modelo que Nova pueda usar.".into()));
         }
 
-        let cloud = engine != Engine::Apple;
-        let suffix = if cloud { format!("-{}", engine.id()) } else { String::new() };
+        let cloud = engine.is_cloud();
+        let suffix = if engine != Engine::Apple { format!("-{}", engine.id()) } else { String::new() };
         let run_id = format!("{DEVICE_RUN}{}{suffix}-{}", status.device.to_lowercase(), new_id());
         let (request, conversation, messages) = {
             let mut state = self.state();

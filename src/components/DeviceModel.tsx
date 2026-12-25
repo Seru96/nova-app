@@ -1,6 +1,7 @@
 import { Cpu } from "./icons";
-import { answerModes, answerer, providers } from "../lib/device";
+import { answerModes, answerer, isCloud, providers } from "../lib/device";
 import { DeviceCloud, ManageUsage } from "./DeviceCloud";
+import { DeviceOwnModels } from "./DeviceOwnModels";
 import { api } from "../lib/api";
 import { useStore } from "../store";
 import { Section } from "./ui";
@@ -16,7 +17,7 @@ export function DeviceModelSection() {
     <>
       <Section
         title="Quién contesta"
-        hint={engine !== "apple" ? `${providers[engine]} necesita internet. Sin tu ordenador no puede leer tu correo, usar archivos ni trabajar como agente.` : `El modelo de Apple Intelligence del ${status.device} funciona sin conexión, pero es más limitado: recuerda menos conversación y no puede manejar tu ordenador, leer tu correo ni trabajar como agente.`}
+        hint={isCloud(engine) ? `${providers[engine]} necesita internet. Sin tu ordenador no puede leer tu correo, usar archivos ni trabajar como agente.` : engine === "local" ? `Tu modelo funciona dentro del ${status.device}, sin conexión. No puede manejar tu ordenador, leer tu correo ni trabajar como agente.` : `El modelo de Apple Intelligence del ${status.device} funciona sin conexión, pero es más limitado: recuerda menos conversación y no puede manejar tu ordenador, leer tu correo ni trabajar como agente.`}
       >
         <fieldset className="space-y-3">
           <legend className="sr-only">Quién contesta</legend>
@@ -37,7 +38,7 @@ export function DeviceModelSection() {
           ))}
         </fieldset>
         <p role="status" className={`text-sm ${status.available ? "text-soft" : "text-bad"}`}>
-          {status.available ? `${providers[engine]} en el ${status.device}: ${status.model}, listo.` : status.detail}
+          {status.available ? `${engine === "local" ? "Tu modelo" : providers[engine]} en el ${status.device}: ${status.model}, listo.` : status.detail}
         </p>
         {device.cloud?.apple.available && engine !== "apple" && (
           <button type="button" className="text-sm text-accent" onClick={() => void useStore.getState().attempt(async () => {
@@ -46,6 +47,7 @@ export function DeviceModelSection() {
           })}>Usar el modelo de Apple</button>
         )}
       </Section>
+      {device.cloud?.local && <DeviceOwnModels cloud={device.cloud} local={device.cloud.local} />}
       {device.cloud && <DeviceCloud cloud={device.cloud} />}
     </>
   );
@@ -58,7 +60,7 @@ export function Answering() {
   if (!device || answerer(connection, device) !== "device") return null;
   const { status } = device;
   const engine = device.cloud?.engine ?? "apple";
-  if (engine !== "apple" && status.available) return (
+  if (isCloud(engine) && status.available) return (
     <p role="status" className="px-2 pt-1.5 text-center text-xs text-soft">
       {engine === "chatgpt" ? <>Usando tu plan de ChatGPT · <ManageUsage /></> : `Contesta ${providers[engine]} por internet.`}
       {engine === "chatgpt" && device.cloud?.account.paused
@@ -69,7 +71,9 @@ export function Answering() {
   return (
     <p role="status" className="flex items-start justify-center gap-1.5 px-2 pt-1.5 text-center text-xs text-soft">
       <Cpu size={14} className="mt-px shrink-0 text-accent" aria-hidden />
-      {status.available
+      {status.available && engine === "local"
+        ? `Contesta ${status.model} en este ${status.device}, sin internet. La primera respuesta tarda más: hay que cargarlo. Si sales de Nova, se para.`
+        : status.available
         ? `Contesta este ${status.device}, con el modelo de Apple. Es más limitado y no puede usar tu ordenador ni tu correo.`
         : status.detail}
     </p>

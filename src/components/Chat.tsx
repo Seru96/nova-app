@@ -160,6 +160,7 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
 
 function answeredBy(runId: string): string {
   const engine = engineOfRun(runId);
+  if (engine === "local") return `Contestado por tu modelo en el ${deviceOfRun(runId)}`;
   return `Contestado por ${engine === "apple" ? "el modelo de Apple" : providers[engine]} en el ${deviceOfRun(runId)}`;
 }
 

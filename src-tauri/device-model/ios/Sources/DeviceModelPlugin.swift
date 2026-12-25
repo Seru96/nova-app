@@ -47,6 +47,7 @@ struct LoginArgs: Decodable {
 final class DeviceModelPlugin: Plugin, SFSafariViewControllerDelegate {
   @MainActor private var login: SFSafariViewController?
   @MainActor private var onClose: Channel?
+  @MainActor lazy var models = ModelFiles()
 
   @objc public func openLogin(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(LoginArgs.self)
