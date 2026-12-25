@@ -546,6 +546,8 @@ mod tests {
 
     const GB: u64 = 1 << 30;
 
+    type Notice = Box<dyn Fn(Event) + Send + Sync>;
+
     /// Archivos de mentira: el permiso guardado es la propia ruta.
     #[derive(Default)]
     struct Folders {
@@ -553,7 +555,7 @@ mod tests {
         next: Mutex<Vec<PathBuf>>,
         closed: Mutex<Vec<String>>,
         awake: Mutex<bool>,
-        event: Mutex<Option<Box<dyn Fn(Event) + Send + Sync>>>,
+        event: Mutex<Option<Notice>>,
     }
 
     impl Shelf for Folders {

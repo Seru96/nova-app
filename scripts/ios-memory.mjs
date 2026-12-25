@@ -10,8 +10,9 @@ if (!file) {
   process.exit(1);
 }
 const without = readFileSync(file, "utf8")
-  .replace(entry, "")
-  .replace(/<dict\s*\/>/, "<dict>\n</dict>");
+  .replace(/\s*<key>com\.apple\.developer\.kernel\.increased-memory-limit<\/key>\s*<(true|false)\s*\/>/g, "")
+  .replace(/<dict\s*\/>/, "<dict>\n</dict>")
+  .replace(/\s*<\/dict>/, "\n</dict>");
 const at = without.lastIndexOf("</dict>");
 if (at < 0) throw new Error(`${file} no es un archivo de permisos válido`);
 writeFileSync(file, off ? without : without.slice(0, at) + entry + without.slice(at));
