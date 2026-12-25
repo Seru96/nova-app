@@ -77,7 +77,7 @@ impl Meter {
 
     pub fn tokens_per_second(&self) -> Option<f32> {
         let (tokens, time) = *self.0.lock().unwrap();
-        (tokens > 0).then(|| (tokens as f64 / time.as_secs_f64()) as f32)
+        (tokens > 0).then_some((tokens as f64 / time.as_secs_f64()) as f32)
     }
 }
 

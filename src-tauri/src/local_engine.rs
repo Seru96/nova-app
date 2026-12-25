@@ -236,7 +236,7 @@ mod worker {
 mod worker {
     use super::*;
     use crate::llama_text::{build_prompt, context_params, evaluate_text, take_utf8, threads, BATCH};
-    use crate::model_engine::{is_looping, EngineMessage, OutputFormat, CANCELLED, LOOPING};
+    use crate::model_engine::{is_looping, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
     use anyhow::{bail, Context};
     use base64::Engine;
@@ -658,6 +658,7 @@ mod worker {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::model_engine::EngineMessage;
 
         #[test]
         fn split_characters_wait_for_their_end() {
