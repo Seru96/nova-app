@@ -230,6 +230,15 @@ npm test
 cd src-tauri && cargo test
 ```
 
+### Saber qué compilación es
+
+Ajustes muestra la versión y el commit, como `Nova 0.2.3 (fab77ff)`. Un `+` detrás
+indica que había cambios sin guardar en Git. Al compilar sin la carpeta `.git`, pásalo así:
+
+```bash
+NOVA_COMMIT=fab77ff npm run tauri build
+```
+
 ### Publicar una versión
 
 Cambia `version` en `package.json` y sube la etiqueta correspondiente:

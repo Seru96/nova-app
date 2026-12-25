@@ -1002,9 +1002,16 @@ function ScreenShortcut({ keys, enabled, saved, onChange }: {
   );
 }
 
+/** «Nova 0.2.3 (fab77ff)»: qué compilación hay instalada en este dispositivo. */
+function useBuild(): string {
+  const version = useStore((state) => state.info?.version);
+  return version ? `Nova ${version}${__NOVA_COMMIT__ && ` (${__NOVA_COMMIT__})`}` : "";
+}
+
 export function SettingsView() {
   const pendingAlerts = useStore((s) => s.brain.alerts.filter((a) => a.status === "pending").length);
   const info = useStore((state) => state.info);
+  const build = useBuild();
   const connection = useStore((state) => state.connection);
   const engineStatus = useStore((state) => state.brain.engine);
   const protocol = useStore((state) => state.brain.protocol);
@@ -1774,7 +1781,7 @@ export function SettingsView() {
 
                     <p className={hintClass}>
                       {info?.platform ?? reply.platform}
-                      {info?.version ? ` · Nova ${info.version}` : ""}
+                      {build && ` · ${build}`}
                     </p>
                   </div>
                 </div>
@@ -2810,6 +2817,7 @@ export function SettingsView() {
 
 /** Ajustes sin ordenador: los demás viven en él. */
 export function DeviceSettings() {
+  const build = useBuild();
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
@@ -2820,6 +2828,7 @@ export function DeviceSettings() {
           <ThemePicker />
         </Section>
         <p className="text-sm text-soft">Los demás ajustes están en tu ordenador y aparecen al conectarte a él.</p>
+        {build && <p className="text-sm text-soft">{build}</p>}
       </div>
     </div>
   );
