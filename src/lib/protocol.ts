@@ -73,6 +73,8 @@ export interface ChatMessage {
   files?: MessageFile[];
   run_id: string | null;
   error: string | null;
+  /** Falta si el modelo no da el dato o si el Nodo Cerebro no está actualizado. */
+  tokens_per_second?: number;
   created_at: string;
 }
 

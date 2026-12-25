@@ -220,8 +220,13 @@ impl DeviceModels {
         let mut messages: Vec<_> =
             request.history.into_iter().map(|(role, text)| EngineMessage::new(role, text)).collect();
         messages.push(EngineMessage::user(request.prompt));
-        let input =
-            GenerateRequest { system: request.instructions, messages, max_tokens: 8192, format: Default::default() };
+        let input = GenerateRequest {
+            system: request.instructions,
+            messages,
+            max_tokens: 8192,
+            format: Default::default(),
+            meter: request.meter,
+        };
         if engine == Engine::Chatgpt {
             return self.chatgpt.generate(model, input, sink).await;
         }
@@ -335,7 +340,13 @@ mod tests {
     }
 
     fn request() -> DeviceRequest {
-        DeviceRequest { id: "run".into(), instructions: "prueba".into(), prompt: "hola".into(), history: vec![] }
+        DeviceRequest {
+            id: "run".into(),
+            instructions: "prueba".into(),
+            prompt: "hola".into(),
+            history: vec![],
+            meter: Default::default(),
+        }
     }
 
     #[tokio::test]

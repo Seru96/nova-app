@@ -604,6 +604,9 @@ mod worker {
         let mut sampler = LlamaSampler::chain_simple(samplers);
 
         let mut written = 0_u32;
+        // Desde el primer token: cada `decode` posterior produce uno más.
+        let mut started: Option<Instant> = None;
+        let mut decoded = 0_u64;
         let mut text = String::new();
         let mut pending = Vec::new();
         let mut batch = LlamaBatch::new(1, 1);
@@ -614,6 +617,7 @@ mod worker {
             }
             // `sample` ya registra el token en la gramática.
             let token = sampler.sample(&context, -1);
+            started.get_or_insert_with(Instant::now);
             if chat.model.vocab().is_eog(token) {
                 break;
             }
@@ -639,7 +643,9 @@ mod worker {
             batch.add(token, position, &[0], true)?;
             position += 1;
             context.decode(&mut batch)?;
+            decoded += 1;
         }
+        request.meter.add(decoded, started.map_or(Duration::ZERO, |first| first.elapsed()));
         if text.trim().is_empty() {
             bail!("el modelo local ha devuelto una respuesta vacía");
         }
@@ -778,6 +784,7 @@ mod worker {
                     messages: vec![question],
                     max_tokens: 24,
                     format: OutputFormat::Text,
+                    meter: Default::default(),
                 };
                 let answer = engine.generate(request, None, CancellationToken::new()).await;
                 println!("{name}: {answer:?}, {:?}", engine.status());
@@ -803,7 +810,9 @@ mod worker {
                     messages: vec![EngineMessage::user("Explica en unas 150 palabras qué es una marea.")],
                     max_tokens: std::env::var("NOVA_TEST_TOKENS").map_or(400, |count| count.parse().unwrap()),
                     format: OutputFormat::Text,
+                    meter: Default::default(),
                 };
+                let meter = request.meter.clone();
                 let (sink, mut pieces) = tokio::sync::mpsc::unbounded_channel();
                 let start = Instant::now();
                 let answer = engine.generate(request, Some(sink), CancellationToken::new());
@@ -818,9 +827,10 @@ mod worker {
                 let (answer, (first, count)) = tokio::join!(answer, count);
                 let answer = answer.unwrap();
                 println!(
-                    "{round}: primer fragmento en {:.1} s, {:.1} fragmentos/s\n{answer}",
+                    "{round}: primer fragmento en {:.1} s, {:.1} fragmentos/s, {:.1} tokens/s\n{answer}",
                     (first - start).as_secs_f32(),
-                    count as f32 / first.elapsed().as_secs_f32()
+                    count as f32 / first.elapsed().as_secs_f32(),
+                    meter.tokens_per_second().unwrap()
                 );
                 assert!(answer.to_lowercase().contains("luna"));
                 println!("{:?}", engine.memory().unwrap());

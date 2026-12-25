@@ -6,6 +6,7 @@
 
 use crate::client::ClientSink;
 use crate::device_cloud::{CloudState, DeviceModels, Engine, Selection, CONNECTION};
+use crate::engine::Meter;
 use crate::protocol::*;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -52,6 +53,8 @@ pub struct DeviceRequest {
     pub instructions: String,
     pub history: Vec<(Role, String)>,
     pub prompt: String,
+    /// El modelo de Apple no dice cuántos tokens escribe.
+    pub meter: Meter,
 }
 
 pub trait DeviceModel: Send + Sync + 'static {
@@ -355,6 +358,7 @@ impl DeviceChat {
                 instructions: instructions(cloud),
                 history: history(&chat.messages, status.context_size),
                 prompt: text.into(),
+                meter: Meter::default(),
             };
             let now = Utc::now();
             chat.conversation.updated_at = now;
@@ -367,6 +371,7 @@ impl DeviceChat {
                 files: vec![],
                 run_id: Some(run_id.clone()),
                 error: None,
+                tokens_per_second: None,
                 created_at: now + chrono::Duration::milliseconds(after),
             };
             // El ordenador los ordena por fecha: la respuesta va después.
@@ -393,6 +398,7 @@ impl DeviceChat {
 
     async fn answer(&self, request: DeviceRequest, conversation_id: &str) {
         let run_id = request.id.clone();
+        let meter = request.meter.clone();
         let (sender, mut texts) = mpsc::unbounded_channel();
         let work = self.model.generate(request, sender);
         if self.state().run.as_ref().is_some_and(|run| run.cancelled) {
@@ -421,6 +427,7 @@ impl DeviceChat {
                 Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
             };
             let message = reply_mut(&mut state.saved, conversation_id, &run_id).map(|message| {
+                message.tokens_per_second = meter.tokens_per_second();
                 message.error = error.or_else(|| {
                     message.content.trim().is_empty().then(|| {
                         if cancelled { "Respuesta parada." } else { "El modelo no ha escrito nada." }.to_string()
@@ -741,6 +748,7 @@ mod tests {
             files: vec![],
             run_id: Some("pc-run".into()),
             error: None,
+            tokens_per_second: None,
             created_at: Utc::now(),
         };
         Seed {

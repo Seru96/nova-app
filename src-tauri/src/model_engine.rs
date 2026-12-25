@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 #[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
-pub use crate::engine::{EngineMessage, GenerateRequest, ImageData, ModelEngine, OutputFormat, TokenSink, CANCELLED};
+pub use crate::engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelEngine, OutputFormat, TokenSink, CANCELLED};
 
 /// La respuesta no terminaba: ha llegado al tope o se repetía.
 pub fn too_long(error: &anyhow::Error) -> bool {
@@ -242,6 +242,7 @@ pub mod testing {
             sink: Option<TokenSink>,
             cancel: CancellationToken,
         ) -> Result<String> {
+            let meter = request.meter.clone();
             self.requests.lock().unwrap().push(request);
             if cancel.is_cancelled() {
                 bail!(CANCELLED);
@@ -257,6 +258,7 @@ pub mod testing {
                     let _ = sink.send(piece.to_string());
                 }
             }
+            meter.add(20, std::time::Duration::from_secs(1));
             Ok(reply)
         }
     }

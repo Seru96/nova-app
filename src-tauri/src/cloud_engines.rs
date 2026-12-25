@@ -1,7 +1,9 @@
 //! Motores en la nube: Claude con su SDK oficial, OpenAI (o cualquier servidor
 //! compatible) y Gemini por HTTP.
 
-use crate::engine::{CloudProvider, EngineMessage, GenerateRequest, ModelEngine, OutputFormat, TokenSink, CANCELLED};
+use crate::engine::{
+    CloudProvider, EngineMessage, GenerateRequest, Meter, ModelEngine, OutputFormat, Span, TokenSink, CANCELLED,
+};
 use crate::protocol::Role;
 use anthropic::types::beta::messages as claude;
 use anyhow::{anyhow, bail, Context, Result};
@@ -112,12 +114,22 @@ impl ModelEngine for Claude {
         let params = self.params(&request)?;
         let work = async {
             let mut stream = self.client.beta().messages().create_stream(params).accumulate().await?;
+            let mut span = Span::default();
             while let Some(event) = stream.try_next().await? {
+                // El razonamiento cuenta como salida y también abre un bloque.
+                if matches!(
+                    event,
+                    claude::BetaMessageStreamEvent::ContentBlockStart(_)
+                        | claude::BetaMessageStreamEvent::ContentBlockDelta(_)
+                ) {
+                    span.tick();
+                }
                 if let (Some(text), Some(sink)) = (event.text_delta(), &sink) {
                     let _ = sink.send(text.to_string());
                 }
             }
             let message = stream.final_message().await?;
+            span.record(message.usage.output_tokens.max(0) as u64, &request.meter);
             match &message.stop_reason {
                 Some(claude::BetaStopReason::Refusal) => bail!("Claude ha rechazado esta petición."),
                 Some(claude::BetaStopReason::MaxTokens) => {
@@ -176,7 +188,8 @@ impl OpenAi {
             };
             messages.push(json!({"role": role, "content": content}));
         }
-        let mut body = json!({"model": self.model, "messages": messages, "stream": true});
+        let mut body = json!({"model": self.model, "messages": messages, "stream": true,
+            "stream_options": {"include_usage": true}});
         if request.format != OutputFormat::Text {
             body["response_format"] = json!({"type": "json_object"});
         }
@@ -209,19 +222,44 @@ impl ModelEngine for OpenAi {
         sink: Option<TokenSink>,
         cancel: CancellationToken,
     ) -> Result<String> {
-        let mut call = self.http.post(format!("{}/chat/completions", self.base)).json(&self.body(&request));
-        if !self.key.is_empty() {
-            call = call.bearer_auth(&self.key);
-        }
-        let work = stream_text(call, sink, |event| {
+        let call = |body: &Value| {
+            let call = self.http.post(format!("{}/chat/completions", self.base)).json(body);
+            if self.key.is_empty() {
+                call
+            } else {
+                call.bearer_auth(&self.key)
+            }
+        };
+        let parse = |event: &Value| {
             let choice = &event["choices"][0];
             let stop = match choice["finish_reason"].as_str() {
                 Some("length") => Some("La respuesta ha llegado al límite de longitud."),
                 Some("content_filter") => Some("El filtro de contenido ha cortado la respuesta."),
                 _ => None,
             };
-            Piece { text: choice["delta"]["content"].as_str().unwrap_or_default().into(), stop }
-        });
+            let delta = &choice["delta"];
+            let usage = &event["usage"];
+            Piece {
+                text: delta["content"].as_str().unwrap_or_default().into(),
+                stop,
+                thinking: ["reasoning_content", "reasoning"]
+                    .iter()
+                    .any(|name| delta[name].as_str().is_some_and(|text| !text.is_empty())),
+                tokens: usage["completion_tokens"].as_u64(),
+                hidden: usage["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or_default(),
+            }
+        };
+        let work = async {
+            let mut body = self.body(&request);
+            match stream_text(call(&body), sink.clone(), &request.meter, parse).await {
+                // Algún servidor compatible no conoce la opción que pide los tokens.
+                Err(error) if rejects_usage(&error) => {
+                    body.as_object_mut().map(|body| body.remove("stream_options"));
+                    stream_text(call(&body), sink, &request.meter, parse).await
+                }
+                result => result,
+            }
+        };
         tokio::select! {
             _ = cancel.cancelled() => bail!(CANCELLED),
             result = work => result.with_context(|| self.model.clone()),
@@ -295,7 +333,7 @@ impl ModelEngine for Gemini {
             .query(&[("alt", "sse")])
             .header("x-goog-api-key", &self.key)
             .json(&self.body(&request));
-        let work = stream_text(call, sink, |event| {
+        let work = stream_text(call, sink, &request.meter, |event| {
             let candidate = &event["candidates"][0];
             let text = candidate["content"]["parts"]
                 .as_array()
@@ -313,7 +351,9 @@ impl ModelEngine for Gemini {
                     Some(_) => Some("Gemini ha cortado la respuesta."),
                 }
             };
-            Piece { text, stop }
+            // No incluye lo que ha gastado en razonar.
+            let tokens = event["usageMetadata"]["candidatesTokenCount"].as_u64();
+            Piece { text, stop, thinking: false, tokens, hidden: 0 }
         });
         tokio::select! {
             _ = cancel.cancelled() => bail!(CANCELLED),
@@ -328,12 +368,24 @@ struct Piece {
     text: String,
     /// Motivo por el que la respuesta no vale.
     stop: Option<&'static str>,
+    /// Trae razonamiento, que no se enseña.
+    thinking: bool,
+    /// Tokens de salida que da el proveedor, y cuántos son de razonamiento.
+    tokens: Option<u64>,
+    hidden: u64,
+}
+
+fn rejects_usage(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpFailure>().is_some_and(|HttpFailure(status, text)| {
+        matches!(status.as_u16(), 400 | 422) && text.contains("stream_options")
+    })
 }
 
 /// Lee una respuesta SSE y va emitiendo el texto que `parse` saca de cada evento.
 async fn stream_text(
     call: reqwest::RequestBuilder,
     sink: Option<TokenSink>,
+    meter: &Meter,
     parse: impl Fn(&Value) -> Piece + Send,
 ) -> Result<String> {
     let response = send_with_retry(call).await?;
@@ -341,6 +393,7 @@ async fn stream_text(
     let mut decoder = SseDecoder::default();
     let mut full = String::new();
     let mut finished = false;
+    let (mut span, mut thought, mut usage) = (Span::default(), false, None);
     while let Some(chunk) = bytes.next().await {
         for data in decoder.push(&chunk?) {
             if data == "[DONE]" {
@@ -354,6 +407,13 @@ async fn stream_text(
             finished |=
                 event["choices"][0]["finish_reason"].is_string() || event["candidates"][0]["finishReason"].is_string();
             let piece = parse(&event);
+            thought |= piece.thinking;
+            if piece.thinking || !piece.text.is_empty() {
+                span.tick();
+            }
+            if let Some(tokens) = piece.tokens {
+                usage = Some((tokens, piece.hidden));
+            }
             if !piece.text.is_empty() {
                 full.push_str(&piece.text);
                 if let Some(sink) = &sink {
@@ -370,6 +430,10 @@ async fn stream_text(
     }
     if full.is_empty() {
         bail!("el modelo ha devuelto una respuesta vacía");
+    }
+    if let Some((tokens, hidden)) = usage {
+        // El razonamiento que no se ha visto pasar queda fuera del tiempo medido.
+        span.record(if thought { tokens } else { tokens.saturating_sub(hidden) }, meter);
     }
     Ok(full)
 }
@@ -471,6 +535,7 @@ mod tests {
             messages: vec![EngineMessage::user("hola"), screen],
             max_tokens: 500,
             format: OutputFormat::Json { grammar: String::new() },
+            meter: Default::default(),
         }
     }
 
@@ -503,6 +568,50 @@ mod tests {
         assert_eq!(seen[1]["messages"].as_array().unwrap().len(), 2);
         assert_eq!(seen[1]["messages"][1]["content"][1]["type"], "image_url");
         assert!(seen[1].get("temperature").is_none());
+    }
+
+    /// Servidor que no conoce `stream_options` si `old`, y que tarda entre fragmentos.
+    async fn slow_server(old: bool) -> String {
+        let app = Router::new().fallback(move |Json(request): Json<Value>| async move {
+            if old && request.get("stream_options").is_some() {
+                let error = Json(json!({"error": {"message": "Unknown field: stream_options"}}));
+                return (StatusCode::BAD_REQUEST, error).into_response();
+            }
+            let usage = if old {
+                "null"
+            } else {
+                "{\"completion_tokens\":110,\"completion_tokens_details\":{\"reasoning_tokens\":100}}"
+            };
+            let events = [
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ho\"}}]}\n\n".to_string(),
+                "data: {\"choices\":[{\"delta\":{\"content\":\"la\"},\"finish_reason\":\"stop\"}]}\n\n".to_string(),
+                format!("data: {{\"choices\":[],\"usage\":{usage}}}\n\ndata: [DONE]\n\n"),
+            ];
+            let stream = futures_util::stream::iter(events).then(|event| async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Ok::<_, std::io::Error>(event)
+            });
+            axum::body::Body::from_stream(stream).into_response()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    #[tokio::test]
+    async fn openai_speed_comes_from_the_provider_or_is_missing() {
+        for old in [false, true] {
+            let engine = OpenAi { http: client(), base: slow_server(old).await, model: "m".into(), key: String::new() };
+            let request = request();
+            let meter = request.meter.clone();
+            assert_eq!(engine.generate(request, None, CancellationToken::new()).await.unwrap(), "hola");
+            // 10 tokens visibles en unos 0,4 s: ni la espera inicial ni el razonamiento cuentan.
+            match meter.tokens_per_second() {
+                Some(speed) => assert!(!old && (5.0..=30.0).contains(&speed), "{speed}"),
+                None => assert!(old),
+            }
+        }
     }
 
     #[tokio::test]

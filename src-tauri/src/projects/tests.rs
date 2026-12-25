@@ -282,6 +282,7 @@ fn offline_messages_arrive_after_the_chat_moves_to_a_project() {
         files: vec![],
         run_id: Some(format!("{DEVICE_RUN}1")),
         error: None,
+        tokens_per_second: None,
         created_at: Utc::now(),
     };
     for _ in 0..2 {

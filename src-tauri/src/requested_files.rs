@@ -624,6 +624,7 @@ async fn write(brain: &Brain, message: &ChatMessage, request: &Request, cancel: 
                 messages,
                 max_tokens,
                 format: OutputFormat::Text,
+                meter: Default::default(),
             },
             None,
             cancel.clone(),

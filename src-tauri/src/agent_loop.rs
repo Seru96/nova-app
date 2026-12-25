@@ -4,7 +4,7 @@
 use crate::brain::Brain;
 use crate::computer::permissions::Missing;
 use crate::chat::{context_note, estimate_tokens, file_block, history, ReplyWriter};
-use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, ModelEngine, OutputFormat, CANCELLED, too_long};
+use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelEngine, OutputFormat, CANCELLED, too_long};
 use crate::protocol::*;
 use crate::requested_files::{format_of, Request};
 use crate::tools::{self, ToolContext, Toolbox};
@@ -58,6 +58,8 @@ pub struct RunState {
     pub made: Notify,
     /// El último resultado del objetivo principal, aunque aún se esté repasando.
     pub draft: Mutex<Option<String>>,
+    /// Lo que escribe el modelo entre todos los pasos.
+    pub meter: Meter,
 }
 
 impl RunState {
@@ -175,7 +177,11 @@ pub async fn resolve(
     goal: &str,
     cancel: CancellationToken,
 ) -> AgentStatus {
-    let state = Arc::new(RunState { wants_picture: crate::intent::wants_picture(goal), ..Default::default() });
+    let state = Arc::new(RunState {
+        wants_picture: crate::intent::wants_picture(goal),
+        meter: writer.meter.clone(),
+        ..Default::default()
+    });
     let screen = brain.screen_request(run_id) != crate::brain::ScreenRequest::Normal;
     let wanted = if screen {
         Request::default()
@@ -579,6 +585,7 @@ impl Executor {
                 messages: messages.clone(),
                 max_tokens: MAX_STEP_TOKENS.min((current.context_window() / 3) as u32),
                 format: OutputFormat::Json { grammar: grammar.clone() },
+                meter: self.state.meter.clone(),
             };
             node.doing(match (engine_errors + failures, returns) {
                 (0, 0) => "Pensando el siguiente paso".to_string(),
@@ -984,6 +991,7 @@ impl Executor {
             }],
             max_tokens: 600,
             format: OutputFormat::Json { grammar: VERDICT_GRAMMAR.into() },
+            meter: Default::default(),
         };
         let cancel = self.cancel.child_token();
         // Al salir por tiempo, el motor deja de trabajar en el repaso.
@@ -1385,6 +1393,7 @@ mod tests {
                             messages: messages.clone(),
                             max_tokens: 1_000,
                             format: OutputFormat::Json { grammar: action_grammar(&toolbox.names(0), true) },
+                            meter: Default::default(),
                         };
                         reply = engine.generate(request, None, CancellationToken::new()).await?;
                     }

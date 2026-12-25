@@ -1,7 +1,7 @@
 use crate::{
     cloud_engines::SseDecoder,
     device_cloud::{CONNECTION, INVALID, LIMIT},
-    engine::{GenerateRequest, TokenSink},
+    engine::{GenerateRequest, Span, TokenSink},
     protocol::Role,
     secrets::Secrets,
 };
@@ -437,14 +437,22 @@ impl ChatGpt {
         }
         let mut stream = response.bytes_stream();
         let mut decoder = SseDecoder::default();
+        let mut span = Span::default();
         while let Some(chunk) = stream.next().await {
             for data in decoder.push(&chunk.map_err(|_| anyhow!(CONNECTION))?) {
                 let event: Value = serde_json::from_str(&data).map_err(|_| anyhow!(CONNECTION))?;
                 match event["type"].as_str() {
                     Some("response.output_text.delta") => {
+                        span.tick();
                         let _ = sink.send(event["delta"].as_str().context(CONNECTION)?.into());
                     }
-                    Some("response.completed") => return Ok(()),
+                    Some("response.completed") => {
+                        let usage = &event["response"]["usage"];
+                        let thought = usage["output_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or_default();
+                        let tokens = usage["output_tokens"].as_u64().unwrap_or_default();
+                        span.record(tokens.saturating_sub(thought), &request.meter);
+                        return Ok(());
+                    }
                     Some("response.failed" | "response.incomplete" | "error") => {
                         return Err(failure(200, &event, &self.paused))
                     }
@@ -591,6 +599,7 @@ mod tests {
             messages: vec![EngineMessage::user("hola"), EngineMessage::assistant("sí"), EngineMessage::user("sigue")],
             max_tokens: 5,
             format: Default::default(),
+            meter: Default::default(),
         };
         let result = chat.generate(String::new(), request, sink).await;
         assert_eq!(pieces.try_recv().unwrap(), "hola");

@@ -2,6 +2,8 @@ use crate::protocol::Role;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -55,6 +57,49 @@ pub struct GenerateRequest {
     pub messages: Vec<EngineMessage>,
     pub max_tokens: u32,
     pub format: OutputFormat,
+    /// Donde el motor apunta lo rápido que ha escrito.
+    pub meter: Meter,
+}
+
+/// Suma los tokens escritos y el tiempo que han llevado, sin contar la carga del
+/// modelo ni la lectura de la petición. Sin datos reales no hay velocidad.
+#[derive(Debug, Clone, Default)]
+pub struct Meter(Arc<Mutex<(u64, Duration)>>);
+
+impl Meter {
+    pub fn add(&self, tokens: u64, time: Duration) {
+        if tokens > 0 && !time.is_zero() {
+            let mut total = self.0.lock().unwrap();
+            total.0 += tokens;
+            total.1 += time;
+        }
+    }
+
+    pub fn tokens_per_second(&self) -> Option<f32> {
+        let (tokens, time) = *self.0.lock().unwrap();
+        (tokens > 0).then(|| (tokens as f64 / time.as_secs_f64()) as f32)
+    }
+}
+
+/// Tiempo entre el primer y el último fragmento que llega de la nube.
+#[derive(Default)]
+pub struct Span(Option<(Instant, Instant)>);
+
+impl Span {
+    /// Si la respuesta llega casi de golpe, el tiempo no dice nada del modelo.
+    const SHORTEST: Duration = Duration::from_millis(200);
+
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        self.0.get_or_insert((now, now)).1 = now;
+    }
+
+    pub fn record(&self, tokens: u64, meter: &Meter) {
+        let time = self.0.map_or(Duration::ZERO, |(first, last)| last - first);
+        if time >= Self::SHORTEST {
+            meter.add(tokens, time);
+        }
+    }
 }
 
 /// Canal por el que salen los fragmentos según se generan.
@@ -95,3 +140,23 @@ pub trait ModelEngine: Send + Sync {
 }
 
 pub const CANCELLED: &str = "Cancelado";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_adds_up_every_step_and_needs_real_data() {
+        let meter = Meter::default();
+        meter.add(0, Duration::from_secs(1));
+        meter.add(5, Duration::ZERO);
+        assert_eq!(meter.tokens_per_second(), None);
+        meter.add(30, Duration::from_secs(1));
+        meter.clone().add(30, Duration::from_secs(3));
+        assert_eq!(meter.tokens_per_second(), Some(15.0));
+
+        let (span, meter) = (Span(Some((Instant::now(), Instant::now()))), Meter::default());
+        span.record(500, &meter);
+        assert_eq!(meter.tokens_per_second(), None, "llegó de golpe");
+    }
+}

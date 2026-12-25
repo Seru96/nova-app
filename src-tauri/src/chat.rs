@@ -2,7 +2,7 @@
 
 use crate::brain::Brain;
 use crate::attachments::{Attachments, IMAGE_TOKENS};
-use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, ModelEngine, OutputFormat};
+use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelEngine, OutputFormat};
 use crate::office::Format;
 use crate::protocol::*;
 use crate::requested_files::{format_of, same_title, Request};
@@ -131,6 +131,7 @@ pub struct ReplyWriter {
     request: Request,
     /// Archivos que el modelo está escribiendo de nuevo, y su formato.
     renewed: Vec<(String, Format)>,
+    pub meter: Meter,
 }
 
 impl ReplyWriter {
@@ -144,6 +145,7 @@ impl ReplyWriter {
 files: Vec::new(),
             run_id: Some(run_id.into()),
             error: None,
+            tokens_per_second: None,
             created_at: Utc::now(),
         };
         brain.store.save_message(&message)?;
@@ -158,6 +160,7 @@ files: Vec::new(),
             act: false,
             request: Request::default(),
             renewed: Vec::new(),
+            meter: Meter::default(),
         })
     }
 
@@ -306,6 +309,7 @@ files: Vec::new(),
         self.flush()?;
         self.message.content = self.message.content.trim().to_string();
         self.message.error = error;
+        self.message.tokens_per_second = self.meter.tokens_per_second();
         self.brain.store.save_message(&self.message)?;
         self.brain.emit(ServerEvent::MessageCompleted { message: self.message });
         Ok(())
@@ -509,6 +513,7 @@ async fn generate(
         messages,
         max_tokens,
         format: OutputFormat::Text,
+        meter: writer.meter.clone(),
     };
     let (sink, mut tokens) = mpsc::unbounded_channel::<String>();
     // Si pide actuar, no hace falta el resto de la respuesta.
@@ -572,6 +577,8 @@ mod tests {
             "<artifact kind=\"code\" title=\"Suma\" language=\"rust\">fn b() {}</artifact>",
         ]);
         let (id, reply) = say(&test, None, "Escribe una función").await;
+        assert_eq!(reply.tokens_per_second, Some(20.0));
+        assert_eq!(test.brain.store.messages(&id).unwrap()[1].tokens_per_second, Some(20.0), "sigue ahí al reabrir");
         assert!(reply.content.starts_with("Aquí tienes: [[artifact:") && reply.content.ends_with("]] Listo."));
         say(&test, Some(id.clone()), "Cámbiala").await;
         let artifacts = test.brain.store.artifacts(&id).unwrap();
@@ -786,6 +793,7 @@ mod tests {
                 messages: vec![EngineMessage::user(text)],
                 max_tokens: 40,
                 format: OutputFormat::Text,
+                meter: Default::default(),
             };
             let reply = engine.generate(request, None, CancellationToken::new()).await.unwrap();
             let mut parser = StreamParser::default();
@@ -817,6 +825,7 @@ mod tests {
 files: Vec::new(),
                     run_id: None,
                     error: None,
+                    tokens_per_second: None,
                     created_at: Utc::now(),
                 })
                 .unwrap();

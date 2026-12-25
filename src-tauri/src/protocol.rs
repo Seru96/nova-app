@@ -237,6 +237,9 @@ pub struct ChatMessage {
     pub files: Vec<MessageFile>,
     pub run_id: Option<String>,
     pub error: Option<String>,
+    /// Velocidad al escribir la respuesta. Falta si el modelo no da el dato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<f32>,
     pub created_at: DateTime<Utc>,
 }
 

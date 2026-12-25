@@ -212,6 +212,7 @@ async fn classify(
         ))],
         max_tokens: 1_500,
         format: OutputFormat::Json { grammar: TRIAGE_GRAMMAR.into() },
+        meter: Default::default(),
     };
     let reply = engine.generate(request, None, stop.child_token()).await?;
     let start = reply.find('{').context("respuesta sin JSON")?;

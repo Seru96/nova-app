@@ -9,6 +9,7 @@ import { answerer, deviceOfRun, engineOfRun, isDeviceRun, providers } from "../l
 import { type Viewer, viewerOf } from "../lib/preview";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
 import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
+import { speedText } from "../lib/speed";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
 import { imageSource, kindName } from "./Artifact";
@@ -131,6 +132,10 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
       </div>
     );
   }
+  const footer = [
+    isDeviceRun(message.run_id) && answeredBy(message.run_id),
+    speedText(message.tokens_per_second),
+  ].filter(Boolean).join(" · ");
   return (
     <article className="space-y-4">
       {tree && (
@@ -148,11 +153,14 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
       )}
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
       {last && message.error?.includes("«Reabrir Nova»") && <ReopenButton />}
-      {isDeviceRun(message.run_id) && !live && (
-        <p className="text-xs text-soft">Contestado por {engineOfRun(message.run_id) === "apple" ? "el modelo de Apple" : providers[engineOfRun(message.run_id)]} en el {deviceOfRun(message.run_id)}</p>
-      )}
+      {!live && footer && <p className="text-xs text-soft">{footer}</p>}
     </article>
   );
+}
+
+function answeredBy(runId: string): string {
+  const engine = engineOfRun(runId);
+  return `Contestado por ${engine === "apple" ? "el modelo de Apple" : providers[engine]} en el ${deviceOfRun(runId)}`;
 }
 
 const MANY = 4;

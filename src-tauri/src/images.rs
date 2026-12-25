@@ -1016,6 +1016,7 @@ mod tests {
             messages: vec![EngineMessage::user("¿Cuánto es dos más dos?")],
             max_tokens: 200,
             format: OutputFormat::Text,
+            meter: Default::default(),
         }
     }
 

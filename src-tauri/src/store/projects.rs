@@ -302,6 +302,7 @@ impl Store {
                 files: vec![],
                 run_id: None,
                 error: None,
+                tokens_per_second: None,
                 created_at: now,
             };
             tx.execute("INSERT INTO conversations(id,title,updated_at,project_id,task,exposed) VALUES (?1,?2,?3,?4,'queued',?5)",

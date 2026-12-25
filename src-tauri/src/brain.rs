@@ -317,6 +317,7 @@ impl Brain {
             files: attachments.files_info(),
             run_id: None,
             error: None,
+            tokens_per_second: None,
             created_at: now,
         };
         self.store.save_message_with(&message, &attachments)?;

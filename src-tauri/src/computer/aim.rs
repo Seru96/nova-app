@@ -56,6 +56,7 @@ pub async fn locate(
         messages: vec![message],
         max_tokens: 200,
         format: OutputFormat::Json { grammar: GRAMMAR.into() },
+        meter: Default::default(),
     };
     let reply = engine.generate(request, None, cancel.clone()).await?;
     let answer: Answer = serde_json::from_str(reply.trim()).context("respuesta de localización no válida")?;
