@@ -1,8 +1,8 @@
 import { ChevronDown, Download, ExternalLink, Search } from "./icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { compactNumber, fitText, formatGigabytes, parameterText } from "../lib/models";
-import type { FoundModel, Hardware, ModelDetails, ModelFit, ModelSearch as Reply, ModelSort } from "../lib/protocol";
+import { compactNumber, computerSizes, fitText, formatGigabytes, parameterText, phoneSizes, type SizeFilter, usualSize } from "../lib/models";
+import type { FoundModel, Hardware, ModelDetails, ModelFit, ModelRange, ModelSearch as Reply, ModelSort } from "../lib/protocol";
 import { errorText, useStore } from "../store";
 import { Button, inputClass, Spinner, timeAgo } from "./ui";
 
@@ -23,7 +23,10 @@ const fitColor: Record<ModelFit, string> = {
 interface Place {
   id: "computer" | "device";
   name: string;
-  search: (text: string, sort: ModelSort) => Promise<Reply>;
+  /** Orden al abrirlo. */
+  sort: ModelSort;
+  sizes: SizeFilter[];
+  search: (text: string, sort: ModelSort, range: ModelRange) => Promise<Reply>;
   details: (repo: string) => Promise<ModelDetails>;
   install: (repo: string, variant: string) => Promise<unknown>;
   hardware: (hardware: Hardware) => string;
@@ -35,6 +38,8 @@ interface Place {
 const computer: Place = {
   id: "computer",
   name: "este equipo",
+  sort: "trending",
+  sizes: computerSizes,
   search: api.searchModels,
   details: api.modelDetails,
   install: api.installFoundModel,
@@ -48,6 +53,9 @@ export function phonePlace(device: string): Place {
   return {
     id: "device",
     name: `este ${device}`,
+    // Entre los pequeños, lo popular del día son sobre todo experimentos.
+    sort: "downloads",
+    sizes: phoneSizes,
     search: api.deviceSearchModels,
     details: api.deviceModelDetails,
     install: api.deviceInstallModel,
@@ -63,7 +71,8 @@ export function ModelSearch({ place = computer, onInstalled }: { place?: Place; 
   const requested = useStore((state) => state.findingModels === place.id);
   const [open, setOpen] = useState(requested);
   const [text, setText] = useState("");
-  const [sort, setSort] = useState<ModelSort>("trending");
+  const [sort, setSort] = useState<ModelSort>(place.sort);
+  const [size, setSize] = useState(0);
   const [reply, setReply] = useState<Reply | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -71,13 +80,13 @@ export function ModelSearch({ place = computer, onInstalled }: { place?: Place; 
   const sequence = useRef(0);
   const box = useRef<HTMLDivElement>(null);
 
-  const search = async (query: string, order: ModelSort) => {
+  const search = async (query: string, order: ModelSort, filter: number) => {
     const current = ++sequence.current;
     setLoading(true);
     setError(null);
     setSelected(null);
     try {
-      const found = await place.search(query, order);
+      const found = await place.search(query, order, place.sizes[filter]?.range ?? {});
       if (current === sequence.current) setReply(found);
     } catch (failure) {
       if (current === sequence.current) {
@@ -90,7 +99,7 @@ export function ModelSearch({ place = computer, onInstalled }: { place?: Place; 
   };
 
   useEffect(() => {
-    if (open) void search("", "trending");
+    if (open) void search(text, sort, size);
     return () => {
       sequence.current += 1;
     };
@@ -127,7 +136,7 @@ export function ModelSearch({ place = computer, onInstalled }: { place?: Place; 
         className="flex flex-wrap gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          void search(text, sort);
+          void search(text, sort, size);
         }}
       >
         <input
@@ -146,12 +155,26 @@ export function ModelSearch({ place = computer, onInstalled }: { place?: Place; 
           onChange={(event) => {
             const order = event.target.value as ModelSort;
             setSort(order);
-            void search(text, order);
+            void search(text, order, size);
           }}
           className={`${inputClass} w-auto!`}
         >
           {Object.entries(sorts).map(([value, label]) => (
             <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+        <select
+          value={size}
+          aria-label="Tamaño"
+          onChange={(event) => {
+            const filter = Number(event.target.value);
+            setSize(filter);
+            void search(text, sort, filter);
+          }}
+          className={`${inputClass} w-auto!`}
+        >
+          {place.sizes.map(({ label }, index) => (
+            <option key={label} value={index}>{label}</option>
           ))}
         </select>
         <Button type="submit" icon={<Search size={16} />}>Buscar</Button>
@@ -162,7 +185,7 @@ export function ModelSearch({ place = computer, onInstalled }: { place?: Place; 
       {reply && !loading && (
         <>
           {reply.results.length === 0 ? (
-            <p className="text-sm text-soft">No hay modelos compatibles con esa búsqueda. Prueba con otro nombre.</p>
+            <p className="text-sm text-soft">No hay modelos compatibles con esa búsqueda. Prueba con otro nombre{size > 0 && " o con otro tamaño"}.</p>
           ) : (
             <ul className="divide-y divide-line border-y border-line">
               {reply.results.map((model) => (
@@ -208,6 +231,7 @@ function Result({ place, model, open, onToggle, onInstalled }: {
 }) {
   const facts = [
     model.author,
+    model.parameters !== null && `unos ${formatGigabytes(usualSize(model.parameters))}`,
     model.parameters !== null && parameterText(model.parameters),
     model.mixture && "mezcla de expertos",
     model.vision && place.id === "computer" && "pensado para ver imágenes",

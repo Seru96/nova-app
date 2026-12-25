@@ -73,6 +73,7 @@ it("ofrece los modelos guardados en el dispositivo que se pueden usar", () => {
       local: {
         room: 2 ** 32,
         pending: [],
+        light: [],
         sources: [
           { id: "nova", name: "Nova", file: false, problem: null, models: [
             { ...model, id: "nova:Uno.gguf", name: "Uno" },

@@ -10,7 +10,7 @@ use crate::launcher::{self, Launch, Target};
 use crate::mobile_bridge::Bridge;
 use crate::model_choice;
 use crate::own_models;
-use crate::model_search::Sort;
+use crate::model_search::{Range, Sort};
 use crate::models::Models;
 use crate::office::Format;
 use crate::protocol::*;
@@ -651,10 +651,12 @@ struct ModelQuery {
     text: String,
     #[serde(default)]
     sort: Sort,
+    min: Option<u64>,
+    max: Option<u64>,
 }
 
 async fn search_models(State(server): App, Query(query): Query<ModelQuery>) -> Api<impl IntoResponse> {
-    Ok(Json(server.models.search(&query.text, query.sort).await?))
+    Ok(Json(server.models.search(&query.text, query.sort, Range { min: query.min, max: query.max }).await?))
 }
 
 #[derive(Deserialize)]

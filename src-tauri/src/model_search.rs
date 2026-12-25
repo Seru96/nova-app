@@ -20,6 +20,15 @@ use url::Url;
 
 pub const HUB: &str = "https://huggingface.co";
 const RESULTS: usize = 60;
+/// Con filtro se piden más: muchos son de voz o de imagen y se descartan.
+const FILTERED_RESULTS: usize = 200;
+/// Bytes por parámetro, en centésimas: con 4 bits y con lo mínimo aceptable.
+const FOUR_BITS: u64 = 60;
+const FEWEST_BITS: u64 = 35;
+/// Lo que un teléfono necesita además del archivo: la conversación más corta y los cálculos.
+pub const PHONE_EXTRA: u64 = GB + GB / 4;
+/// Por debajo son accesorios, o modelos mal contados.
+const SMALLEST: u64 = 200_000_000;
 /// Hasta aquí se busca la tabla que se lee del disco, tras el vocabulario.
 const MAX_HEADER_BYTES: usize = 64 << 20;
 /// Tamaño desde el que llama.cpp deja esa tabla en el disco.
@@ -46,8 +55,8 @@ impl Hardware {
         if !self.phone {
             return self.memory.fit(model);
         }
-        // La conversación más corta y los cálculos. Lo exacto se mide con el archivo delante.
-        let needed = model.weights + GB + GB / 4;
+        // Lo exacto se mide con el archivo delante.
+        let needed = model.weights + PHONE_EXTRA;
         if needed <= self.memory.ram_total {
             Fit::Gpu
         } else {
@@ -104,6 +113,40 @@ impl Sort {
     }
 }
 
+/// Cuántos parámetros puede tener el modelo.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+pub struct Range {
+    pub min: Option<u64>,
+    pub max: Option<u64>,
+}
+
+impl Range {
+    /// En un teléfono los que no caben ni se piden: si no, tapan a los ligeros.
+    fn within(self, hardware: &Hardware) -> Self {
+        if !hardware.phone {
+            return self;
+        }
+        let room = hardware.memory.ram_total.saturating_sub(PHONE_EXTRA) / FEWEST_BITS * 100;
+        Self {
+            min: Some(self.min.unwrap_or(0).max(SMALLEST)),
+            max: Some(self.max.unwrap_or(u64::MAX).min(room.max(SMALLEST))),
+        }
+    }
+
+    /// Hugging Face filtra a ojo: aquí se comprueba. Si no se sabe el tamaño, pasa.
+    fn holds(self, found: &Found) -> bool {
+        let size = found.parameters.or_else(|| named_size(&found.name).map(|billions| (billions * 1e9) as u64));
+        size.is_none_or(|size| self.min.is_none_or(|min| size >= min) && self.max.is_none_or(|max| size <= max))
+    }
+
+    fn query(self) -> Option<String> {
+        let part = |name: &str, value: Option<u64>| value.map(|value| format!("{name}:{value}"));
+        let parts: Vec<_> = [part("min", self.min), part("max", self.max)].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join(","))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HubModel {
@@ -155,12 +198,25 @@ pub struct SearchReply {
     pub too_big: usize,
 }
 
-pub async fn search(http: &Client, hub: &str, text: &str, sort: Sort, hardware: Hardware) -> Result<SearchReply> {
+pub async fn search(
+    http: &Client,
+    hub: &str,
+    text: &str,
+    sort: Sort,
+    range: Range,
+    hardware: Hardware,
+) -> Result<SearchReply> {
+    let range = range.within(&hardware);
+    let size = range.query();
     let mut url = Url::parse(hub)?.join("/api/models")?;
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("filter", "gguf").append_pair("sort", sort.key()).append_pair("direction", "-1");
-        query.append_pair("limit", &RESULTS.to_string());
+        let limit = if size.is_some() { FILTERED_RESULTS } else { RESULTS };
+        query.append_pair("limit", &limit.to_string());
+        if let Some(size) = &size {
+            query.append_pair("num_parameters", size);
+        }
         if !text.trim().is_empty() {
             query.append_pair("search", text.trim());
         }
@@ -174,7 +230,8 @@ pub async fn search(http: &Client, hub: &str, text: &str, sort: Sort, hardware: 
         match describe(model, &hardware) {
             None => reply.unsupported += 1,
             Some(found) if found.fit == Some(Fit::TooBig) => reply.too_big += 1,
-            Some(found) => reply.results.push(found),
+            Some(found) if range.holds(&found) => reply.results.push(found),
+            Some(_) => {}
         }
     }
     Ok(reply)
@@ -213,14 +270,24 @@ fn describe(model: HubModel, hardware: &Hardware) -> Option<Found> {
     })
 }
 
+/// Miles de millones de parámetros según el nombre: 35 en «Qwen4-35B-A3B» y
+/// 0,27 en «gemma-3-270m».
+fn named_size(name: &str) -> Option<f64> {
+    let sizes = name.split(['-', '_', ' ']).filter_map(|word| {
+        let (number, unit) = match word.strip_suffix(['B', 'b']) {
+            Some(number) => (number, 1.0),
+            None => (word.strip_suffix(['M', 'm'])?, 0.001),
+        };
+        let billions = number.parse::<f64>().ok()? * unit;
+        (billions.is_finite() && billions > 0.0).then_some(billions)
+    });
+    sizes.reduce(f64::max)
+}
+
 /// Hugging Face cuenta los parámetros de un solo archivo, que a veces es una
 /// parte pequeña o un accesorio. El tamaño del nombre lo delata: «35B».
 fn is_plausible(total: u64, name: &str) -> bool {
-    let named = name.split(['-', '_', ' ']).filter_map(|word| {
-        let billions: f64 = word.strip_suffix(['B', 'b'])?.parse().ok()?;
-        (billions.is_finite() && billions > 0.0).then_some(billions)
-    });
-    match named.reduce(f64::max) {
+    match named_size(name) {
         Some(billions) => total as f64 > billions * 0.5e9,
         None => total > 300_000_000,
     }
@@ -231,10 +298,9 @@ fn is_plausible(total: u64, name: &str) -> bool {
 fn estimate(parameters: u64, architecture: &str, hardware: &Hardware) -> Option<Fit> {
     let fit =
         |hundredths: u64| hardware.fit(ModelSize { weights: parameters / 100 * hundredths, ..ModelSize::default() });
-    // Bytes por parámetro: 0,6 con 4 bits y 0,35 con lo mínimo aceptable.
-    match fit(60) {
+    match fit(FOUR_BITS) {
         Fit::TooBig if !hardware.phone && llama_support::DISK_TABLES.contains(&architecture) => None,
-        Fit::TooBig => Some(fit(35)),
+        Fit::TooBig => Some(fit(FEWEST_BITS)),
         fit => Some(fit),
     }
 }
@@ -416,7 +482,7 @@ pub async fn details(http: &Client, hub: &str, repo: &str, hardware: Hardware) -
         })
         .collect();
     variants.sort_by_key(|variant| Reverse(variant.size_bytes));
-    if let Some(best) = recommend(&variants) {
+    if let Some(best) = recommend(&variants, hardware.phone) {
         variants[best].recommended = true;
     }
     Ok(Details {
@@ -528,7 +594,7 @@ fn quant_bits(name: &str) -> Option<u32> {
 
 /// La mayor que quepa en la gráfica sin pasar de 6 bits, que ya no mejora de
 /// forma apreciable. Si ninguna cabe con al menos 4 bits, la que mejor reparta.
-fn recommend(variants: &[Variant]) -> Option<usize> {
+fn recommend(variants: &[Variant], phone: bool) -> Option<usize> {
     let pick = |fits: &[Fit], bits: std::ops::RangeInclusive<u32>| {
         variants.iter().position(|variant| {
             fits.contains(&variant.fit)
@@ -537,7 +603,10 @@ fn recommend(variants: &[Variant]) -> Option<usize> {
         })
     };
     let slower = [Fit::Shared, Fit::Cpu];
-    pick(&[Fit::Gpu], 4..=6)
+    // En un teléfono pesa más lo que ocupa y lo que tarda en bajar.
+    let best = if phone { 4..=4 } else { 4..=6 };
+    pick(&[Fit::Gpu], best)
+        .or_else(|| pick(&[Fit::Gpu], 4..=6))
         .or_else(|| pick(&slower, 4..=4))
         .or_else(|| pick(&slower, 5..=6))
         .or_else(|| pick(&[Fit::Gpu], 2..=3))
@@ -712,14 +781,36 @@ mod tests {
     #[tokio::test]
     async fn search_keeps_only_what_nova_can_run_here() {
         let hub = FakeHub::start().await;
-        let reply = search(&http(), &hub.url, "", Sort::Trending, PC).await.unwrap();
+        let reply = search(&http(), &hub.url, "", Sort::Trending, Range::default(), PC).await.unwrap();
         let names: Vec<&str> = reply.results.iter().map(|found| found.name.as_str()).collect();
         assert_eq!(names, ["Chat 4B", "Mezcla 60B A3B"]);
         assert_eq!((reply.unsupported, reply.too_big), (4, 1));
         assert!(reply.results[0].vision && reply.results[0].fit == Some(Fit::Gpu));
         assert!(reply.results[1].mixture && reply.results[1].fit.is_none());
-        let reply = search(&http(), &hub.url, "mezcla", Sort::Newest, PC).await.unwrap();
+        let reply = search(&http(), &hub.url, "mezcla", Sort::Newest, Range::default(), PC).await.unwrap();
         assert_eq!(reply.results.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_size_can_be_asked_for() {
+        let hub = FakeHub::start().await;
+        let names = |range, hardware| {
+            let (http, url) = (http(), hub.url.clone());
+            async move {
+                let reply = search(&http, &url, "", Sort::Trending, range, hardware).await.unwrap();
+                reply.results.into_iter().map(|found| found.repo).collect::<Vec<_>>()
+            }
+        };
+        let light = Range { min: None, max: Some(5_000_000_000) };
+        assert_eq!(names(light, PC).await, ["ana/Chat-4B-GGUF"]);
+        let big = Range { min: Some(5_000_000_000), max: None };
+        assert_eq!(names(big, PC).await, ["ana/Mezcla-60B-A3B-GGUF"]);
+        let memory = Memory { ram_total: 6 * GB, unified: true, ..Memory::default() };
+        let phone = Hardware { memory, disk_free: 100 * GB, phone: true };
+        assert_eq!(names(Range::default(), phone).await, ["ana/Chat-4B-GGUF"]);
+        let best = details(&http(), &hub.url, "ana/Chat-4B-GGUF", phone).await.unwrap();
+        let best = best.variants.into_iter().find(|variant| variant.recommended).unwrap();
+        assert_eq!(quant_bits(&best.name), Some(4), "en el teléfono, la ligera");
     }
 
     #[tokio::test]
@@ -777,7 +868,7 @@ mod tests {
     async fn the_real_hub_answers_as_expected() {
         let http = Client::new();
         for sort in [Sort::Trending, Sort::Downloads, Sort::Newest] {
-            let reply = search(&http, HUB, "", sort, PC).await.unwrap();
+            let reply = search(&http, HUB, "", sort, Range::default(), PC).await.unwrap();
             println!("{sort:?}: {} sí, {} no, {} grandes", reply.results.len(), reply.unsupported, reply.too_big);
             for found in reply.results.iter().take(8) {
                 println!("  {} {:?} {:?}", found.repo, found.parameters, found.fit);
@@ -812,6 +903,7 @@ mod tests {
         assert_eq!(fit(200, "qwen4exp"), None);
         assert!(is_plausible(35_000_000_000, "Qwen4-35B-A3B") && !is_plausible(26_817_024, "Qwen4-35B-A3B"));
         assert!(is_plausible(7_000_000_000, "Libre") && !is_plausible(114_925_568, "DeepSeek-V4.1-Flash"));
+        assert!(is_plausible(268_098_176, "gemma-3-270m-it") && !is_plausible(26_817_024, "gemma-3-270m-it"));
         assert!(names_format("X-NVFP4") && names_format("X-UD-IQ4_XS") && !names_format("X-LoRA"));
         assert_eq!([quant_bits("UD-IQ4_XS"), quant_bits("Q8_0"), quant_bits("F16")], [Some(4), Some(8), None]);
     }

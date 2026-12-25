@@ -5,7 +5,7 @@
 //! borra. El acceso a ellos lo da iOS a través de `Shelf`.
 
 use crate::device_chat::{DeviceRequest, DeviceStatus};
-use crate::device_downloads::{split, Package, Pending};
+use crate::device_downloads::{light, split, Light, Package, Pending};
 use crate::gguf::OwnHeader;
 use crate::model_files::{models_in, scan, File, Folder, Headers, OwnModel};
 use crate::model_search::HUB;
@@ -178,6 +178,8 @@ pub struct LocalState {
     pub sources: Vec<LocalSource>,
     /// Descargas en marcha o a medias.
     pub pending: Vec<Pending>,
+    /// Modelos ligeros para empezar que aún no tiene.
+    pub light: Vec<Light>,
 }
 
 impl LocalState {
@@ -399,7 +401,7 @@ impl LocalModels {
         let packages = self.packages();
         let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
         let folder = PathBuf::from(&start.folder);
-        let (sources, pending) = tokio::task::spawn_blocking(move || {
+        let (sources, pending, light) = tokio::task::spawn_blocking(move || {
             let ours = Source {
                 id: OURS.into(),
                 name: "Archivos → Nova → Modelos".into(),
@@ -414,10 +416,11 @@ impl LocalModels {
             for model in &mut sources[0].models {
                 model.own = own.contains(&model.id);
             }
-            (sources, pending)
+            let light = light(room, &own, &pending);
+            (sources, pending, light)
         })
         .await?;
-        Ok(LocalState { room, sources, pending })
+        Ok(LocalState { room, sources, pending, light })
     }
 
     /// Deja elegir una carpeta o un archivo. Devuelve el modelo, si es un archivo que se puede usar.
@@ -828,6 +831,11 @@ mod tests {
         assert_eq!(list.sources.len(), 2);
         let small = &list.sources[0].models[0];
         assert_eq!((small.id.as_str(), small.room), ("nova:Chico.gguf", Some(Room::Fits)));
+        assert!(list.light.iter().any(|light| light.size_bytes > 2 * GB));
+        phone.runner.room.store(2 * GB, Ordering::Relaxed);
+        let tight = phone.models.list().await.unwrap().light;
+        assert!(!tight.is_empty() && tight.iter().all(|light| light.size_bytes < GB));
+        phone.runner.room.store(6 * GB, Ordering::Relaxed);
         let huge = list.find("nova:Enorme.gguf").unwrap();
         assert!(huge.problem.as_ref().unwrap().contains("puede usar 6,0 GB"), "{huge:?}");
         assert!(phone.models.accept("nova:Enorme.gguf").await.is_err());
@@ -923,7 +931,7 @@ mod tests {
             models.http = reqwest::Client::builder().no_proxy().build().unwrap();
         };
         point(&mut phone.models);
-        let found = phone.models.search("", Default::default()).await.unwrap();
+        let found = phone.models.search("", Default::default(), Default::default()).await.unwrap();
         assert!(found.results.iter().any(|model| model.repo == "ana/Chat-4B-GGUF"));
         let repo = "ana/Raro-GGUF";
         assert!(phone.models.details(repo).await.unwrap().problem.is_some());
