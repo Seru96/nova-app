@@ -17,9 +17,10 @@ import type {
 import { answerer, isDeviceImage, isDeviceRun, neverSent, onlyDevice } from "./lib/device";
 import { askedHere, hasPhotos, keepOwnPhoto, keepPhoto, settlePhotos, settleRun } from "./lib/photos";
 import { viewerOf } from "./lib/preview";
-import { type BrainState, byDate, byId, emptyBrain, reduce } from "./lib/state";
+import { mainChat } from "./lib/projects";
+import { type BrainState, byDate, byId, emptyBrain, reduce, segments } from "./lib/state";
 
-export type View = "chat" | "projects" | "project" | "proactive" | "settings";
+export type View = "chat" | "projects" | "proactive" | "settings";
 
 export interface Toast {
   id: number;
@@ -45,6 +46,9 @@ interface Store {
   brain: BrainState;
   view: View;
   projectId: string | null;
+  /** En pantallas estrechas, el panel del proyecto tapa su chat general. */
+  projectPanel: boolean;
+  showProjectPanel: (projectPanel: boolean) => void;
   openProject: (id: string) => void;
   createProject: (name: string, goal: string) => Promise<void>;
   conversationId: string | null;
@@ -98,10 +102,11 @@ export const useStore = create<Store>((set, get) => {
     if (events.length) set((state) => {
       const brain = events.reduce(reduce, state.brain);
       const { projectId, conversationId, view } = state;
-      if (projectId && (view === "project" || (view === "chat" && !conversationId)) &&
+      const inMain = !conversationId || mainChat(state.brain, projectId)?.id === conversationId;
+      if (projectId && view === "chat" && inMain &&
           !brain.projects.some((p) => p.id === projectId) &&
           events.some((e) => e.type === "snapshot" || (e.type === "project_deleted" && e.project_id === projectId))) {
-        return { brain, projectId: null, view: "projects" };
+        return { brain, projectId: null, conversationId: null, artifactId: null, view: "projects" };
       }
       const chat = conversationId && brain.conversations.find((c) => c.id === conversationId);
       return { brain, projectId: view === "chat" && chat ? chat.project_id ?? null : projectId };
@@ -122,6 +127,12 @@ export const useStore = create<Store>((set, get) => {
     queue.push(event);
     if (event.type === "conversation_deleted" && event.conversation_id === get().conversationId && get().view === "chat") {
       get().openConversation(null);
+    }
+    if (event.type === "message_completed" && event.message.conversation_id === get().conversationId &&
+        segments(event.message.content).some((part) => part.kind === "artifact" && !get().brain.artifacts[part.id] &&
+          !queue.some((other) => "artifact" in other && other.artifact.id === part.id))) {
+      // El resultado de un proyecto enseña lo que han hecho sus hilos, que quizá no se han abierto aquí.
+      void get().loadConversation(event.message.conversation_id);
     }
     if (event.type === "artifact_started" && event.artifact.conversation_id === get().conversationId) {
       // En el móvil taparía el chat: allí se abre desde el mensaje.
@@ -233,6 +244,8 @@ export const useStore = create<Store>((set, get) => {
     device: null,
     brain: emptyBrain,
     projectId: null,
+    projectPanel: false,
+    showProjectPanel: (projectPanel) => set({ projectPanel }),
     view: "chat",
     conversationId: null,
     artifactId: null,
@@ -271,7 +284,7 @@ export const useStore = create<Store>((set, get) => {
             highlightedAlert: null,
             screen: false,
             projectId: !changed && view === "chat" && !conversationId ? state.projectId : null,
-            view: view === "project" || view === "projects" ||
+            view: view === "projects" ||
               (connection.state === "disconnected" && device?.mode !== "device") ? "chat" : view,
           };
         });
@@ -314,17 +327,26 @@ export const useStore = create<Store>((set, get) => {
       const started = generation;
       const project = await get().attempt(() => api.createProject(name, goal));
       if (!project || started !== generation) return;
+      const detail = await get().attempt(() => api.project(project.id));
+      if (!detail || started !== generation) return;
       flush();
-      if (!get().brain.projects.some((p) => p.id === project.id)) {
-        set(({ brain }) => ({ brain: reduce(brain, { type: "project_upserted", project }) }));
-      }
+      set(({ brain }) => ({
+        brain: [
+          ...(brain.projects.some((p) => p.id === project.id) ? [] : [{ type: "project_upserted" as const, project }]),
+          { type: "conversation_upserted" as const, conversation: detail.main },
+        ].reduce(reduce, brain),
+      }));
       if (get().view === "projects") get().openProject(project.id);
     },
-    openProject: (projectId) => get().navigate(() =>
-      set({ projectId, conversationId: null, artifactId: null, view: "project" })),
+    openProject: (projectId) => {
+      const main = mainChat(get().brain, projectId);
+      if (main) get().openConversation(main.id);
+      // Un ordenador con una versión anterior no tiene chat general.
+      else get().setView("projects");
+    },
     openConversation: (id, projectId = null) => get().navigate(() => {
       if (id) projectId = get().brain.conversations.find((c) => c.id === id)?.project_id ?? projectId;
-      set({ conversationId: id, projectId, artifactId: null, view: "chat" });
+      set({ conversationId: id, projectId, artifactId: null, projectPanel: false, view: "chat" });
       if (id) void get().loadConversation(id);
     }),
 

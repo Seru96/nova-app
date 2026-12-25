@@ -30,6 +30,7 @@ export interface ProjectNote {
 
 export interface ProjectDetail {
   project: Project;
+  main: Conversation;
   notes: ProjectNote[];
   files: MessageFile[];
 }
@@ -37,6 +38,8 @@ export interface ProjectDetail {
 export interface Conversation {
   project_id?: string | null;
   task?: "queued" | "started" | null;
+  /** El chat general de un proyecto. */
+  main?: boolean;
   id: string;
   title: string;
   updated_at: string;

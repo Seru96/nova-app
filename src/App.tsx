@@ -2,7 +2,7 @@ import { Computers } from "./components/Computers";
 import { Menu, X } from "./components/icons";
 import { useEffect, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
-import { Projects, ProjectHeader } from "./components/Projects";
+import { ProjectPanel, ProjectTabs, Projects, ProjectHeader } from "./components/Projects";
 import { Chat } from "./components/Chat";
 import { Pairing } from "./components/Pairing";
 import { Proactive } from "./components/Proactive";
@@ -10,6 +10,8 @@ import { DeviceSettings, SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { IconButton } from "./components/ui";
 import { answerer } from "./lib/device";
+import { mainChat } from "./lib/projects";
+import { useWide } from "./lib/wide";
 import { errorText, useStore } from "./store";
 
 export function App() {
@@ -76,6 +78,12 @@ function Workspace() {
   const writing = useStore((state) => state.artifactId !== null && state.brain.writing.includes(state.artifactId));
   const [menu, setMenu] = useState(false);
   const split = view === "chat" && artifact;
+  const wide = useWide();
+  const project = useStore((s) => {
+    const inMain = s.view === "chat" && s.conversationId !== null && mainChat(s.brain, s.projectId)?.id === s.conversationId;
+    return inMain ? s.brain.projects.find((p) => p.id === s.projectId) : undefined;
+  });
+  const covered = useStore((s) => s.projectPanel) && project !== undefined && !wide;
 
   useEffect(() => {
     if (!menu) return;
@@ -124,10 +132,21 @@ function Workspace() {
             <Computers onDone={() => setChoosing(false)} />
           </div>
         )}
+        {project && !wide && <ProjectTabs />}
         <main className="min-h-0 flex-1">
           {view === "chat" ? (
-            <Chat key={projectId} />
-          ) : view === "projects" || view === "project" ? (
+            <div className="relative flex h-full min-w-0">
+              {/* Tapado y no quitado: así conserva el sitio por el que iba y lo que se estaba escribiendo. */}
+              <div className={covered ? "invisible absolute inset-0" : "h-full min-w-0 flex-1"}>
+                <Chat key={projectId} />
+              </div>
+              {project && (wide ? !split : covered) && (
+                <div className="safe-bottom h-full min-w-0 flex-1 overflow-y-auto lg:max-w-[22rem] lg:border-l lg:border-line">
+                  <ProjectPanel key={project.id} project={project} />
+                </div>
+              )}
+            </div>
+          ) : view === "projects" ? (
             <Projects key={computer} />
           ) : view === "settings" ? (
             paired ? <SettingsView key={computer} /> : <DeviceSettings />

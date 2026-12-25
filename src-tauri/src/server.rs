@@ -339,7 +339,7 @@ async fn conversation(State(server): App, Path(id): Path<String>) -> Api<Json<Va
     Ok(Json(json!({
         "conversation": conversation,
         "messages": store.messages(&id)?,
-        "artifacts": store.artifacts(&id)?,
+        "artifacts": store.shown_artifacts(&id)?,
         "nodes": store.nodes_of_conversation(&id)?,
     })))
 }
@@ -928,7 +928,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let store = &test.brain.store;
-        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, main: false, id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
         store.save_conversation(&conversation).unwrap();
         let artifact = Artifact {
             id: "a".into(),
@@ -994,7 +994,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let store = &test.brain.store;
-        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, main: false, id: "c".into(), title: "t".into(), updated_at: chrono::Utc::now() };
         store.save_conversation(&conversation).unwrap();
         let artifact = Artifact {
             id: "a".into(),
@@ -1104,7 +1104,7 @@ mod tests {
         let test = TestBrain::new(&[]);
         let (server, url) = start(&test).await;
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "Original".into(), updated_at: chrono::Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, main: false, id: "c".into(), title: "Original".into(), updated_at: chrono::Utc::now() };
         test.brain.store.save_conversation(&conversation).unwrap();
         let import = |path: &str, run_id: &str| {
             let message = json!({

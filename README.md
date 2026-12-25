@@ -57,7 +57,7 @@ Para añadir un segundo equipo, pulsa el nombre del actual al pie del menú y el
 Copia la dirección y el token del segundo ordenador desde **Ajustes → Este dispositivo**. En el mismo menú puedes cambiar de equipo, incluso si el actual está apagado.
 
 ### Proyectos
-Reúne conversaciones, instrucciones, apuntes y archivos bajo una meta y pide a Nova que reparta el trabajo entre agentes.
+Cada proyecto tiene un chat general, donde pides las cosas. Nova reparte lo que haga falta en hilos y, cuando acaban, responde en ese chat con el resultado. Los hilos comparten la meta, las instrucciones, los apuntes y los archivos.
 Los proyectos se guardan en el ordenador y requieren conexión con él desde el iPhone o el iPad. Encontrarás el Centro Proactivo en Ajustes.
 
 ### Apariencia

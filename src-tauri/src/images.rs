@@ -295,7 +295,7 @@ impl Catalog {
                 ));
             }
         }
-        for item in brain.store.artifacts(conversation)?.into_iter().filter(|a| a.kind == ArtifactKind::Image) {
+        for item in brain.store.shown_artifacts(conversation)?.into_iter().filter(|a| a.kind == ArtifactKind::Image) {
             let origin = if generated(&item) { "creada por Nova" } else { "mostrada por Nova" };
             entries.push((
                 item.updated_at,

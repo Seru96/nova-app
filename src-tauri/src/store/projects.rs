@@ -18,12 +18,20 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS project_files (
           id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
           name TEXT NOT NULL, size INTEGER NOT NULL, text TEXT NOT NULL, data BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_batches (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          request TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('working','closing','closed')),
+          created_at INTEGER NOT NULL
         );",
     )?;
     for (column, definition) in [
         ("project_id", "TEXT REFERENCES projects(id) ON DELETE SET NULL"),
         ("task", "TEXT CHECK(task IN ('queued','started'))"),
         ("exposed", "INTEGER NOT NULL DEFAULT 0 CHECK(exposed IN (0,1))"),
+        ("main", "INTEGER NOT NULL DEFAULT 0 CHECK(main IN (0,1))"),
+        ("batch_id", "TEXT REFERENCES project_batches(id) ON DELETE SET NULL"),
+        ("outcome", "TEXT CHECK(outcome IN ('done','failed','cancelled'))"),
     ] {
         let missing: bool =
             tx.query_row("SELECT count(*)=0 FROM pragma_table_info('conversations') WHERE name=?1", [column], |r| {
@@ -40,9 +48,43 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             }
         }
     }
-    tx.execute_batch("CREATE INDEX IF NOT EXISTS by_project ON conversations(project_id, task)")?;
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS by_project ON conversations(project_id, task);
+         CREATE INDEX IF NOT EXISTS by_batch ON conversations(batch_id);
+         CREATE UNIQUE INDEX IF NOT EXISTS main_chat ON conversations(project_id) WHERE main=1",
+    )?;
+    // Los proyectos de antes solo tenían hilos.
+    let lonely: Vec<String> = tx
+        .prepare("SELECT id FROM projects WHERE id NOT IN (SELECT project_id FROM conversations WHERE main=1)")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in lonely {
+        add_main(&tx, &id)?;
+    }
     tx.commit()?;
     Ok(())
+}
+
+fn add_main(db: &Connection, project: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO conversations(id,title,updated_at,project_id,main)
+         SELECT ?1,'Chat general',updated_at,id,1 FROM projects WHERE id=?2",
+        params![new_id(), project],
+    )?;
+    Ok(())
+}
+
+/// Cómo ha acabado un trabajo repartido.
+pub struct Job {
+    pub id: String,
+    pub title: String,
+    pub outcome: Option<String>,
+    pub exposed: bool,
+}
+
+pub struct Batch {
+    pub id: String,
+    pub request: String,
 }
 
 fn date(r: &Row<'_>, i: usize) -> rusqlite::Result<DateTime<Utc>> {
@@ -89,24 +131,34 @@ impl Store {
             p.goal.chars().count() <= 1000 && p.instructions.chars().count() <= 4000,
             "Usa hasta 1.000 caracteres para la meta y 4.000 para las instrucciones."
         );
-        let db = self.db();
+        let mut db = self.db();
+        let tx = db.transaction()?;
         let sql = if create {
             "INSERT INTO projects VALUES (?1,?2,?3,?4,?5,?5)"
         } else {
             "UPDATE projects SET name=?2,goal=?3,instructions=?4,updated_at=max(updated_at+1,?5) WHERE id=?1"
         };
         ensure!(
-            db.execute(sql, params![p.id, p.name.trim(), p.goal, p.instructions, Utc::now().timestamp_millis()])? == 1,
+            tx.execute(sql, params![p.id, p.name.trim(), p.goal, p.instructions, Utc::now().timestamp_millis()])? == 1,
             "Ese proyecto ya no existe."
         );
-        Ok(db.query_row("SELECT * FROM projects WHERE id=?1", [&p.id], project_row)?)
+        if create {
+            add_main(&tx, &p.id)?;
+        }
+        let saved = tx.query_row("SELECT * FROM projects WHERE id=?1", [&p.id], project_row)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
     pub fn members(&self, id: &str) -> Result<Vec<Conversation>> {
         let db = self.db();
-        let mut stmt=db.prepare("SELECT id,title,updated_at,project_id,task FROM conversations WHERE project_id=?1 ORDER BY updated_at DESC,rowid DESC")?;
+        let mut stmt=db.prepare("SELECT id,title,updated_at,project_id,task,main FROM conversations WHERE project_id=?1 ORDER BY updated_at DESC,rowid DESC")?;
         let rows = stmt.query_map([id], Self::conversation_from)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn main_chat(&self, id: &str) -> Result<Conversation> {
+        self.members(id)?.into_iter().find(|c| c.main).context("Ese proyecto ya no existe.")
     }
 
     pub fn last_reply(&self, id: &str) -> Result<Option<ChatMessage>> {
@@ -129,8 +181,23 @@ impl Store {
         Ok((messages, artifacts))
     }
 
+    /// Los artefactos de una conversación y, en el chat general, los que ha
+    /// enseñado de los hilos.
+    pub fn shown_artifacts(&self, id: &str) -> Result<Vec<Artifact>> {
+        self.all(
+            "SELECT a.json FROM artifacts a WHERE a.conversation_id=?1 OR EXISTS(
+                SELECT 1 FROM conversations m JOIN conversations c ON c.project_id=m.project_id
+                WHERE m.id=?1 AND m.main=1 AND c.id=a.conversation_id AND EXISTS(
+                    SELECT 1 FROM messages WHERE conversation_id=m.id AND instr(json,'[[artifact:'||a.id||']]')>0))
+             ORDER BY a.updated_at,a.rowid",
+            [id],
+        )
+    }
+
     pub fn move_chat(&self, id: &str, project: Option<&str>) -> Result<Conversation> {
         let db = self.db();
+        let main: bool = db.query_row("SELECT main FROM conversations WHERE id=?1", [id], |r| r.get(0))?;
+        ensure!(!main, "El chat general no se puede sacar de su proyecto.");
         if let Some(target) = project {
             let full: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND task='queued' AND project_id IS NOT ?2)
@@ -141,11 +208,11 @@ impl Store {
             ensure!(!full, "Solo caben 20 trabajos en cola.");
         }
         db.execute(
-            "UPDATE conversations SET project_id=?2 WHERE id=?1 AND project_id IS NOT ?2",
+            "UPDATE conversations SET project_id=?2,batch_id=NULL WHERE id=?1 AND project_id IS NOT ?2",
             params![id, project],
         )?;
         Ok(db.query_row(
-            "SELECT id,title,updated_at,project_id,task FROM conversations WHERE id=?1",
+            "SELECT id,title,updated_at,project_id,task,main FROM conversations WHERE id=?1",
             [id],
             Self::conversation_from,
         )?)
@@ -156,6 +223,16 @@ impl Store {
         let tx = db.transaction()?;
         if chats {
             tx.execute("DELETE FROM conversations WHERE project_id=?1", [id])?;
+        } else {
+            tx.execute(
+                "DELETE FROM conversations WHERE project_id=?1 AND main=1
+                 AND NOT EXISTS(SELECT 1 FROM messages WHERE conversation_id=conversations.id)",
+                [id],
+            )?;
+            tx.execute(
+                "UPDATE conversations SET main=0,title=(SELECT name FROM projects WHERE id=?1) WHERE project_id=?1 AND main=1",
+                [id],
+            )?;
         }
         ensure!(tx.execute("DELETE FROM projects WHERE id=?1", [id])? == 1, "Ese proyecto ya no existe.");
         tx.commit()?;
@@ -271,6 +348,7 @@ impl Store {
     pub fn enqueue(
         &self,
         id: &str,
+        request: &str,
         jobs: &[(String, String)],
         exposed: bool,
     ) -> Result<Vec<(Conversation, ChatMessage)>> {
@@ -282,6 +360,11 @@ impl Store {
                 r.get(0)
             })?;
         ensure!(count + jobs.len() as i64 <= 20, "Solo caben 20 trabajos en cola.");
+        let batch = new_id();
+        tx.execute(
+            "INSERT INTO project_batches VALUES (?1,?2,?3,'working',?4)",
+            params![batch, id, request, Utc::now().timestamp_millis()],
+        )?;
         let mut added = Vec::new();
         for (title, goal) in jobs {
             ensure!(!title.trim().is_empty() && !goal.trim().is_empty(), "Indica título y objetivo.");
@@ -290,6 +373,7 @@ impl Store {
                 id: new_id(),
                 project_id: Some(id.into()),
                 task: Some(Task::Queued),
+                main: false,
                 title: title.clone(),
                 updated_at: now,
             };
@@ -305,8 +389,8 @@ impl Store {
                 tokens_per_second: None,
                 created_at: now,
             };
-            tx.execute("INSERT INTO conversations(id,title,updated_at,project_id,task,exposed) VALUES (?1,?2,?3,?4,'queued',?5)",
-                params![c.id,title,now.timestamp_millis(),id,exposed])?;
+            tx.execute("INSERT INTO conversations(id,title,updated_at,project_id,task,exposed,batch_id) VALUES (?1,?2,?3,?4,'queued',?5,?6)",
+                params![c.id,title,now.timestamp_millis(),id,exposed,batch])?;
             tx.execute(
                 "INSERT INTO messages(id,conversation_id,created_at,json) VALUES (?1,?2,?3,?4)",
                 params![m.id, c.id, now.timestamp_millis(), serde_json::to_string(&m)?],
@@ -324,4 +408,158 @@ impl Store {
         );
         Ok(())
     }
+
+    /// Trabajos en cola que no son de ningún lote: los de versiones sin chat
+    /// general o los que se han movido desde otro proyecto.
+    pub fn adopt_jobs(&self, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let batch = new_id();
+        tx.execute(
+            "INSERT INTO project_batches SELECT ?1,?2,'Avanza en la meta del proyecto.','working',?3
+             WHERE EXISTS(SELECT 1 FROM conversations WHERE project_id=?2 AND task='queued' AND batch_id IS NULL)",
+            params![batch, id, Utc::now().timestamp_millis()],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET batch_id=?1 WHERE project_id=?2 AND task='queued' AND batch_id IS NULL",
+            params![batch, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Los lotes sin respuesta final, del más antiguo al más nuevo.
+    pub fn open_batches(&self, id: &str) -> Result<Vec<Batch>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT id,request FROM project_batches WHERE project_id=?1 AND state='working' ORDER BY created_at,rowid",
+        )?;
+        let rows = stmt.query_map([id], |r| Ok(Batch { id: r.get(0)?, request: r.get(1)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn batch(&self, id: &str) -> Result<Batch> {
+        Ok(self.db().query_row("SELECT id,request FROM project_batches WHERE id=?1", [id], |r| {
+            Ok(Batch { id: r.get(0)?, request: r.get(1)? })
+        })?)
+    }
+
+    pub fn jobs(&self, batch: &str) -> Result<Vec<Job>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT id,title,outcome,exposed FROM conversations WHERE batch_id=?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([batch], |r| {
+            Ok(Job { id: r.get(0)?, title: r.get(1)?, outcome: r.get(2)?, exposed: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_outcome(&self, id: &str, status: AgentStatus) -> Result<()> {
+        let outcome = match status {
+            AgentStatus::Succeeded => "done",
+            AgentStatus::Cancelled => "cancelled",
+            _ => "failed",
+        };
+        self.db().execute("UPDATE conversations SET outcome=?2 WHERE id=?1", params![id, outcome])?;
+        Ok(())
+    }
+
+    /// `false` si otro ya lo ha cogido.
+    pub fn claim_batch(&self, id: &str) -> Result<bool> {
+        Ok(self.db().execute("UPDATE project_batches SET state='closing' WHERE id=?1 AND state='working'", [id])? == 1)
+    }
+
+    pub fn end_batch(&self, id: &str) -> Result<bool> {
+        Ok(self.db().execute("UPDATE project_batches SET state='closed' WHERE id=?1 AND state<>'closed'", [id])? == 1)
+    }
+
+    /// Cierra el lote sin modelo: cuenta en el chat general cómo ha acabado cada
+    /// trabajo. `None` si ya estaba cerrado o no le queda ninguno.
+    pub fn report_batch(&self, id: &str, intro: &str) -> Result<Option<ChatMessage>> {
+        let jobs = self.jobs(id)?;
+        let mut content = intro.to_string();
+        for job in &jobs {
+            let state = match job.outcome.as_deref() {
+                Some("done") => "hecho",
+                Some("failed") => "ha fallado",
+                _ => "sin terminar",
+            };
+            content.push_str(&format!("\n\n**{}**: {state}.", job.title));
+            let Some(reply) = self.last_reply(&job.id)? else { continue };
+            let (text, marks) = split_marks(&reply.content);
+            if !text.is_empty() {
+                content.push_str(&format!("\n\n{}", crate::tools::clip(&text, 1200)));
+            }
+            if let Some(error) = reply.error {
+                content.push_str(&format!("\n\n{error}"));
+            }
+            content.push_str(&marks);
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let main: Option<String> = tx
+            .query_row(
+                "SELECT c.id FROM conversations c JOIN project_batches b ON b.project_id=c.project_id WHERE b.id=?1 AND c.main=1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let open = tx.execute("UPDATE project_batches SET state='closed' WHERE id=?1 AND state<>'closed'", [id])? == 1;
+        let (Some(main), true, false) = (main, open, jobs.is_empty()) else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let message = ChatMessage {
+            id: new_id(),
+            conversation_id: main,
+            role: Role::Assistant,
+            content,
+            images: vec![],
+            files: vec![],
+            run_id: None,
+            error: None,
+            tokens_per_second: None,
+            created_at: Utc::now(),
+        };
+        let at = message.created_at.timestamp_millis();
+        tx.execute(
+            "INSERT INTO messages(id,conversation_id,created_at,json) VALUES (?1,?2,?3,?4)",
+            params![message.id, message.conversation_id, at, serde_json::to_string(&message)?],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET updated_at=?2,exposed=max(exposed,?3) WHERE id=?1",
+            params![message.conversation_id, at, jobs.iter().any(|job| job.exposed)],
+        )?;
+        tx.commit()?;
+        Ok(Some(message))
+    }
+
+    /// Lo que estaba en marcha al cerrar Nova no sigue solo. Los lotes que ya no
+    /// tienen nada pendiente se cierran sin modelo.
+    pub(super) fn recover_batches(&self) -> Result<()> {
+        self.db().execute(
+            "UPDATE conversations SET outcome='cancelled' WHERE batch_id IS NOT NULL AND task='started' AND outcome IS NULL",
+            [],
+        )?;
+        let stuck: Vec<String> = {
+            let db = self.db();
+            let mut stmt = db.prepare(
+                "SELECT id FROM project_batches b WHERE state='closing' OR state='working'
+                 AND NOT EXISTS(SELECT 1 FROM conversations WHERE batch_id=b.id AND task='queued')",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in stuck {
+            self.report_batch(&id, "Nova se cerró antes de darte el resultado. Esto es lo que hay de cada hilo.")?;
+        }
+        Ok(())
+    }
+}
+
+/// Separa el texto de las tarjetas de sus artefactos.
+pub fn split_marks(content: &str) -> (String, String) {
+    static MARK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\[\[artifact:[^\]]+\]\]").unwrap());
+    let marks = MARK.find_iter(content).map(|mark| format!("\n\n{}", mark.as_str())).collect();
+    (MARK.replace_all(content, "").trim().to_string(), marks)
 }

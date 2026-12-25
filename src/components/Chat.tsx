@@ -19,6 +19,7 @@ import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
+import { ProjectStart, ThreadStrip } from "./Projects";
 import { ScreenButton } from "./ScreenButton";
 import { screenStatus } from "../lib/screen";
 import { Button, IconButton, ReopenButton } from "./ui";
@@ -28,7 +29,10 @@ const NO_MESSAGES: ChatMessage[] = [];
 export function Chat() {
   const project = useStore((s) => s.brain.projects.find((p) => p.id === s.projectId));
   const conversationId = useStore((state) => state.conversationId);
-  const messages = useStore((state) => (conversationId ? state.brain.messages[conversationId] : undefined)) ?? NO_MESSAGES;
+  const loaded = useStore((state) => (conversationId ? state.brain.messages[conversationId] : undefined));
+  const messages = loaded ?? NO_MESSAGES;
+  const main = useStore((s) => s.brain.conversations.some((c) => c.id === conversationId && c.main));
+  const starting = !conversationId || (main && loaded !== undefined);
   const nodes = useStore((state) => state.brain.nodes);
   const interventions = useStore((state) => state.brain.interventions);
   const activeRuns = useStore((state) => state.brain.activeRuns);
@@ -96,7 +100,8 @@ export function Chat() {
         {messages.length === 0 ? (
           <div className="mx-auto flex h-full flex-col items-center overflow-hidden px-5 pb-6">
             <Colonnade className="min-h-0 w-full flex-1" />
-            <h1 className="relative mt-6 wrap-anywhere text-center font-serif text-3xl text-balance md:text-4xl">{!conversationId ? project ? `¿Qué hacemos en «${project.name}»?` : "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
+            <h1 className="relative mt-6 wrap-anywhere text-center font-serif text-3xl text-balance md:text-4xl">{starting ? project ? `¿Qué hacemos en «${project.name}»?` : "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
+            {main && starting && <ProjectStart />}
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
@@ -116,6 +121,7 @@ export function Chat() {
           </div>
         )}
       </div>
+      {main && project && <ThreadStrip project={project} />}
       <Composer runId={running} attachments={attachments} preparing={preparing} onAdd={add} onRemove={remove} onSent={clear} />
     </div>
   );

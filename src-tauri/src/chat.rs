@@ -4,6 +4,7 @@ use crate::brain::Brain;
 use crate::attachments::{Attachments, IMAGE_TOKENS};
 use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelEngine, OutputFormat};
 use crate::office::Format;
+use crate::projects::Closing;
 use crate::protocol::*;
 use crate::requested_files::{format_of, same_title, Request};
 use crate::stream_parser::{Piece, StreamParser};
@@ -62,7 +63,7 @@ pub fn file_block(name: &str, content: &str) -> String {
     format!("<archivo nombre=\"{}\">\n{}\n</archivo>\n\n", name.replace('"', "'"), content.trim_end())
 }
 
-const PROJECT_ACTION: &str = "\nPara leer un archivo o una conversación entera, guardar un apunte o repartir trabajo, responde <actuar/>.";
+const PROJECT_ACTION: &str = "\nPara leer un archivo o una conversación entera, o guardar un apunte, responde <actuar/>.";
 
 /// Tokens para la respuesta y para el historial.
 fn limits(engine: &dyn ModelEngine, done: &str, project: &crate::projects::ProjectContext) -> (u32, usize) {
@@ -286,7 +287,7 @@ files: Vec::new(),
         self.push(text)
     }
 
-    fn has_artifact(&self) -> bool {
+    pub fn has_artifact(&self) -> bool {
         self.message.content.contains("[[artifact:")
     }
 
@@ -320,7 +321,7 @@ files: Vec::new(),
 /// por el principio para que quepa. `sees` indica si el modelo
 /// entiende imágenes, y `open` si los archivos adjuntos llevan su contenido.
 pub fn history(brain: &Brain, conversation_id: &str, budget: usize, sees: bool, open: bool) -> Result<Vec<EngineMessage>> {
-    let artifacts = brain.store.artifacts(conversation_id)?;
+    let artifacts = brain.store.shown_artifacts(conversation_id)?;
     let messages = brain.store.messages(conversation_id)?;
     let mut picked: Vec<EngineMessage> = Vec::new();
     let mut used = 0;
@@ -445,6 +446,7 @@ pub async fn reply(
     conversation_id: &str,
     run_id: &str,
     goal: &str,
+    closing: Option<&Closing>,
     cancel: CancellationToken,
 ) -> AgentStatus {
     let mut writer = match ReplyWriter::start(brain, conversation_id, run_id) {
@@ -454,14 +456,17 @@ pub async fn reply(
             return AgentStatus::Failed;
         }
     };
-    let mut outcome = generate(brain, conversation_id, &mut writer, cancel.clone()).await;
+    let mut outcome = generate(brain, conversation_id, &mut writer, closing, cancel.clone()).await;
     if outcome.is_ok() && !cancel.is_cancelled() {
         let gave_up = !writer.has_artifact() && crate::intent::surrenders(&writer.message.content);
         if writer.act || gave_up {
             match writer.hand_over() {
-                Ok(()) => return crate::agent_loop::resolve(brain, writer, conversation_id, run_id, goal, cancel).await,
+                Ok(()) => return crate::agent_loop::resolve(brain, writer, conversation_id, run_id, goal, closing, cancel).await,
                 Err(error) => outcome = Err(error),
             }
+        }
+        if let Some(closing) = closing {
+            outcome = outcome.and_then(|()| closing.show(&mut writer));
         }
     }
     let (status, error) = match outcome {
@@ -480,6 +485,7 @@ async fn generate(
     brain: &Arc<Brain>,
     conversation_id: &str,
     writer: &mut ReplyWriter,
+    closing: Option<&Closing>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let mut engine = brain.engines.interactive()?;
@@ -494,14 +500,25 @@ async fn generate(
         }
     }
     let done = crate::agent_loop::earlier_steps(brain, conversation_id, None)?;
-    let project = crate::projects::context(brain, conversation_id, engine.context_window())?;
-    let (max_tokens, budget) = limits(&*engine, &done, &project);
+    let mut project = crate::projects::context(brain, conversation_id, engine.context_window())?;
+    if let Some(closing) = closing {
+        closing.adapt(&mut project);
+    }
+    let extra = closing.map_or("", |closing| &closing.instructions);
+    let (max_tokens, budget) = limits(&*engine, &format!("{done}{extra}"), &project);
     let action = if project.rules.is_empty() { "" } else { PROJECT_ACTION };
-    let messages = history(brain, conversation_id, budget, engine.supports_vision(), true)?;
+    let mut messages = history(brain, conversation_id, budget, engine.supports_vision(), true)?;
     // Lo que ha escrito el usuario, sin el contenido de sus archivos.
-    let question = earlier.iter().rfind(|message| message.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
+    let mut question = earlier.iter().rfind(|message| message.role == Role::User).map(|m| m.content.clone()).unwrap_or_default();
+    if let Some(closing) = closing {
+        crate::agent_loop::append_user(&mut messages, &closing.instructions);
+        question.clone_from(&closing.request);
+    }
     let memories = brain.recall(&question, 5).await;
-    let wanted = Request::read_in(brain, conversation_id, &question)?;
+    let wanted = match closing {
+        Some(closing) => closing.wanted.clone(),
+        None => Request::read_in(brain, conversation_id, &question)?,
+    };
     let note = wanted.chat_note(brain, conversation_id)?;
     writer.expect(&wanted);
     if wanted.needs_no_model() {
@@ -811,7 +828,7 @@ mod tests {
     #[test]
     fn long_histories_lose_the_oldest_messages() {
         let test = TestBrain::new(&[]);
-        let conversation = Conversation { project_id: None, task: None, id: "c".into(), title: "t".into(), updated_at: Utc::now() };
+        let conversation = Conversation { project_id: None, task: None, main: false, id: "c".into(), title: "t".into(), updated_at: Utc::now() };
         test.brain.store.save_conversation(&conversation).unwrap();
         for index in 0..10 {
             test.brain

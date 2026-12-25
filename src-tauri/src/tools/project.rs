@@ -12,7 +12,7 @@ const PROJECT: &[Spec] = &[
     },
     Spec {
         name: "start_chats",
-        usage: r#"{"chats":[{"title":"…","goal":"…"}]}: pon de uno a cuatro trabajos independientes en cola, una sola vez. En cada goal escribe completo lo que toca a ese trabajo y nada de los otros. Explica qué has repartido y termina sin esperar."#,
+        usage: r#"{"chats":[{"title":"…","goal":"…"}]}: pon de uno a cuatro trabajos independientes en cola, una sola vez. En cada goal escribe completo lo que toca a ese trabajo y nada de los otros. Di qué has repartido y que responderás aquí con el resultado cuando acaben, y termina sin esperar."#,
     },
 ];
 
@@ -76,8 +76,10 @@ impl ToolContext<'_> {
                 if marked {
                     self.approve("¿Pongo estos trabajos en marcha?", &detail).await?;
                 }
-                let state = if self.brain.distribute(self.conversation_id, &jobs, marked, self.cancel)? {
-                    "Trabajos en cola. Explica el reparto sin esperar a que terminen."
+                let started = self.brain.distribute(self.conversation_id, &jobs, marked, self.cancel)?;
+                self.state.handed_out.store(true, Ordering::SeqCst);
+                let state = if started {
+                    "Trabajos en cola. Di qué has repartido y termina: cuando acaben, Nova dará aquí el resultado."
                 } else {
                     "Trabajos guardados, pero la cola del proyecto está en pausa. Di al usuario que pulse «Empezar» en el proyecto."
                 };

@@ -433,6 +433,7 @@ impl DeviceChat {
                     let conversation = Conversation {
                         project_id: None,
                         task: None,
+                        main: false,
                         id: new_id(),
                         title: title_from(text),
                         updated_at: Utc::now(),
@@ -984,6 +985,7 @@ mod tests {
             conversation: Conversation {
                 project_id: None,
                 task: None,
+                main: false,
                 id: "pc".into(),
                 title: "Viaje".into(),
                 updated_at: Utc::now(),
