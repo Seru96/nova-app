@@ -42,6 +42,9 @@ const SHOWN_OUTPUT: usize = 3_000;
 #[derive(Default)]
 pub struct RunState {
     pub distributed: AtomicBool,
+    /// Un hilo repartido que aún no ha preguntado nada: la primera pregunta se le
+    /// devuelve para que elija él. Los permisos no pasan por aquí.
+    pub decides: AtomicBool,
     /// Lo pedido lo entregará el cierre de los trabajos repartidos.
     pub handed_out: AtomicBool,
     pub image_declined: AtomicBool,
@@ -206,6 +209,7 @@ pub async fn resolve(
             toolbox.for_screen(brain.simulation(run_id))?;
         }
         let conversation = brain.store.conversation(conversation_id)?.context("No encuentro la conversación.")?;
+        state.decides.store(conversation.task.is_some(), Ordering::SeqCst);
         toolbox.project = conversation.project_id;
         let mut shared = String::new();
         let mut project_tokens = 0;
@@ -301,7 +305,7 @@ pub async fn resolve(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    let kept = if status == AgentStatus::Cancelled { writer.stopped(closing.is_some()) } else { Ok(()) };
     let finished = kept.and_then(|()| writer.finish(error));
     if let Err(error) = finished {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
@@ -878,6 +882,9 @@ impl Executor {
                         "Nova no pide contraseñas ni datos de tarjetas. Si solo falta eso, termina con finish y di al \
                          usuario que siga él desde ahí."
                     );
+                }
+                if self.state.decides.swap(false, Ordering::SeqCst) {
+                    return Ok(tools::ToolOutput::text(crate::projects::DECIDE_NOTE));
                 }
                 let options = decision.args["options"]
                     .as_array()

@@ -168,7 +168,7 @@ async fn reading_a_marked_chat_taints_notes_and_requires_full_approval() {
 #[tokio::test]
 async fn waiting_frees_the_local_slot_and_mail_keeps_moving() {
     // El primero pregunta y el segundo sigue escribiendo: no queda sitio para un tercero.
-    let test = TestBrain::new(&[ASK, STILL_WRITING]);
+    let test = TestBrain::new(&[ASK, ASK, STILL_WRITING]);
     let b = &test.brain;
     let db = &b.store;
     let p = project(db, "Viaje");
@@ -491,7 +491,10 @@ async fn stopping_closes_without_the_model_only_when_nothing_is_left() {
     }
     assert!(b.store.open_batches(&p.id).unwrap().is_empty());
     assert_eq!(main_replies(b, &p).len(), 1);
-    assert_eq!(test.engine.requests.lock().unwrap().len(), 1);
+    // La primera pregunta se le devuelve al hilo, y la segunda llega.
+    let requests = test.engine.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.last().unwrap().text.contains(DECIDE_NOTE));
 }
 
 #[test]
@@ -549,17 +552,27 @@ async fn long_threads_share_the_window_and_their_files_are_shown() {
         ..poster
     };
     b.store.save_artifact(&report).unwrap();
+    let page = Artifact { id: "catalogo".into(), title: "Catálogo".into(), kind: ArtifactKind::Html, content: "<p>".into(), ..report.clone() };
+    b.store.save_artifact(&page).unwrap();
     let batch = b.store.open_batches(&p.id).unwrap().remove(0);
-    let closing = Closing::read(b, &batch.id, 8192).unwrap();
+    let mut closing = Closing::read(b, &batch.id, 8192).unwrap();
     assert!(closing.instructions.contains("Cartel azul") && !closing.instructions.contains("base64"));
     assert!(closing.instructions.contains("Recortado") && crate::chat::estimate_tokens(&closing.instructions) < 4_600);
     let main = b.store.main_chat(&p.id).unwrap().id;
     assert!(b.store.shown_artifacts(&main).unwrap().is_empty());
+    // Con un Word unido, el texto y la página del hilo son piezas sueltas.
+    closing.wanted = Request::read("Dámelo en un Word");
+    let mut writer = ReplyWriter::start(b, &main, "w").unwrap();
+    closing.show(&mut writer).unwrap();
+    assert!(writer.has_artifact());
+    writer.finish(None).unwrap();
+    assert_eq!(b.store.shown_artifacts(&main).unwrap().iter().map(|a| a.kind).collect::<Vec<_>>(), [ArtifactKind::Image]);
+    closing.wanted = Request::default();
     let mut writer = ReplyWriter::start(b, &main, "r").unwrap();
     writer.push("Listo").unwrap();
     closing.show(&mut writer).unwrap();
     writer.finish(None).unwrap();
-    assert_eq!(b.store.shown_artifacts(&main).unwrap().len(), 2);
+    assert_eq!(b.store.shown_artifacts(&main).unwrap().len(), 3);
     assert!(!context(b, &main, 8192).unwrap().exposed);
     b.store.expose(&added[1].0.id).unwrap();
     assert!(context(b, &main, 8192).unwrap().exposed);
@@ -595,8 +608,9 @@ async fn parts_joined_in_a_word_are_distributed_and_only_the_word_is_shown() {
 
 #[tokio::test]
 async fn stopping_never_leaves_an_empty_answer_in_the_main_chat() {
-    // El cierre se queda escribiendo cuando se para todo.
-    let test = TestBrain::new(&[DONE, STILL_WRITING]);
+    // El cierre se queda a medias, con el documento cortado, cuando se para todo.
+    let closing = format!("Aquí tienes el documento Word.\n<artifact kind=\"document\" title=\"Viaje\">\n# Viaje\n\nEl tren s{STILL_WRITING}");
+    let test = TestBrain::new(&[DONE, &closing]);
     let b = &test.brain;
     let p = project(&b.store, "Viaje");
     b.store.enqueue(&p.id, "Organiza", &jobs(&["Tren"]), false).unwrap();
@@ -604,7 +618,7 @@ async fn stopping_never_leaves_an_empty_answer_in_the_main_chat() {
     let mut events = b.subscribe();
     b.resume_project(&p.id).unwrap();
     wait_for(&mut events, |e| match e {
-        ServerEvent::MessageStarted { message } if message.conversation_id == main => Some(()),
+        ServerEvent::ArtifactDelta { .. } => Some(()),
         _ => None,
     })
     .await;
@@ -612,6 +626,7 @@ async fn stopping_never_leaves_an_empty_answer_in_the_main_chat() {
     finished(&mut events).await;
     let replies = main_replies(b, &p);
     assert_eq!(replies[0].content, "Respuesta parada antes de terminar.");
+    assert!(b.store.artifacts(&main).unwrap().is_empty());
     assert!(replies[1].content.starts_with("Has parado el resultado final") && replies[1].content.contains("Trenes a 40 euros"));
     assert!(b.store.open_batches(&p.id).unwrap().is_empty());
 }
