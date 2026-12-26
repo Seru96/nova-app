@@ -255,7 +255,7 @@ mod worker {
     use super::*;
     use crate::kept_context::{marks, Kept};
     use crate::llama_text::{build_prompt, context_params, take_utf8, threads, BATCH};
-    use crate::model_engine::{is_looping, OutputFormat, CANCELLED, LOOPING};
+    use crate::model_engine::{is_looping, CutShort, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
     use anyhow::{bail, Context};
     use base64::Engine;
@@ -782,7 +782,7 @@ mod worker {
             }
             if position >= limit {
                 if json {
-                    bail!("La respuesta del modelo local ha llegado al límite de longitud.");
+                    return Err(CutShort(text).into());
                 }
                 break;
             }

@@ -19,6 +19,11 @@ pub fn too_long(error: &anyhow::Error) -> bool {
     text.contains("límite de longitud") || text.contains(LOOPING)
 }
 
+/// Lo escrito hasta el tope, por si se puede aprovechar.
+#[derive(Debug, thiserror::Error)]
+#[error("La respuesta del modelo local ha llegado al límite de longitud.")]
+pub struct CutShort(pub String);
+
 pub const LOOPING: &str = "El modelo local se repetía sin terminar la respuesta.";
 
 /// El final de `text` es el mismo fragmento una y otra vez. Exige bastante
@@ -287,6 +292,9 @@ pub mod testing {
             let Some(reply) = self.replies.lock().unwrap().pop_front() else {
                 bail!("el guion se ha acabado");
             };
+            if let Some(cut) = reply.strip_prefix(TOO_LONG).filter(|cut| !cut.is_empty()) {
+                return Err(CutShort(cut.into()).into());
+            }
             if reply == TOO_LONG {
                 bail!("La respuesta del modelo local ha llegado al límite de longitud.");
             }

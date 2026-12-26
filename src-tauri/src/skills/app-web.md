@@ -2,7 +2,7 @@
 name: app-web
 description: App o página web con HTML, CSS y JavaScript, sin instalar nada. Lo mejor para casi todo lo que se ve en pantalla, también en el iPhone.
 ---
-Archivos, todos en la carpeta de la app: `index.html`, `estilo.css`, `app.js` y `pruebas.js`. Con más de 250 líneas, parte `app.js` en varios archivos.
+Archivos, todos en la carpeta de la app: `index.html`, `estilo.css`, `app.js` y `pruebas.js`. El CSS y el JavaScript van en sus archivos, nunca dentro de `index.html`. Un estilo sencillo de unas 80 líneas basta. Con más de 250 líneas, parte `app.js` en varios archivos.
 
 Reglas:
 - Tiene que abrirse con doble clic y sin internet. Nada de CDN, bibliotecas ni letras de fuera.
