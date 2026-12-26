@@ -1,6 +1,6 @@
 // Adaptado de DeskDive (MIT), 2320d68f77058261735b6211170a01c660d8c362.
 use super::*;
-use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication};
+use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXCopyMultipleAttributeOptions, AXError, AXUIElement as Ax, AXValue, AXValueType};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize, Type, CFURL,
@@ -23,10 +23,87 @@ pub(super) fn foreground() -> Result<Id> {
 }
 pub(super) fn activate(id: Id) -> Result<()> {
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(id.0 as i32).context(AGAIN)?;
-    if !app.activateWithOptions(NSApplicationActivationOptions::empty()) {
+    if app.isHidden() {
+        app.unhide();
+    }
+    // Una animación o una aplicación ocupada responden tarde: lo que cuenta es
+    // qué ventana acaba delante, y eso lo comprueba quien llama.
+    let front = unsafe { Ax::new_application(id.0 as i32) };
+    timeout(&front)?;
+    if let Some(window) = window(&front, id) {
+        let _ = timeout(&window);
+        unsafe {
+            if flag(&window, "AXMinimized") {
+                let _ = window.set_attribute_value(&CFString::from_str("AXMinimized"), CFBoolean::new(false));
+            }
+            let _ = window.perform_action(&CFString::from_str("AXRaise"));
+        }
+    }
+    // macOS ignora a veces a quien pide activar otra aplicación, pero no a Accesibilidad.
+    let raised = unsafe { front.set_attribute_value(&CFString::from_str("AXFrontmost"), CFBoolean::new(true)) };
+    if raised != AXError::Success && !app.activateWithOptions(NSApplicationActivationOptions::empty()) {
         bail!(AGAIN)
     }
     Ok(())
+}
+
+fn flag(e: &Ax, key: &str) -> bool {
+    copy(e, key).ok().and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|v| v.as_bool())
+}
+
+/// La ventana pedida. Si no se encuentra, la principal; y si está minimizada, otra que se vea.
+fn window(app: &Ax, id: Id) -> Option<Held> {
+    let array = copy(app, "AXWindows").ok()?.downcast::<CFArray>().ok()?;
+    let count = usize::try_from(array.count()).unwrap_or(0).min(64);
+    let windows: Vec<Held> = (0..count).filter_map(|i| retained(&array, i)?.downcast::<Ax>().ok()).collect();
+    let wanted = xcap::Window::all().ok()?.into_iter().find(|w| w.id().ok().map(|n| n as usize) == Some(id.1));
+    let place = wanted.and_then(|w| {
+        Some((w.title().ok()?, Area { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? }))
+    });
+    if let Some((title, area)) = place {
+        let same = windows.iter().find(|w| {
+            let facts = Facts::of(w);
+            facts.area() == Some(area) && facts.string("AXTitle").unwrap_or_default() == title
+        });
+        if let Some(same) = same {
+            return Some(same.clone());
+        }
+    }
+    let main = related(app, "AXMainWindow").filter(|w| !flag(w, "AXMinimized"));
+    let shown = || windows.iter().find(|w| !flag(w, "AXMinimized")).cloned();
+    main.or_else(shown).or_else(|| windows.first().cloned())
+}
+
+pub(super) fn apps() -> Vec<App> {
+    // La lista de ventanas va de delante atrás y solo trae las que están a la vista.
+    let mut order: Vec<Id> = Vec::new();
+    for w in xcap::Window::all().unwrap_or_default() {
+        if let (Ok(pid), Ok(id)) = (w.pid(), w.id()) {
+            if !order.iter().any(|known| known.0 == pid) {
+                order.push((pid, id as usize));
+            }
+        }
+    }
+    let running = NSWorkspace::sharedWorkspace().runningApplications();
+    let mut apps: Vec<(usize, App)> = running
+        .iter()
+        .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+        .filter_map(|app| {
+            let pid = u32::try_from(app.processIdentifier()).ok()?;
+            let place = order.iter().position(|id| id.0 == pid);
+            // «Notas» se llama «Notes» en el disco.
+            let path = app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()).unwrap_or_default();
+            let alias = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned());
+            let name = app.localizedName()?.to_string();
+            let id = place.map_or((pid, 0), |place| order[place]);
+            Some((
+                place.unwrap_or(usize::MAX),
+                App { id, name, alias: alias.unwrap_or_default(), shown: place.is_some() },
+            ))
+        })
+        .collect();
+    apps.sort_by_key(|(place, _)| *place);
+    apps.into_iter().map(|(_, app)| app).collect()
 }
 
 /// En Mac lo dice el propio elemento, al leerlo.

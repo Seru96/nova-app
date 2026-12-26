@@ -9,6 +9,8 @@ pub(super) struct Visibility {
     /// Se ha escondido sola porque tapaba lo que tenía que usar.
     aside: AtomicBool,
     previous: Mutex<Option<(std::time::Instant, WindowId)>>,
+    /// El usuario ha llamado a Nova desde otra ventana: esa es la que quiere enseñarle.
+    pub chosen: AtomicBool,
 }
 
 impl ComputerControl {
@@ -45,12 +47,13 @@ impl ComputerControl {
         }
         self.visibility.aside.store(true, Ordering::SeqCst);
         (self.hide)()?;
-        for _ in 0..20 {
+        for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if self.source.foreground().is_ok() {
-                break;
+                return Ok(());
             }
         }
+        self.raise_behind().await;
         Ok(())
     }
 
@@ -70,6 +73,7 @@ impl ComputerControl {
             .take()
             .filter(|(at, _)| at.elapsed() < Duration::from_secs(120))
             .map(|(_, id)| id);
+        self.visibility.chosen.store(previous.is_some(), Ordering::SeqCst);
         self.resume_screen(previous)
     }
 
@@ -92,7 +96,7 @@ impl ComputerControl {
                 }
                 std::thread::sleep(Duration::from_millis(30));
             }
-            bail!("No he podido comprobar qué ventana está delante.");
+            // Al mirar o al actuar se trae la aplicación que haga falta.
         }
         Ok(())
     }

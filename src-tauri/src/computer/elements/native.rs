@@ -141,6 +141,16 @@ fn query(query: Query) -> Result<Elements> {
     Ok(out)
 }
 impl ElementSource for Native {
+    fn apps(&self) -> Vec<App> {
+        let mut apps = platform::apps();
+        apps.retain(|app| {
+            app.id.0 != std::process::id() && !is_password_manager(&app.name) && !is_password_manager(&app.alias)
+        });
+        apps
+    }
+    fn activate(&self, id: Id) -> Result<()> {
+        platform::activate(id)
+    }
     fn list(&self, _: bool) -> Result<Elements> {
         let mut list = query(Query::List)?;
         if list.page.is_none() {
@@ -162,7 +172,7 @@ impl ElementSource for Native {
             return Ok(true);
         }
         platform::activate(id)?;
-        for _ in 0..10 {
+        for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(30));
             if self.foreground().ok() == Some(id) {
                 return Ok(true);
