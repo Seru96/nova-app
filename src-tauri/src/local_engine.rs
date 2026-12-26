@@ -263,6 +263,8 @@ mod worker {
     use std::time::{Duration, Instant};
 
     const VISION_FAILED: &str = "No puede ver imágenes: no se ha podido cargar su archivo de visión. Con texto funciona igual.";
+    /// Cuánto se guarda lo leído sin que llegue otra petición.
+    const KEEP_READ: Duration = Duration::from_secs(60);
     const EMBED_CONTEXT: u32 = 2048;
     /// A partir de aquí `gpu_layers` significa «todas las que quepan».
     const ALL_LAYERS: u32 = 999;
@@ -384,6 +386,12 @@ mod worker {
                 match inbox.recv_timeout(Duration::from_secs(5)) {
                     Ok(job) => job,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Lo leído ocupa mucho y solo ahorra tiempo mientras se trabaja.
+                        if last_use.elapsed() > KEEP_READ {
+                            if let Some(chat) = &mut chat {
+                                chat.kept = None;
+                            }
+                        }
                         let limit = settings.read().unwrap().engine.idle_unload_secs;
                         if limit > 0 && last_use.elapsed() > Duration::from_secs(limit) {
                             (chat, embedder, avoid_gpu) = (None, None, None);
@@ -639,7 +647,7 @@ mod worker {
     ) -> Result<LlamaContext<'a>> {
         let size = settings.context_size.min(model.n_ctx_train().max(512));
         model
-            .new_context(backend, context_params(size))
+            .new_context(backend, Kept::params(size))
             .context(NoContext)
     }
 
@@ -685,6 +693,7 @@ mod worker {
             None => unsafe { Kept::new(context(backend, &chat.model, settings)?, &chat.model) },
         };
         let result = write(chat, &mut kept, request, sink, cancel, sent);
+        kept.finish();
         // Tras un fallo al calcular no se sabe qué ha quedado dentro.
         if !result.as_ref().is_err_and(|error| may_be_gpu(error) || error.is::<DecodeError>()) {
             chat.kept = Some(kept);
@@ -716,7 +725,7 @@ mod worker {
         let reading = Instant::now();
         let (mut position, already) = match (&mut chat.vision, request.messages.iter().any(|m| !m.images.is_empty())) {
             (Some(vision), true) => (evaluate_images(vision, kept.for_images(), &request, prompt)?, 0),
-            _ => kept.read(&chat.model, &prompt, &marks(&prompt, &request.messages), cancel)?,
+            _ => kept.read(&chat.model, &prompt, &marks(&prompt, &request.messages), room, cancel)?,
         };
         let reading = reading.elapsed();
 
@@ -774,11 +783,8 @@ mod worker {
                 }
                 break;
             }
-            batch.clear();
-            batch.add(token, position, &[0], true)?;
+            kept.write(&mut batch, token, position)?;
             position += 1;
-            kept.context().decode(&mut batch)?;
-            kept.wrote(token);
             decoded += 1;
         }
         let writing = started.map_or(Duration::ZERO, |first| first.elapsed());
