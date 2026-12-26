@@ -59,6 +59,11 @@ fn system(skills: &[Skill]) -> String {
     )
 }
 
+/// Los fallos sin el código que los acompaña, que cambia con cada arreglo.
+fn gist(failure: &str) -> Vec<&str> {
+    failure.lines().filter(|line| !line.starts_with("    ")).collect()
+}
+
 /// El trozo de archivo que llegó antes del corte, hasta la última línea entera.
 fn salvage(error: &anyhow::Error) -> Option<Decision> {
     let text = &error.downcast_ref::<CutShort>()?.0;
@@ -241,7 +246,7 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
                         Some((text, path)) if broken => std::fs::write(path, text).is_ok(),
                         _ => false,
                     };
-                    let same = failures.iter().filter(|earlier| **earlier == failure).count() + 1;
+                    let same = failures.iter().filter(|earlier| gist(earlier) == gist(&failure)).count() + 1;
                     if !undone {
                         failures.push(failure.clone());
                     }
@@ -249,7 +254,8 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
                         node.close_step(false, &text);
                         return Ok(Attempt::Failed(format!("Último intento: {}\nFallaba: {}", clip(&decision.thought, 300), clip(&failure, 900))));
                     }
-                    let hint = if same > 1 { "\nEs el mismo fallo que antes: tu cambio no ha tocado la causa. Busca otra." } else { "" };
+                    let hint = if same > 1 { "\nEs el mismo fallo que antes: tu cambio no ha tocado la causa. Mira si lo que está mal es la prueba. Si \
+                         has escrito tú una prueba de algo que la tarea no pide, quita la prueba y ese código." } else { "" };
                     if undone {
                         let last = failures.last().map(String::as_str).unwrap_or_default();
                         Err(anyhow::anyhow!(

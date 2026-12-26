@@ -314,6 +314,7 @@ fn explained(root: &Path, mut problems: Vec<String>) -> Vec<String> {
     if problems.iter().any(|problem| problem.contains(UNREADABLE)) {
         problems.retain(|problem| problem.contains(UNREADABLE));
     }
+    let tests = std::fs::read_to_string(root.join(TESTS)).unwrap_or_default();
     let mut shown = 0;
     for problem in &mut problems {
         *problem = clip(problem, 400);
@@ -322,6 +323,14 @@ fn explained(root: &Path, mut problems: Vec<String>) -> Vec<String> {
             let at: usize = place[2].parse().ok()?;
             let near = text.lines().enumerate().skip(at.saturating_sub(4)).take(7);
             Some(near.map(|(n, line)| format!("\n    {}: {}", n + 1, clip(line, 160))).collect::<String>())
+        });
+        let lines = lines.or_else(|| {
+            // La prueba que falla, para ver si lo que está mal es ella.
+            let name = problem.strip_prefix("Prueba «").filter(|_| shown < 2)?.split('»').next()?;
+            let start = tests.lines().position(|line| line.contains("test(") && line.contains(name))?;
+            let body: Vec<&str> = tests.lines().skip(start).take(20).collect();
+            let end = body.iter().position(|line| line.trim_end() == "});").unwrap_or(body.len() - 1);
+            Some(body[..=end].iter().map(|line| format!("\n    {}", clip(line, 160))).collect())
         });
         if let Some(lines) = lines {
             problem.push_str(&lines);
@@ -397,6 +406,9 @@ mod tests {
         let found = explained(folder.path(), failed("TypeError: x"));
         assert_eq!(found[1], "Página: TypeError: x (app.js, línea 5)\n    2: dos\n    3: tres\n    4: cuatro\n    5: cinco\n    6: seis");
         assert_eq!(explained(folder.path(), failed("SyntaxError: x")).len(), 1);
+        std::fs::write(folder.path().join(TESTS), "test(\"b\", 1);\ntest(\"a\", async () => {\n  mal();\n});\ntest(\"c\", 2);\n").unwrap();
+        let found = explained(folder.path(), failed("TypeError: x"));
+        assert!(found[0].ends_with("es 0\n    test(\"a\", async () => {\n      mal();\n    });"), "{}", found[0]);
     }
 
     #[test]

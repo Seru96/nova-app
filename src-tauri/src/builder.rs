@@ -264,13 +264,19 @@ impl Builder<'_> {
         let window = self.coordinator.context_window();
         let text = || Box::new(Shape::Text);
         let least = if app.is_some() { 0 } else { 2 };
+        // Un modelo pequeño inventa funciones para llenar el plan, y luego se atasca en ellas.
+        let (features, tasks) = match request.split_whitespace().count() {
+            words if words <= 15 && self.coordinator.is_local() => (5, 2),
+            words if words <= 40 && self.coordinator.is_local() => (7, 4),
+            _ => (10, if app.is_some() { 6 } else { 8 }),
+        };
         let shape = Shape::Object(vec![
             ("name", Shape::Text),
             ("summary", Shape::Text),
             ("skills", Shape::List(Box::new(Shape::OneOf(names)), 1, MAX_SKILLS)),
-            ("features", Shape::List(text(), least, 10)),
+            ("features", Shape::List(text(), least, features)),
             ("decisions", Shape::List(text(), least, 7)),
-            ("tasks", task_shape(1, if app.is_some() { 6 } else { 8 })),
+            ("tasks", task_shape(1, tasks)),
         ]);
         let case = if app.is_some() {
             "La app ya existe. Planifica solo lo que pide ahora el usuario, sin rehacer lo que funciona. En «features» y \
@@ -287,7 +293,7 @@ impl Builder<'_> {
              - name: nombre corto de la app, que diga para qué sirve y sin la palabra Nova. summary: qué es, en una frase.\n\
              - skills: las guías que hacen falta, de esta lista:\n{}\
              - features: lo que tiene que poder hacer el usuario, en frases que se puedan comprobar. Incluye todo lo que ha \
-             pedido y lo imprescindible para que sirva, sin campos ni opciones de más.\n\
+             pedido y lo imprescindible para que sirva, nada más: ni fechas, ni filtros, ni búsqueda, ni orden, ni contadores, ni campos de más si no los ha pedido.\n\
              - decisions: lo que todas las tareas comparten: qué datos se guardan y con qué forma exacta, los nombres de las \
              funciones y los id de los elementos principales.\n\
              - tasks: en orden, y entre todas hacen todo lo de «features». Cada una es pequeña, deja la app funcionando e incluye sus pruebas. En «detail» di qué se \
