@@ -253,7 +253,8 @@ mod worker {
 #[cfg(feature = "local-llm")]
 mod worker {
     use super::*;
-    use crate::llama_text::{build_prompt, context_params, evaluate_text, take_utf8, threads, BATCH};
+    use crate::kept_context::{marks, Kept};
+    use crate::llama_text::{build_prompt, context_params, take_utf8, threads, BATCH};
     use crate::model_engine::{is_looping, OutputFormat, CANCELLED, LOOPING};
     use crate::placement::GPU_MARGIN;
     use anyhow::{bail, Context};
@@ -296,6 +297,8 @@ mod worker {
 
     struct Chat {
         key: ChatKey,
+        // También apunta al modelo.
+        kept: Option<Kept>,
         // `vision` apunta al modelo: se declara antes para liberarse antes.
         vision: Option<MtmdContext>,
         model: LlamaModel,
@@ -437,6 +440,11 @@ mod worker {
                 }
                 Job::Embed { text, settings, reply } => {
                     let mut result = embed(&backend, &mut embedder, &settings, &text, true);
+                    if result.is_err() && chat.as_mut().is_some_and(|chat| chat.kept.take().is_some()) {
+                        // Lo guardado del chat ocupa memoria que puede hacer falta aquí.
+                        embedder = None;
+                        result = embed(&backend, &mut embedder, &settings, &text, true);
+                    }
                     if result.is_err() && embedder.as_ref().is_some_and(|loaded| loaded.gpu) {
                         embedder = None;
                         result = embed(&backend, &mut embedder, &settings, &text, false);
@@ -634,7 +642,7 @@ mod worker {
             };
             // Sin visión, la clave queda como la calculará la próxima petición.
             let key = if vision.is_some() { key } else { ChatKey { mmproj: String::new(), ..key } };
-            *chat = Some(Chat { key, vision, model, gpu, cpu_notice: slow.map(Slow::text) });
+            *chat = Some(Chat { key, kept: None, vision, model, gpu, cpu_notice: slow.map(Slow::text) });
         }
         chat.as_mut().context("modelo no cargado")
     }
@@ -673,11 +681,12 @@ mod worker {
         }
     }
 
+    /// Contesta y guarda lo leído para la siguiente petición.
     fn generate(
         backend: &LlamaBackend,
         chat: &mut Chat,
         settings: &EngineSettings,
-        mut request: GenerateRequest,
+        request: GenerateRequest,
         sink: Option<&TokenSink>,
         cancel: &CancellationToken,
         sent: &mut bool,
@@ -685,6 +694,27 @@ mod worker {
         if cancel.is_cancelled() {
             bail!(CANCELLED);
         }
+        let mut kept = match chat.kept.take() {
+            Some(kept) => kept,
+            // SAFETY: `Chat` suelta `kept` antes que el modelo, y aquí se suelta antes de volver.
+            None => unsafe { Kept::new(context(backend, &chat.model, settings)?, &chat.model) },
+        };
+        let result = write(chat, &mut kept, request, sink, cancel, sent);
+        // Tras un fallo al calcular no se sabe qué ha quedado dentro.
+        if !result.as_ref().is_err_and(may_be_gpu) {
+            chat.kept = Some(kept);
+        }
+        result
+    }
+
+    fn write(
+        chat: &mut Chat,
+        kept: &mut Kept,
+        mut request: GenerateRequest,
+        sink: Option<&TokenSink>,
+        cancel: &CancellationToken,
+        sent: &mut bool,
+    ) -> Result<String> {
         if chat.vision.is_none() {
             // Quien envía imágenes contaba con la visión y acaba de fallar.
             if request.messages.last().is_some_and(|message| !message.images.is_empty()) {
@@ -694,15 +724,16 @@ mod worker {
                 message.images.clear();
             }
         }
-        let mut context = context(backend, &chat.model, settings)?;
-        let size = context.n_ctx() as usize;
+        let size = kept.context().n_ctx() as usize;
         let room = (request.max_tokens as usize).min(size / 2);
         let prompt = fit(&chat.model, &mut request, size - room, 1500)?;
 
-        let mut position = match (&mut chat.vision, request.messages.iter().any(|m| !m.images.is_empty())) {
-            (Some(vision), true) => evaluate_images(vision, &mut context, &request, prompt)?,
-            _ => evaluate_text(&chat.model, &mut context, &prompt, cancel)?,
+        let reading = Instant::now();
+        let (mut position, already) = match (&mut chat.vision, request.messages.iter().any(|m| !m.images.is_empty())) {
+            (Some(vision), true) => (evaluate_images(vision, kept.for_images(), &request, prompt)?, 0),
+            _ => kept.read(&chat.model, &prompt, &marks(&prompt, &request.messages), cancel)?,
         };
+        let reading = reading.elapsed();
 
         let size_read = position;
         let mut samplers = Vec::new();
@@ -731,7 +762,7 @@ mod worker {
             if cancel.is_cancelled() {
                 bail!(CANCELLED);
             }
-            let token = pick(&context, &mut sampler, grammar.as_mut())?;
+            let token = pick(kept.context(), &mut sampler, grammar.as_mut())?;
             started.get_or_insert_with(Instant::now);
             if chat.model.vocab().is_eog(token) {
                 break;
@@ -758,11 +789,12 @@ mod worker {
             batch.clear();
             batch.add(token, position, &[0], true)?;
             position += 1;
-            context.decode(&mut batch)?;
+            kept.context().decode(&mut batch)?;
+            kept.wrote(token);
             decoded += 1;
         }
         let writing = started.map_or(Duration::ZERO, |first| first.elapsed());
-        tracing::debug!(leidos = size_read, escritos = decoded, segundos = writing.as_secs_f32(), "respuesta local");
+        tracing::debug!(peticion = size_read, ya_leidos = already, leer = reading.as_secs_f32(), escritos = decoded, segundos = writing.as_secs_f32(), "respuesta local");
         request.meter.add(decoded, writing);
         if text.trim().is_empty() {
             bail!("el modelo local ha devuelto una respuesta vacía");
