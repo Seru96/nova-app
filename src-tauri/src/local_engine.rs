@@ -704,6 +704,7 @@ mod worker {
             _ => evaluate_text(&chat.model, &mut context, &prompt, cancel)?,
         };
 
+        let size_read = position;
         let mut samplers = Vec::new();
         let mut grammar = match &request.format {
             OutputFormat::Json { grammar } => {
@@ -760,7 +761,9 @@ mod worker {
             context.decode(&mut batch)?;
             decoded += 1;
         }
-        request.meter.add(decoded, started.map_or(Duration::ZERO, |first| first.elapsed()));
+        let writing = started.map_or(Duration::ZERO, |first| first.elapsed());
+        tracing::debug!(leidos = size_read, escritos = decoded, segundos = writing.as_secs_f32(), "respuesta local");
+        request.meter.add(decoded, writing);
         if text.trim().is_empty() {
             bail!("el modelo local ha devuelto una respuesta vacía");
         }

@@ -58,7 +58,17 @@ También puedes copiar a mano la dirección y el token, desde **Ajustes → Este
 
 ### Proyectos
 Cada proyecto tiene un chat general, donde pides las cosas. Nova reparte lo que haga falta en hilos y, cuando acaban, responde en ese chat con el resultado. Los hilos comparten la meta, las instrucciones, los apuntes y los archivos.
+En el panel del proyecto, «Modelos» deja elegir uno para el coordinador (planifica, reparte y repasa) y otro para los agentes. Si los dos están en el ordenador, se cargan por turnos.
+
 Los proyectos se guardan en el ordenador y requieren conexión con él desde el iPhone o el iPad. Encontrarás el Centro Proactivo en Ajustes.
+
+### Aplicaciones desde cero
+Pide «hazme una app de…» en un proyecto o en cualquier chat. Nova prepara un plan de tareas pequeñas y, en cada una, escribe el código, lo prueba, corrige lo que falla y guarda una copia. Lo que no sale se deshace. Las páginas web se prueban en una ventana oculta, sin instalar nada. Lo que Nova tiene que recordar está en la carpeta `memoria/` de la app, en texto.
+
+Después puedes pedir cambios en el mismo chat, decir «sigue» si quedó algo pendiente o volver a una versión anterior. Con un modelo pequeño tarda bastante.
+
+### Skills
+Son guías que Nova lee cuando le hacen falta. Trae las suyas para apps, y en Ajustes → Skills puedes escribir las tuyas. Usan el formato `SKILL.md`, igual que otros agentes, dentro de la carpeta `skills` de los datos de Nova.
 
 ### Apariencia
 

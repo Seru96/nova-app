@@ -63,6 +63,20 @@ fn similar(text: &str, old: &str) -> Option<std::ops::Range<usize>> {
     Some(starts[first]..end)
 }
 
+/// Un modelo pequeño escapa a veces dos veces el código, y todo el archivo llega
+/// en una línea con `\n` escritos. Con más de uno y ningún salto de verdad, es eso.
+fn with_real_lines(args: &Value) -> Value {
+    let mut args = args.clone();
+    for name in ["content", "old", "new"] {
+        let Some(text) = args[name].as_str() else { continue };
+        if !text.contains('\n') && text.matches("\\n").count() > 1 {
+            let plain = serde_json::from_str::<String>(&format!("\"{text}\""));
+            args[name] = plain.unwrap_or_else(|_| text.replace("\\n", "\n").replace("\\t", "\t").replace("\\\"", "\"")).into();
+        }
+    }
+    args
+}
+
 impl ToolContext<'_> {
     /// Un archivo de la app. Nunca su estado ni sus copias.
     async fn app_file(&self, args: &Value, content: &str) -> Result<PathBuf> {
@@ -74,6 +88,7 @@ impl ToolContext<'_> {
     }
 
     pub(super) async fn app_tool(&self, name: &str, args: &Value) -> Result<ToolOutput> {
+        let args = &with_real_lines(args);
         let text = match name {
             "read_file" => return self.read_file(args).await,
             "search_files" => self.search_files(args).await?,
@@ -188,6 +203,14 @@ pub(super) fn is_app_state(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_escaped_twice_gets_its_lines_back() {
+        let args = with_real_lines(&serde_json::json!({ "path": "a.js", "content": r#"let a = \"x\";\nlet b;\n"#, "old": "di(\"a\\n\")" }));
+        assert_eq!(args["content"], "let a = \"x\";\nlet b;\n");
+        assert_eq!(args["old"], "di(\"a\\n\")");
+        assert_eq!(with_real_lines(&serde_json::json!({ "content": "a \"b\"\\nc\\n" }))["content"], "a \"b\"\nc\n");
+    }
 
     #[test]
     fn an_edit_forgives_the_spaces_but_not_the_doubt() {

@@ -28,13 +28,15 @@ impl WindowPages {
 }
 
 /// Al terminar, también si se cancela, la ventana se cierra.
-struct Closing(WebviewWindow);
+struct Closing(WebviewWindow, std::path::PathBuf);
 
 impl Drop for Closing {
     fn drop(&mut self) {
         if let Err(error) = self.0.destroy() {
             tracing::warn!(%error, "no se pudo cerrar la ventana de pruebas");
         }
+        // Solo existe en Linux.
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
@@ -74,14 +76,13 @@ impl PageRunner for WindowPages {
             .on_download(|_, _| false);
         // Nada de una prueba pasa a la siguiente. En Linux, Tauri no da los esquemas
         // propios a las ventanas de incógnito, pero sí a las que tienen su carpeta.
+        let data = std::env::temp_dir().join(format!("nova-prueba-{}", site.0));
         #[cfg(target_os = "linux")]
-        let data = tempfile::tempdir()?;
-        #[cfg(target_os = "linux")]
-        let builder = builder.data_directory(data.path().into());
+        let builder = builder.data_directory(data.clone());
         #[cfg(not(target_os = "linux"))]
         let builder = builder.incognito(true);
         let window = builder.build().context("no se pudo abrir la ventana de pruebas")?;
-        let window = Closing(window);
+        let window = Closing(window, data);
         let work = async {
             let mut last = PageReport::default();
             loop {
@@ -202,6 +203,7 @@ mod tests {
         use crate::model_engine::ModelEngine;
         use crate::protocol::{ChatMode, ServerEvent};
         with_windows(|pages| async move {
+            let _ = tracing_subscriber::fmt().with_env_filter("nova_lib=debug").try_init();
             let mut settings = crate::settings::Settings::default();
             settings.engine.model_path = std::env::var("NOVA_TEST_MODEL").expect("falta NOVA_TEST_MODEL");
             let engine = Arc::new(LocalEngine::start(Arc::new(std::sync::RwLock::new(settings)), Arc::new(|| {})).unwrap());
