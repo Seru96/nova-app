@@ -179,7 +179,8 @@ Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre 
 {\"action\":\"drag\",\"x\":0,\"y\":0,\"to_x\":0,\"to_y\":0,\"target\":\"qué\"}, {\"action\":\"move\",\"x\":0,\"y\":0}, \
 {\"action\":\"wait\",\"seconds\":2}. Si lo de delante es una web, recibes la página \
 entera como texto, también lo que no cabe en la pantalla, con un número en cada cosa que se puede usar: [12] botón «Continuar». \
-Usa siempre ese número, sin coordenadas: {\"action\":\"click\",\"element\":12}, {\"action\":\"type_text\",\"element\":7,\"text\":\"Madrid\"}. No hace falta desplazarse: {\"action\":\"find\",\"text\":\"32 GB\"} \
+Usa siempre ese número, sin coordenadas: {\"action\":\"click\",\"element\":12}, {\"action\":\"type_text\",\"element\":7,\"text\":\"Madrid\"}. Tras cada acción \
+recibes solo lo que cambia: lo demás de la última lista sigue valiendo. No hace falta desplazarse: {\"action\":\"find\",\"text\":\"32 GB\"} \
 busca en toda la página y {\"action\":\"more\"} sigue leyendo. Lo marcado como (elegido) ya está hecho; si algo está \
 (desactivado), falta elegir otra cosa antes. Una tienda suele pedir primero el producto y, en las páginas siguientes, la memoria, \
 el color y lo demás: sigue adelante antes de decir que algo no existe. Si te obliga a elegir algo que el usuario no ha dicho, \
@@ -246,6 +247,10 @@ impl Toolbox {
     /// Lo que se permite en un encargo de pantalla. En simulación no se abre nada.
     fn on_screen(&self, name: &str, args: &Value) -> bool {
         name == "computer" || name == "open" && self.computer == ComputerMode::Live && args["path"].is_null()
+    }
+
+    pub(crate) fn screen_only(&self) -> bool {
+        self.screen_only
     }
 
     pub(crate) fn for_screen(&mut self, simulation: bool) -> Result<()> {

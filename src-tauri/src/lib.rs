@@ -20,6 +20,8 @@ pub mod downloads;
 pub mod engine;
 pub mod gguf;
 pub mod intent;
+#[cfg(all(not(target_os = "ios"), feature = "local-llm"))]
+mod kept_context;
 pub mod llama_support;
 #[cfg(any(target_os = "ios", feature = "local-llm"))]
 mod llama_text;

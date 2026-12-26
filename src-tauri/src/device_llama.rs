@@ -6,7 +6,7 @@
 use crate::device_chat::DeviceRequest;
 use crate::device_local::{Plan, Runner, LOW_MEMORY, STOP_ROOM};
 use crate::engine::{EngineMessage, CANCELLED};
-use crate::llama_text::{build_prompt, context_params, evaluate_text, take_utf8};
+use crate::llama_text::{build_prompt, context_params, take_utf8, BATCH};
 use crate::protocol::Role;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::future::BoxFuture;
@@ -101,6 +101,29 @@ impl Runner for Llama {
     fn release(&self) {
         let _ = self.jobs.send(Job::Unload(None));
     }
+}
+
+fn evaluate_text(
+    model: &LlamaModel,
+    context: &mut LlamaContext<'_>,
+    prompt: &str,
+    cancel: &CancellationToken,
+) -> Result<i32> {
+    let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
+    let last = tokens.len().checked_sub(1).context("petición vacía")?;
+    let mut batch = LlamaBatch::new(BATCH, 1);
+    for (index, chunk) in tokens.chunks(BATCH).enumerate() {
+        if cancel.is_cancelled() {
+            bail!(CANCELLED);
+        }
+        batch.clear();
+        for (offset, token) in chunk.iter().enumerate() {
+            let position = index * BATCH + offset;
+            batch.add(*token, position as i32, &[0], position == last)?;
+        }
+        context.decode(&mut batch)?;
+    }
+    Ok(tokens.len() as i32)
 }
 
 fn work(inbox: mpsc::Receiver<Job>, loaded: &Mutex<Option<Loaded>>, left: fn() -> u64) {

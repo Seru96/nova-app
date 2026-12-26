@@ -10,7 +10,7 @@ pub mod elements;
 mod guard;
 mod screen_model;
 mod visibility;
-mod web;
+pub(crate) mod web;
 pub use guard::Request;
 pub(crate) use screen_model::ScreenModel;
 pub mod capture;
@@ -267,6 +267,10 @@ struct Session {
     numbers: std::collections::HashMap<u64, usize>,
     /// Lo último que se ha usado de la página.
     used: Option<u64>,
+    /// Cada control pulsado en esta página, y cómo estaba la página entonces.
+    used_before: Vec<(u64, u64)>,
+    /// Controles para los que el usuario ha dicho que no.
+    refused: std::collections::HashSet<u64>,
     base: usize,
     count: usize,
     grant: Option<elements::Grant>,
@@ -376,6 +380,8 @@ impl ComputerControl {
             page: None,
             numbers: Default::default(),
             used: None,
+            used_before: Vec::new(),
+            refused: Default::default(),
             base: 1,
             count: 0,
             grant: None,
@@ -504,8 +510,11 @@ impl ComputerControl {
                 return Ok(observation);
             }
             // De una web el modelo no recibe imagen: unas coordenadas serían inventadas.
+            if session.page.is_some() && matches!(action, Action::Scroll { .. }) {
+                bail!("No hace falta desplazarse: ya has recibido la página. Usa «find» para buscar en toda ella o «more» para seguir.");
+            }
             let blind = request.field.is_some() || action.point().is_some();
-            if session.page.is_some() && blind && !matches!(action, Action::Scroll { .. }) {
+            if session.page.is_some() && blind {
                 bail!("En esta web usa «element» con el número de la lista, no coordenadas. No he hecho nada.");
             }
             let selected = match request.number {
@@ -912,12 +921,27 @@ impl ComputerControl {
                 }
             },
             _ => {
-                let text = page.around(used, before.as_ref(), window);
-                match before.filter(|_| action.touches()) {
-                    Some(before) => format!("{}\n{text}", page.changes(used, &before)),
-                    None => text,
+                let before = before.filter(|_| action.touches());
+                if before.as_ref().is_some_and(|before| !before.is_same(&page)) {
+                    session.used_before.clear();
+                }
+                match before.as_ref().and_then(|before| page.changes(used, before)) {
+                    Some(changes) => changes,
+                    None => {
+                        let text = page.around(used, before.as_ref(), window);
+                        let news = match before {
+                            Some(before) if before.is_same(&page) => "La página ha cambiado mucho.\n",
+                            Some(_) => "Se ha abierto otra página.\n",
+                            None => "",
+                        };
+                        format!("{news}{text}")
+                    }
                 }
             }
+        };
+        let text = match page.missing() {
+            Some(missing) => format!("{text}\n{missing}"),
+            None => text,
         };
         let text = if page.pays() {
             format!(

@@ -107,9 +107,10 @@ fn enable(app: &Ax, pid: u32) {
 }
 
 /// Lo que se pide de cada elemento, de una sola vez: así una web entera tarda poco.
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXEnabled", "AXHidden",
     "AXSelected", "AXPlaceholderValue", "AXTitleUIElement", "AXChildren", "AXVisibleChildren", "AXHelp", "AXURL",
+    "AXExpanded",
 ];
 /// Letras que se guardan de un nombre.
 const NAME: usize = 300;
@@ -321,6 +322,7 @@ fn element(facts: &Facts, area: Area) -> Element {
         chosen: facts.flag("AXSelected") == Some(true)
             || matches!(role, Role::Check | Role::Radio | Role::Button)
                 && (facts.number("AXValue") == Some(1) || facts.flag("AXValue") == Some(true)),
+        open: facts.flag("AXExpanded"),
         ..Default::default()
     }
 }

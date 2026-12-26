@@ -2,15 +2,12 @@
 //! escribir texto.
 
 use crate::chat_template::Turn;
-use crate::engine::{EngineMessage, CANCELLED};
+use crate::engine::EngineMessage;
 use crate::protocol::Role;
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
 use llama_cpp_2::context::params::LlamaContextParams;
-use llama_cpp_2::context::LlamaContext;
-use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use std::num::NonZeroU32;
-use tokio_util::sync::CancellationToken;
 
 pub const BATCH: usize = 512;
 
@@ -68,29 +65,6 @@ pub fn build_prompt(model: &LlamaModel, marker: &str, system: &str, messages: &[
         prompt.push_str("<think>\n\n</think>\n\n");
     }
     Ok(prompt)
-}
-
-pub fn evaluate_text(
-    model: &LlamaModel,
-    context: &mut LlamaContext<'_>,
-    prompt: &str,
-    cancel: &CancellationToken,
-) -> Result<i32> {
-    let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
-    let last = tokens.len().checked_sub(1).context("petición vacía")?;
-    let mut batch = LlamaBatch::new(BATCH, 1);
-    for (index, chunk) in tokens.chunks(BATCH).enumerate() {
-        if cancel.is_cancelled() {
-            bail!(CANCELLED);
-        }
-        batch.clear();
-        for (offset, token) in chunk.iter().enumerate() {
-            let position = index * BATCH + offset;
-            batch.add(*token, position as i32, &[0], position == last)?;
-        }
-        context.decode(&mut batch)?;
-    }
-    Ok(tokens.len() as i32)
 }
 
 /// Saca de `bytes` el texto completo y deja dentro un carácter a medias.

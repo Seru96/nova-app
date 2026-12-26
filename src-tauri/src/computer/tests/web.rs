@@ -229,3 +229,71 @@ async fn checkout_steps_ask_but_are_not_the_end() {
     assert!(t.judge.asked.lock().unwrap()[0].contains("paso de la compra"));
     assert!(t.log().is_empty());
 }
+
+/// Como la tienda de Apple: Ethernet aparece tarde, sin nada marcado, y «Continuar» sigue apagado.
+fn late_question(items: &mut Vec<Element>) {
+    items[3].chosen = true;
+    let area = Area { x: 100, y: 1350, width: 200, height: 40 };
+    let heading = |name: &str| Element { role: Role::Text, heading: 2, name: name.into(), area, ..Default::default() };
+    let speed = |key, name: &str| Element {
+        key,
+        role: Role::Radio,
+        name: name.into(),
+        enabled: true,
+        area,
+        ..Default::default()
+    };
+    let new = [heading("Ethernet. Elige una velocidad"), speed(20, "2,5 Gb"), speed(21, "10 Gb")];
+    items.splice(6..6, new);
+}
+
+#[tokio::test(start_paused = true)]
+async fn says_what_is_left_to_choose() {
+    let t = Trial::new(ComputerMode::Live, true, SHOP);
+    let page = t.step(json!({"action":"look"})).await.unwrap();
+    assert!(page.contains("«Añadir a la bolsa» está desactivado") && page.contains("[2] 16 GB"), "{page}");
+    t.change(late_question);
+    let now = t.step(json!({"action":"click","element":3})).await.unwrap();
+    let left = now.split("Aún no se ha elegido").nth(1).unwrap();
+    assert!(left.contains("Ethernet") && left.contains("2,5 Gb") && !left.contains("16 GB"), "{now}");
+    // Solo lo que cambia, sin repetir la página.
+    assert!(now.contains("(elegido)") && !now.contains("Código postal"), "{now}");
+    let off = t.step(json!({"action":"click","element":6})).await.unwrap_err();
+    assert!(off.to_string().contains("Ethernet"), "{off}");
+    assert!(t.step(json!({"action":"scroll","direction":"down"})).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn does_not_open_and_close_the_same_thing() {
+    let t = Trial::new(ComputerMode::Live, false, SHOP);
+    t.change(|items| {
+        items[4] = Element { open: Some(false), name: "Tipos de envío para 28005".into(), ..items[4].clone() };
+        items[5] = Element { open: Some(false), name: "Envío a otra persona".into(), ..items[5].clone() };
+    });
+    t.step(json!({"action":"look"})).await.unwrap();
+    // Desplegar no pide permiso.
+    t.step(json!({"action":"click","element":5})).await.unwrap();
+    t.step(json!({"action":"click","element":4})).await.unwrap();
+    assert!(t.judge.asked.lock().unwrap().is_empty());
+    // «Enviar» sí, aunque la página diga que se despliega.
+    t.change(|items| items[5].name = "Enviar mensaje".into());
+    t.step(json!({"action":"look"})).await.unwrap();
+    assert!(t.step(json!({"action":"click","element":5})).await.is_err());
+    assert_eq!(t.judge.asked.lock().unwrap().len(), 1);
+    t.change(|items| items[4].open = Some(true));
+    t.step(json!({"action":"find","text":"envío"})).await.unwrap();
+    let again = t.step(json!({"action":"click","element":4})).await.unwrap_err();
+    assert!(again.to_string().contains("ya está abierto"), "{again}");
+    assert_eq!(t.log().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_no_is_remembered() {
+    let t = Trial::new(ComputerMode::Live, false, SHOP);
+    t.change(|items| items[4].name = "Enviar".into());
+    t.step(json!({"action":"look"})).await.unwrap();
+    assert!(t.step(json!({"action":"click","element":4})).await.is_err());
+    let again = t.step(json!({"action":"click","element":4})).await.unwrap_err();
+    assert!(again.to_string().contains("ya ha dicho que no"), "{again}");
+    assert_eq!(t.judge.asked.lock().unwrap().len(), 1);
+}
