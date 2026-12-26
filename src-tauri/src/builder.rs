@@ -620,7 +620,7 @@ impl Builder<'_> {
         } else {
             text.push_str(&format!("\n\nEstá en `{}`.", app.root.display()));
         }
-        text.push_str(" Pídeme aquí los cambios que quieras, o volver a una versión anterior.");
+        text.push_str(" Pídeme aquí los cambios que quieras, o volver a una versión anterior.\n\n_Crear apps está en pruebas: míralo bien antes de usarlo para algo importante._");
         Ok(text)
     }
 }

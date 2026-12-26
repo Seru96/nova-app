@@ -23,6 +23,9 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_STEP_TOKENS: u32 = 8_000;
+const LONG_THOUGHT: usize = 600;
+/// Letras de razonamiento al manejar la pantalla: una frase.
+const BRIEF_THOUGHT: usize = 120;
 /// Fallos seguidos antes de exigir otra estrategia y, si se puede, otro motor.
 const FAILURES_TO_CHANGE: u32 = 3;
 const FAILURES_TO_GIVE_UP: u32 = 10;
@@ -636,7 +639,7 @@ impl Executor {
             system.push_str("\nHaz este encargo en la pantalla con computer. Empieza siempre por look, para saber qué tiene delante el usuario. Usa open solo si lo que hace falta no está ahí. Lo que se ve lo miras tú: no se lo preguntes al usuario. Solo dispones de las herramientas de la lista, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
         }
         let can_delegate = goal.depth < settings.max_depth && !screen;
-        let grammar = action_grammar(&self.toolbox.names(goal.depth), can_delegate);
+        let mut on_screen = screen;
 
         let mut opening = format!("OBJETIVO: {}", goal.text);
         if !goal.context.trim().is_empty() {
@@ -704,11 +707,17 @@ impl Executor {
             }
             compact(&mut messages, &system, current.context_window());
 
+            let pace = match (on_screen, self.brain.computer.on_page(&self.run_id)) {
+                (false, _) => Pace::Normal,
+                (true, false) => Pace::Screen,
+                (true, true) => Pace::Page,
+            };
+            let grammar = action_grammar(&self.toolbox.names(goal.depth), can_delegate, pace);
             let request = GenerateRequest {
                 system: system.clone(),
                 messages: messages.clone(),
                 max_tokens: MAX_STEP_TOKENS.min((current.context_window() / 3) as u32),
-                format: OutputFormat::Json { grammar: grammar.clone() },
+                format: OutputFormat::Json { grammar },
                 meter: self.state.meter.clone(),
             };
             node.doing(match (engine_errors + failures, returns) {
@@ -844,6 +853,7 @@ impl Executor {
             }
 
             self.add_step(node, &decision, one_line(&decision.args));
+            on_screen = screen || decision.action == "computer";
             let acting = std::time::Instant::now();
             let outcome = if !goal.images.is_empty() && shows_unknown_link(&decision, &known_links) {
                 Err(anyhow!(
@@ -1418,20 +1428,44 @@ number ::= "-"? ( "0" | [1-9] [0-9]* ) ( "." [0-9]+ )? ( [eE] [-+]? [0-9]+ )?
 ws ::= [ \n\t]{0,8}
 "#;
 
+/// Dónde está el encargo, que decide cuánto escribe el modelo local en cada paso.
+#[derive(Clone, Copy, PartialEq)]
+enum Pace {
+    Normal,
+    /// Maneja la pantalla: cada letra de más se nota en todos los clics.
+    Screen,
+    /// En una web ya leída, donde todo se elige por número.
+    Page,
+}
+
+/// Lo que se puede hacer en una web leída, sin los datos que Nova ya sabe.
+const PAGE_ACTIONS: &str = r#"
+computer ::= "{\"action\":\"" ( press "\",\"element\":" index | "type_text\",\"element\":" index ",\"text\":" string | "find\",\"text\":" string | "key_combo\",\"keys\":" string ",\"target\":" string | "wait\",\"seconds\":" [1-9] | ( "look" | "more" ) "\"" ) "}"
+press ::= "click" | "double_click" | "right_click"
+index ::= [1-9] [0-9]{0,4}"#;
+
 /// Gramática GBNF que obliga al modelo local a elegir una acción existente.
-fn action_grammar(tools: &[String], can_delegate: bool) -> String {
+fn action_grammar(tools: &[String], can_delegate: bool, pace: Pace) -> String {
     let control = ["finish", "ask_user"].into_iter().chain(can_delegate.then_some("delegate"));
-    actions_grammar(control.chain(tools.iter().map(String::as_str)))
+    let names = control.chain(tools.iter().map(String::as_str)).filter(|name| pace != Pace::Page || *name != "computer");
+    let longest = if pace == Pace::Normal { LONG_THOUGHT } else { BRIEF_THOUGHT };
+    let (computer, rules) = if pace == Pace::Page {
+        (r#""\"computer\",\"args\":" computer | "#, PAGE_ACTIONS)
+    } else {
+        ("", "")
+    };
+    grammar(names, longest, computer, rules)
 }
 
 pub fn actions_grammar<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let actions = names
-        .map(|name| format!("\"\\\"{name}\\\"\""))
-        .collect::<Vec<_>>()
-        .join(" | ");
+    grammar(names, LONG_THOUGHT, "", "")
+}
+
+fn grammar<'a>(names: impl Iterator<Item = &'a str>, longest: usize, computer: &str, rules: &str) -> String {
+    let actions = names.map(|name| format!("\"\\\"{name}\\\"\"")).collect::<Vec<_>>().join(" | ");
     format!(
-        "root ::= \"{{\" ws \"\\\"thought\\\"\" ws \":\" ws thought ws \",\" ws \"\\\"action\\\"\" ws \":\" ws action ws \
-         \",\" ws \"\\\"args\\\"\" ws \":\" ws object \"}}\"\nthought ::= \"\\\"\" char{{0,600}} \"\\\"\"\naction ::= {actions}{JSON_RULES}"
+        "root ::= \"{{\" ws \"\\\"thought\\\"\" ws \":\" ws thought ws \",\" ws \"\\\"action\\\"\" ws \":\" ws ( {computer}action ws \
+         \",\" ws \"\\\"args\\\"\" ws \":\" ws object ) \"}}\"\nthought ::= \"\\\"\" char{{0,{longest}}} \"\\\"\"\naction ::= {actions}{rules}{JSON_RULES}"
     )
 }
 
@@ -1588,7 +1622,7 @@ mod tests {
                             system: system.clone(),
                             messages: messages.clone(),
                             max_tokens: 1_000,
-                            format: OutputFormat::Json { grammar: action_grammar(&toolbox.names(0), true) },
+                            format: OutputFormat::Json { grammar: action_grammar(&toolbox.names(0), true, Pace::Normal) },
                             meter: Default::default(),
                         };
                         reply = engine.generate(request, None, CancellationToken::new()).await?;
@@ -1996,6 +2030,23 @@ mod tests {
         let (status, nodes, _) = run(&test, "Pinta").await;
         assert_eq!(status, AgentStatus::Succeeded);
         assert!(nodes[0].steps[0].output.as_ref().unwrap().contains("Azul"));
+    }
+
+    #[test]
+    fn screen_steps_are_short() {
+        let tools = ["computer".to_string(), "open".to_string()];
+        for pace in [Pace::Normal, Pace::Screen, Pace::Page] {
+            let grammar = action_grammar(&tools, false, pace);
+            let mut rules: Vec<&str> = grammar.lines().filter_map(|line| line.split_once(" ::= ")).map(|r| r.0).collect();
+            let total = rules.len();
+            rules.sort_unstable();
+            rules.dedup();
+            assert_eq!(rules.len(), total, "una regla repetida anula la otra: {grammar}");
+            assert_eq!(grammar.contains("char{0,600}"), pace == Pace::Normal);
+        }
+        // En una web se elige por número: las coordenadas ni se pueden escribir.
+        let page = action_grammar(&tools, false, Pace::Page);
+        assert!(page.contains("computer ::= ") && page.contains("action ::= \"\\\"finish\\\"\" | \"\\\"ask_user\\\"\" | \"\\\"open\\\"\"\n"), "{page}");
     }
 
     #[test]

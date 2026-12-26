@@ -948,11 +948,20 @@ impl ComputerControl {
                 "Estás en la página donde se paga. Si el encargo era llegar hasta aquí, termina ya con finish y di al \
                  usuario que siga él. No pidas ni escribas datos de tarjetas.\n{text}"
             )
+        } else if let Some(note) = page.before_paying() {
+            format!("{note}\n{text}")
         } else {
             text
         };
         session.page = Some(page);
         Ok(Some(text))
+    }
+
+    /// El encargo tiene delante una web que ha podido leer.
+    pub fn on_page(&self, run_id: &str) -> bool {
+        self.session
+            .try_lock()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(|s| s.run_id == run_id && s.page.is_some()))
     }
 
     /// El encargo está ahora en la página donde se paga.

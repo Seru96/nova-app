@@ -144,6 +144,28 @@ impl PageView {
         }
     }
 
+    /// La bolsa o la entrega: los modelos pequeños las toman por la página de pago.
+    /// Devuelve también con qué se puede seguir.
+    pub fn before_paying(&self) -> Option<String> {
+        let path = self.path();
+        let before = !self.pays()
+            && path.split(['/', '-', '_', '.']).any(|part| {
+                ["bag", "cart", "basket", "bolsa", "cesta", "carrito", "checkout"].contains(&part)
+            });
+        let buttons: Vec<String> = self
+            .lines
+            .iter()
+            .skip(self.main)
+            .filter(|(n, e)| *n > 0 && e.role == Role::Button && e.enabled && !e.name.is_empty())
+            .take(5)
+            .map(|(n, e)| format!("[{n}] {}", short(&e.name, 60)))
+            .collect();
+        before.then(|| {
+            let on = if buttons.is_empty() { String::new() } else { format!(" Botones: {}.", buttons.join("; ")) };
+            format!("Esta aún no es la página donde se paga: falta algún paso.{on}")
+        })
+    }
+
     /// Está en el paso de pagar: ahí cualquier botón puede cerrar la compra.
     pub fn pays(&self) -> bool {
         let path = self.path();

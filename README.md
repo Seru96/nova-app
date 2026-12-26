@@ -62,7 +62,9 @@ En el panel del proyecto, «Modelos» deja elegir uno para el coordinador (plani
 
 Los proyectos se guardan en el ordenador y requieren conexión con él desde el iPhone o el iPad. Encontrarás el Centro Proactivo en Ajustes.
 
-### Aplicaciones desde cero
+### Aplicaciones desde cero (en pruebas)
+Todavía falla a menudo con modelos pequeños: puede dejar la app a medias, y entonces lo dice.
+
 Pide «hazme una app de…» en un proyecto o en cualquier chat. Nova prepara un plan de tareas pequeñas y, en cada una, escribe el código, lo prueba, corrige lo que falla y guarda una copia. Lo que no sale se deshace. Las páginas web se prueban en una ventana oculta, sin instalar nada. Lo que Nova tiene que recordar está en la carpeta `memoria/` de la app, en texto.
 
 Después puedes pedir cambios en el mismo chat, decir «sigue» si quedó algo pendiente o volver a una versión anterior. Con un modelo pequeño tarda bastante.
@@ -258,7 +260,7 @@ cd src-tauri && cargo test
 
 ### Saber qué compilación es
 
-Ajustes muestra la versión y el commit, como `Nova 0.2.8 (fab77ff)`. Un `+` detrás
+Ajustes muestra la versión y el commit, como `Nova 0.2.9 (fab77ff)`. Un `+` detrás
 indica que había cambios sin guardar en Git. Al compilar sin la carpeta `.git`, pásalo así:
 
 ```bash
@@ -270,8 +272,8 @@ NOVA_COMMIT=fab77ff npm run tauri build
 Cambia `version` en `package.json` y sube la etiqueta correspondiente:
 
 ```bash
-git tag v0.2.8
-git push origin v0.2.8
+git tag v0.2.9
+git push origin v0.2.9
 ```
 
 GitHub Actions compila Windows y macOS a la vez, comprueba el cliente de iOS y

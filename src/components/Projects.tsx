@@ -300,7 +300,7 @@ function Models({ project }: { project: Project }) {
   const swaps = first?.place === "local" && second?.place === "local" && first.id !== second.id;
   return <>
     {picker("coordinator", "Coordinador", "Habla contigo en el chat general, planifica, reparte y repasa.")}
-    {picker("agents", "Agentes", "Hacen los hilos y programan las apps.")}
+    {picker("agents", "Agentes", "Hacen los hilos y programan las apps (en pruebas).")}
     {swaps && <p className="text-sm text-soft">Los dos están en tu ordenador. Nova los carga por turnos para no llenar la memoria, y cada cambio tarda un poco.</p>}
   </>;
 }
@@ -336,7 +336,7 @@ function Shared({ project, revision }: { project: Project; revision: number }) {
     </IconButton>;
   return <div className="min-w-0">
     {!!detail?.apps?.length && <section className="space-y-3 border-t border-line py-4">
-      <h2 className={heading}>Aplicaciones</h2>
+      <h2 className={heading}>Aplicaciones <span className="text-sm font-normal text-soft">· en pruebas</span></h2>
       {detail.apps.map((app) => <AppProgress key={app.folder} app={app} />)}
     </section>}
     {detail?.apps && <Panel title="Modelos"><Models project={project} /></Panel>}
