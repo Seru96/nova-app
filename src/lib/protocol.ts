@@ -37,6 +37,41 @@ export interface ProjectApp {
 }
 
 /** Una guía que Nova lee cuando le hace falta. */
+export type Permission = "allow" | "ask" | "block";
+
+export interface ConnectorTool {
+  name: string;
+  title: string;
+  description: string;
+  kind: "read" | "write" | "danger";
+  permission: Permission;
+}
+
+/** Un servicio de internet que Nova puede usar. */
+export interface Connector {
+  id: string;
+  name: string;
+  about: string;
+  url: string;
+  custom: boolean;
+  connected: boolean;
+  account: string;
+  problem: string;
+  /** El inicio de sesión en marcha. */
+  waiting: { code: string | null; url: string } | null;
+  by_code: boolean;
+  register: string | null;
+  client_id: string;
+  redirect: string | null;
+  tools: ConnectorTool[];
+}
+
+export interface ConnectorCredentials {
+  key?: string;
+  client_id?: string;
+  client_secret?: string;
+}
+
 export interface Skill {
   name: string;
   description: string;

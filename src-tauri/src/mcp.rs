@@ -180,6 +180,27 @@ fn deliver(waiting: &Waiting, line: &str) {
     }
 }
 
+/// Lo que devuelve una herramienta, en texto.
+pub(crate) fn content_text(result: &Value) -> String {
+    let text = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str().unwrap_or_default().to_string(),
+            Some("resource") => part["resource"]["text"].as_str().unwrap_or("[recurso]").to_string(),
+            Some("resource_link") => format!("[{}]", part["uri"].as_str().unwrap_or("recurso")),
+            Some(other) => format!("[{other}]"),
+            None => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    match result.get("structuredContent").filter(|value| !value.is_null()) {
+        Some(value) if text.is_empty() => value.to_string(),
+        _ => text,
+    }
+}
+
 fn visible_name(server: &str, tool: &str) -> String {
     format!("mcp_{server}_{tool}")
         .chars()
@@ -188,7 +209,7 @@ fn visible_name(server: &str, tool: &str) -> String {
 }
 
 /// Resume un esquema JSON en una línea: `ruta: string, limite?: integer`.
-fn describe_schema(schema: &Value) -> String {
+pub(crate) fn describe_schema(schema: &Value) -> String {
     let required: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let Some(properties) = schema["properties"].as_object() else { return String::new() };
     properties
@@ -259,18 +280,7 @@ impl McpHub {
             result = client.request("tools/call", params, CALL_TIMEOUT) => result?,
             _ = cancel.cancelled() => bail!(crate::model_engine::CANCELLED),
         };
-        let text = result["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|part| match part["type"].as_str() {
-                Some("text") => part["text"].as_str().unwrap_or_default().to_string(),
-                Some("resource") => part["resource"]["text"].as_str().unwrap_or("[recurso]").to_string(),
-                Some(other) => format!("[{other}]"),
-                None => String::new(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = content_text(&result);
         if result["isError"].as_bool() == Some(true) {
             bail!("{}", if text.is_empty() { "la herramienta ha fallado" } else { &text });
         }
