@@ -71,6 +71,21 @@ pub fn unfinished(text: &str) -> Option<(usize, String)> {
     text.lines().enumerate().find(|(_, line)| UNFINISHED.is_match(line)).map(|(n, line)| (n + 1, clip(line.trim(), 100)))
 }
 
+static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^\s*(?:import\s+(?:[\w{*][^;\n]*\sfrom\s+)?["']|export\s+(?:default|const|let|var|async|function|class|\{)|(?:const|let|var)\s[^=\n]+=\s*require\()"#).unwrap()
+});
+
+/// Un programa de una página que solo funcionaría con un servidor o con Node.
+pub fn needs_modules(root: &Path, name: &str, text: &str) -> Option<String> {
+    let page = name.ends_with(".js") && root.join("index.html").exists() && !root.join("package.json").exists();
+    let found = IMPORT.find(text).filter(|_| page)?;
+    let line = text[..found.end()].lines().count();
+    Some(format!(
+        "{name}, línea {line}: quita import, export y require. Al abrir la página con doble clic no funcionan. Declara las \
+         funciones sin más y carga cada archivo con <script src=\"…\"></script> en index.html, en orden."
+    ))
+}
+
 fn page_problems(root: &Path, name: &str, html: &str) -> Vec<String> {
     let mut found = Vec::new();
     if SCRIPT.captures_iter(html).any(|tag| MODULE.is_match(&tag[1])) {
@@ -110,6 +125,7 @@ async fn syntax(root: &Path, files: &[(String, std::path::PathBuf)], context: &T
         if let Some((line, code)) = unfinished(&text) {
             checked.problems.push(format!("{name}, línea {line}: está sin terminar («{code}»). Escribe el código completo."));
         }
+        checked.problems.extend(needs_modules(root, name, &text));
         match extension {
             "json" => {
                 if let Err(error) = serde_json::from_str::<Value>(&text) {
@@ -252,6 +268,24 @@ mod tests {
         for text in ["// Guarda todo", "const todo = [];", "f(...args)", "# Título", "// Todos los puntos", "a[...b]"] {
             assert!(unfinished(text).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn modules_are_refused_only_in_pages() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let code = "// Lista\nimport { leer } from './datos.js';";
+        assert!(needs_modules(root, "app.js", code).is_none());
+        std::fs::write(root.join("index.html"), "").unwrap();
+        assert!(needs_modules(root, "app.js", code).unwrap().contains("línea 2"));
+        for text in ["import './a.js'", "  export function a() {}", "const { a } = require('b')"] {
+            assert!(needs_modules(root, "app.js", text).is_some(), "{text}");
+        }
+        for text in ["const importe = 3;", "exportar();", "// import a from 'b'", "importar('x')"] {
+            assert!(needs_modules(root, "app.js", text).is_none(), "{text}");
+        }
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        assert!(needs_modules(root, "app.js", code).is_none());
     }
 
     #[test]

@@ -42,7 +42,7 @@ fn system(skills: &[Skill]) -> String {
          - search_files {{\"pattern\":\"expresión regular\"}}: busca en el código.\n\
          - delete_file {{\"path\":\"…\"}}: borra un archivo que sobra.\n\
          - run_command {{\"command\":\"…\"}}: ejecuta una orden en la carpeta de la app. Nada que se quede esperando.\n\
-         - check {{}}: comprueba la app entera y ejecuta sus pruebas.\n\
+         - check {{}}: comprueba la app entera y ejecuta sus pruebas. Es la forma de ver si la página funciona: no la abras tú.\n\
          - note {{\"text\":\"…\"}}: apunta una decisión que las demás tareas tienen que respetar.\n\
          - finish {{\"result\":\"qué has hecho, en una o dos frases\"}}: termina. Nova lo comprueba todo y, si algo falla, te lo dice y sigues.\n\n\
          Reglas:\n\

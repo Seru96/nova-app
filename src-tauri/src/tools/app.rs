@@ -4,7 +4,7 @@ use super::{autonomy, clean_path, clip, read_text, write_text, McpTool, ToolCont
 use crate::agent_loop::text_arg;
 use crate::autonomy::Everyday;
 use crate::brain::Brain;
-use crate::builder::{app::STATE, checks::unfinished};
+use crate::builder::{app::STATE, checks::{needs_modules, unfinished}};
 use crate::settings::ComputerMode;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -107,7 +107,9 @@ impl ToolContext<'_> {
                     );
                 }
                 write_text(&path, content).await?;
-                format!("Guardado {} ({now} líneas).", self.inside(&path))
+                let name = self.inside(&path);
+                let warning = needs_modules(&self.toolbox.workspace, &name, content).map(|text| format!(" Pero no va a funcionar. {text}"));
+                format!("Guardado {name} ({now} líneas).{}", warning.unwrap_or_default())
             }
             "append_file" => {
                 let content = args["content"].as_str().filter(|text| !text.is_empty()).context("falta el argumento «content»")?;
