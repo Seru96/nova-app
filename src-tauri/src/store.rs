@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS artifact_files (
   path TEXT NOT NULL, bytes BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS files_by_path ON artifact_files(path);
+CREATE TABLE IF NOT EXISTS artifact_versions (
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  saved_at TEXT NOT NULL, content TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS versions_by_artifact ON artifact_versions(artifact_id);
 CREATE TABLE IF NOT EXISTS agent_nodes (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -308,6 +313,39 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Guarda aparte el texto que está a punto de cambiar. Los documentos y las
+    /// imágenes son archivos y no pasan por aquí.
+    pub fn keep_version(&self, artifact: &Artifact) -> Result<()> {
+        const KEPT: u32 = 20;
+        if artifact.kind.is_file() || artifact.kind == ArtifactKind::Image || artifact.content.trim().is_empty() {
+            return Ok(());
+        }
+        let id = &artifact.id;
+        if self.versions(id)?.first().is_some_and(|last| last.content == artifact.content) {
+            return Ok(());
+        }
+        let db = self.db();
+        db.execute(
+            "INSERT INTO artifact_versions(artifact_id, saved_at, content) VALUES (?1, ?2, ?3)",
+            params![id, artifact.updated_at.to_rfc3339(), artifact.content],
+        )?;
+        db.execute(
+            "DELETE FROM artifact_versions WHERE artifact_id = ?1 AND rowid NOT IN
+             (SELECT rowid FROM artifact_versions WHERE artifact_id = ?1 ORDER BY rowid DESC LIMIT ?2)",
+            params![id, KEPT],
+        )?;
+        Ok(())
+    }
+
+    /// De la más reciente a la más antigua.
+    pub fn versions(&self, artifact_id: &str) -> Result<Vec<ArtifactVersion>> {
+        self.all(
+            "SELECT json_object('saved_at', saved_at, 'content', content) AS json FROM artifact_versions
+             WHERE artifact_id = ?1 ORDER BY rowid DESC",
+            [artifact_id],
+        )
     }
 
     pub fn delete_artifact(&self, id: &str) -> Result<()> {

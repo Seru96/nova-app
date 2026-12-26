@@ -3,6 +3,7 @@ import type { DocumentFormat } from "./documents";
 import type {
   AnswerMode,
   Artifact,
+  ArtifactVersion,
   AppInfo,
   ChatMessage,
   ClientMessage,
@@ -46,6 +47,10 @@ export const api = {
   setEditing: (editing: boolean) => invoke<void>("set_editing", { editing }),
   updateWord: (id: string, base: string, base64: string, copy: boolean) =>
     request<Artifact>("PUT", `artifacts/${id}/file`, { base, base64, copy }),
+  /** `base` es el `updated_at` de lo que se abrió. Con `replace`, se guarda aunque haya cambiado. */
+  updateText: (id: string, base: string, content: string, replace: boolean) =>
+    request<Artifact>("PUT", `artifacts/${id}/text`, { base, content, replace }),
+  textVersions: (id: string) => request<ArtifactVersion[]>("GET", `artifacts/${id}/versions`),
   // Este dispositivo
   appInfo: () => invoke<AppInfo>("app_info"),
   connectionState: () => invoke<ConnectionState>("connection_state"),

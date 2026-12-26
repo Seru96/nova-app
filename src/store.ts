@@ -33,6 +33,11 @@ export function mayEdit(protocol: number, deviceOnly: boolean) {
   return protocol >= 5 && !deviceOnly;
 }
 
+/** Los textos y programas se editan aparte de los Word, desde un ordenador más nuevo. */
+export function mayEditText(protocol: number, deviceOnly: boolean) {
+  return protocol >= 8 && !deviceOnly;
+}
+
 interface Store {
   leaveEditor: null | ((next: () => void) => void);
   navigate: (next: () => void) => void;

@@ -11,7 +11,8 @@ import { useStore } from "../store";
 import { SaveMenu, SheetView } from "./Documents";
 import { Markdown } from "./Markdown";
 import { CopyButton, Grabber, IconButton } from "./ui";
-import { useWordEdit } from "./useWordEdit";
+import { TextEditor } from "./TextEditor";
+import { useArtifactEdit } from "./useArtifactEdit";
 
 const WordView = lazy(() => import("./WordView"));
 const PdfView = lazy(() => import("./PdfView"));
@@ -125,9 +126,10 @@ export function ArtifactPanel({ artifact, writing, large, onLarge }: {
   const [source, setSource] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const edit = useWordEdit(artifact);
+  const edit = useArtifactEdit(artifact);
+  const writingText = edit.text && edit.editing;
   const drag = useSheetDrag(() => openArtifact(null));
-  const viewer = edit.props.editing ? "docx" : viewerOf(artifact, writing);
+  const viewer = edit.editing && !edit.text ? "docx" : viewerOf(artifact, writing);
   const image = imageSource(artifact);
   const file = isFile(artifact.kind);
   const pages = useMemo(() => (artifact.kind === "sheet" ? sheetPages(artifact.content) : []), [artifact.kind, artifact.content]);
@@ -168,22 +170,22 @@ export function ArtifactPanel({ artifact, writing, large, onLarge }: {
     <section aria-label={artifact.title} className="flex h-full min-w-0 flex-col bg-card">
       <header {...drag} className="relative flex touch-none items-center justify-between gap-1 border-b border-line px-2 pt-3 pb-2 lg:min-h-15 lg:touch-auto lg:py-2 lg:pl-5">
         <Grabber />
-        <div className={edit.props.editing ? "mr-auto hidden min-w-0 sm:block" : "mr-auto min-w-0"}>
+        <div className={edit.editing ? "mr-auto hidden min-w-0 sm:block" : "mr-auto min-w-0"}>
           <h2 title={artifact.path} className="truncate text-sm font-semibold">{artifact.title}</h2>
           <p className="text-xs text-soft">
             {writing ? "Escribiendo…" : kindName(artifact)}
           </p>
         </div>
-        {viewer === "docx" && !edit.broken && edit.controls}
-        {visual && !writing && (
+        {(edit.text ? !writing || edit.editing : viewer === "docx" && !edit.broken) && edit.controls}
+        {visual && !writing && !writingText && (
           <button type="button" onClick={() => setSource(!source)} className="min-h-10 rounded-lg px-3 text-sm text-soft hover:bg-hover hover:text-ink">
             {source ? "Ver resultado" : "Ver código"}
           </button>
         )}
         {artifact.kind !== "image" && (
-          <CopyButton label="Copiar" text={() => (pages[page] ? sheetText(pages[page]) : artifact.content)} />
+          <CopyButton label="Copiar" text={() => edit.draft() ?? (pages[page] ? sheetText(pages[page]) : artifact.content)} />
         )}
-        {opens && local && !writing && !edit.props.editing && (
+        {opens && local && !writing && !edit.editing && (
           <IconButton label="Abrir en su aplicación" onClick={() => void attempt(() => api.openDocument(artifact.id))}>
             <ExternalLink size={18} />
           </IconButton>
@@ -212,7 +214,9 @@ export function ArtifactPanel({ artifact, writing, large, onLarge }: {
         }}
         className="min-h-0 flex-1 overflow-auto"
       >
-        {shown === "docx" || shown === "pdf" ? (
+        {writingText ? (
+          <TextEditor {...edit.textProps} prose={viewer === "text"} large={large} />
+        ) : shown === "docx" || shown === "pdf" ? (
           edit.broken ? (
             <div className="mx-auto max-w-2xl px-5 py-6">
               <p className="mb-4 text-sm text-soft">

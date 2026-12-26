@@ -154,6 +154,18 @@ impl Parts<'_> {
     }
 }
 
+/// `bundle` sin leer nada delicado ni los datos de la propia Nova.
+pub fn own_bundle(page: &Path, html: &str, workspace: &Path, data_dir: &Path) -> Option<String> {
+    let real = |path: &Path| crate::tools::clean_path(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+    let (workspace, data) = (real(workspace), real(data_dir));
+    let root = if page.starts_with(&workspace) { &workspace } else { page.parent()? };
+    bundle(page, html, root, &|part| {
+        let part = crate::tools::clean_path(part);
+        let in_workspace = workspace != data && workspace.starts_with(&data) && part.starts_with(&workspace);
+        !crate::tools::is_sensitive(&part) && (in_workspace || !part.starts_with(&data))
+    })
+}
+
 /// La página con sus estilos, programas e imágenes dentro, o `None` si no usa
 /// ningún archivo suyo. Solo se leen archivos de `root` que `allowed` admita.
 pub fn bundle(page: &Path, html: &str, root: &Path, allowed: &dyn Fn(&Path) -> bool) -> Option<String> {

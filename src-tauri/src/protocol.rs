@@ -8,8 +8,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// 2: los mensajes del chat admiten imágenes. 3: también archivos. 4: el modelo se
-/// elige desde el chat (`models/choices`).
-pub const PROTOCOL_VERSION: u32 = 7;
+/// elige desde el chat (`models/choices`). 8: los textos y programas se editan
+/// (`artifacts/{id}/text`).
+pub const PROTOCOL_VERSION: u32 = 8;
 pub const DEFAULT_PORT: u16 = 8787;
 
 pub fn new_id() -> String {
@@ -307,6 +308,13 @@ pub struct Artifact {
     #[serde(default)]
     pub from_photo: bool,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Cómo estaba un texto antes de cambiarlo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactVersion {
+    pub saved_at: DateTime<Utc>,
+    pub content: String,
 }
 
 impl Artifact {
