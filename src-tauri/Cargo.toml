@@ -70,6 +70,7 @@ pdf-extract = "0.12"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Documentos de Word, Excel y PDF. IronCalc calcula las fórmulas sin tener Excel.
 quick-xml = "0.42"
+percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 rust_xlsxwriter = "0.107"
 krilla = { version = "0.8", default-features = false }
