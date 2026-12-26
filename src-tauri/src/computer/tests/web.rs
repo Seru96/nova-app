@@ -224,7 +224,7 @@ async fn signing_in_always_asks() {
 async fn checkout_steps_ask_but_are_not_the_end() {
     let t = Trial::new(ComputerMode::Live, false, "https://tienda.example/checkout/entrega");
     let page = t.step(json!({"action":"look"})).await.unwrap();
-    assert!(!page.contains("donde se paga") && !t.control.at_payment("r"), "{page}");
+    assert!(page.starts_with("Esta aún no es la página donde se paga") && !t.control.at_payment("r"), "{page}");
     assert!(t.step(json!({"action":"click","element":4})).await.is_err());
     assert!(t.judge.asked.lock().unwrap()[0].contains("paso de la compra"));
     assert!(t.log().is_empty());
