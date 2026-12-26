@@ -15,10 +15,12 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-/// El ID de la aplicación de Nova en GitHub. Es público. Sin él, se conecta con una clave.
-const CLIENT_ID: Option<&str> = None;
+/// El ID de la aplicación de Nova en GitHub. Es público y lo comparten todos.
+const CLIENT_ID: Option<&str> = Some("Ov23lioFKQg8Advjhc4f");
 const SCOPES: &str = "repo workflow";
 const MAX_DOWNLOAD: usize = 100_000_000;
+/// Se renueva con tiempo de sobra para la acción más larga: esperar comprobaciones.
+pub const MARGIN: i64 = 30 * 60;
 /// Lo que se espera a que acaben las comprobaciones.
 const CHECKS_WAIT: Duration = Duration::from_secs(12 * 60);
 
@@ -129,6 +131,14 @@ pub struct Started {
     interval: u64,
 }
 
+/// Un permiso. Si la aplicación de GitHub lo hace caducar, trae con qué renovarlo.
+#[derive(Debug, Default, Deserialize)]
+pub struct Granted {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<i64>,
+}
+
 async fn form(http: &reqwest::Client, url: &str, fields: &[(&str, &str)]) -> Result<Value> {
     let response = http.post(url).header(ACCEPT, "application/json").form(fields).send().await;
     let response = response.map_err(|error| anyhow::anyhow!("no se pudo conectar con GitHub: {}", error.without_url()))?;
@@ -150,7 +160,7 @@ pub async fn start_login(http: &reqwest::Client, places: &Places) -> Result<Star
     Ok(started)
 }
 
-pub async fn finish_login(http: &reqwest::Client, places: &Places, started: Started) -> Result<String> {
+pub async fn finish_login(http: &reqwest::Client, places: &Places, started: Started) -> Result<Granted> {
     let client = places.client_id.as_deref().unwrap_or_default();
     let mut pause = started.interval;
     let end = Instant::now() + Duration::from_secs(started.expires_in);
@@ -163,8 +173,8 @@ pub async fn finish_login(http: &reqwest::Client, places: &Places, started: Star
         ];
         // Un corte de red mientras el usuario escribe el código no lo echa a perder.
         let Ok(reply) = form(http, &format!("{}/login/oauth/access_token", places.web), &fields).await else { continue };
-        if let Some(token) = reply["access_token"].as_str() {
-            return Ok(token.into());
+        if reply["access_token"].is_string() {
+            return serde_json::from_value(reply).context("respuesta inesperada de GitHub");
         }
         match reply["error"].as_str() {
             Some("authorization_pending") => {}
@@ -175,6 +185,19 @@ pub async fn finish_login(http: &reqwest::Client, places: &Places, started: Star
         }
     }
     bail!("El código ha caducado. Pulsa Conectar otra vez.")
+}
+
+/// Renueva el permiso. Los que se dieron con un código no necesitan el secreto.
+pub async fn refresh(http: &reqwest::Client, places: &Places, token: &str) -> Result<Granted> {
+    let client = places.client_id.as_deref().unwrap_or_default();
+    let fields = [("client_id", client), ("grant_type", "refresh_token"), ("refresh_token", token)];
+    let reply = form(http, &format!("{}/login/oauth/access_token", places.web), &fields).await?;
+    // GitHub da los errores con un 200. Ninguno se arregla repitiendo.
+    if let Some(error) = reply["error"].as_str() {
+        tracing::warn!(error, "GitHub no renueva el permiso");
+        return Err(NeedsLogin(String::new()).into());
+    }
+    serde_json::from_value(reply).context("respuesta inesperada de GitHub")
 }
 
 // -------------------------------------------------------------------- API ---

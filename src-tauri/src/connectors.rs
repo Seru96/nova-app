@@ -430,7 +430,7 @@ impl Connectors {
             if key.is_empty() {
                 self.github_code().await?;
             } else {
-                self.finish_github(key).await?;
+                self.finish_github(github::Granted { access_token: key.into(), ..Default::default() }).await?;
             }
             return Ok(None);
         }
@@ -540,16 +540,18 @@ impl Connectors {
         let (code, url) = (started.user_code.clone(), started.verification_uri.clone());
         let this = Arc::clone(self);
         self.wait(GITHUB, Some(code), &url, async move {
-            let token = github::finish_login(&this.http, &this.github, started).await?;
-            this.finish_github(&token).await
+            let granted = github::finish_login(&this.http, &this.github, started).await?;
+            this.finish_github(granted).await
         });
         Ok(())
     }
 
-    async fn finish_github(&self, token: &str) -> Result<()> {
-        let github = GitHub::new(self.github.api.clone(), token)?;
+    async fn finish_github(&self, granted: github::Granted) -> Result<()> {
+        let github = GitHub::new(self.github.api.clone(), &granted.access_token)?;
         let account = github.login().await?;
-        self.finish(GITHUB, Some(Keys { access: token.into(), ..Default::default() }), None, Vec::new())?;
+        let expires = granted.expires_in.map(|seconds| Utc::now().timestamp() + seconds);
+        let keys = Keys { access: granted.access_token, refresh: granted.refresh_token, expires, client_secret: None };
+        self.finish(GITHUB, Some(keys), None, Vec::new())?;
         self.edit(GITHUB, |saved| saved.account = account)
     }
 
@@ -666,9 +668,33 @@ impl Connectors {
         }
     }
 
-    pub fn github(&self) -> Result<GitHub> {
+    /// GitHub con un permiso que dura lo que la acción más larga.
+    pub async fn github(&self) -> Result<GitHub> {
+        let outcome = self.github_token().await;
+        if outcome.is_err() {
+            self.note_problem(GITHUB, &outcome);
+        }
+        GitHub::new(self.github.api.clone(), &outcome?)
+    }
+
+    async fn github_token(&self) -> Result<String> {
+        let _turn = self.renewing.lock().await;
         let keys = self.keys(GITHUB)?.context("GitHub no está conectado. Se conecta en Ajustes › Conectores.")?;
-        GitHub::new(self.github.api.clone(), &keys.access)
+        let now = Utc::now().timestamp();
+        let Some(expires) = keys.expires.filter(|at| at - github::MARGIN < now) else { return Ok(keys.access) };
+        let Some(refresh) = &keys.refresh else {
+            return if expires > now { Ok(keys.access) } else { Err(NeedsLogin(String::new()).into()) };
+        };
+        let granted = github::refresh(&self.http, &self.github, refresh).await?;
+        // El de antes ya no vale: se guarda el nuevo antes de usarlo.
+        let keys = Keys {
+            access: granted.access_token,
+            refresh: granted.refresh_token.or(keys.refresh),
+            expires: granted.expires_in.map(|seconds| now + seconds),
+            client_secret: None,
+        };
+        self.secrets.set(&secret_name(GITHUB), &serde_json::to_string(&keys)?)?;
+        Ok(keys.access)
     }
 
     /// Lo que vale ahora para una acción. Si el conector ya no está, no se puede usar.

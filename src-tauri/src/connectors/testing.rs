@@ -34,6 +34,9 @@ pub struct FakeGitHub {
     /// Veces que falta por preguntar antes de dar el permiso.
     pub pending: Mutex<u32>,
     pub base: Mutex<String>,
+    /// Lo que duran los permisos, si caducan.
+    pub expires: Mutex<Option<u32>>,
+    pub renewed: Mutex<u32>,
 }
 
 pub async fn serve(app: axum::Router) -> String {
@@ -247,7 +250,20 @@ async fn answer(State(fake): State<Arc<FakeGitHub>>, method: Method, uri: Uri, h
                 *pending -= 1;
                 return json_reply(200, json!({ "error": "authorization_pending" }));
             }
-            json_reply(200, json!({ "access_token": TOKEN, "token_type": "bearer" }))
+            let form: BTreeMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
+            assert!(!form.contains_key("client_secret"));
+            let Some(expires) = *fake.expires.lock().unwrap() else {
+                return json_reply(200, json!({ "access_token": TOKEN, "token_type": "bearer" }));
+            };
+            let mut next = "r1";
+            if form["grant_type"] == "refresh_token" {
+                if form["refresh_token"] != "r1" {
+                    return json_reply(200, json!({ "error": "bad_refresh_token" }));
+                }
+                *fake.renewed.lock().unwrap() += 1;
+                next = "r2";
+            }
+            json_reply(200, json!({ "access_token": TOKEN, "refresh_token": next, "expires_in": expires, "token_type": "bearer" }))
         }
         path => {
             let allowed = headers.get("authorization").is_some_and(|given| given == &format!("Bearer {TOKEN}"));

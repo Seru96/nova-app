@@ -109,10 +109,34 @@ async fn github_connects_with_a_code_and_the_key_stays_in_the_keychain() {
 
     // Al volver a abrir Nova sigue conectado.
     let again = Connectors::with(folder.path(), secrets, places).unwrap();
-    assert!(again.github().unwrap().login().await.is_ok() && again.is_order("Sube esto a GitHub"));
+    assert!(again.github().await.unwrap().login().await.is_ok() && again.is_order("Sube esto a GitHub"));
     assert!(!again.is_order("¿Cómo se crea un repositorio en GitHub?"));
     again.remove(GITHUB).unwrap();
-    assert!(again.github().is_err() && again.tools(&[]).is_empty());
+    assert!(again.github().await.is_err() && again.tools(&[]).is_empty());
+}
+
+#[tokio::test]
+async fn a_github_permission_that_expires_is_renewed_without_a_secret() {
+    let (fake, places) = FakeGitHub::start().await;
+    // Caduca antes de lo que puede durar una acción: se renueva al usarlo.
+    *fake.expires.lock().unwrap() = Some(60);
+    let folder = tempfile::tempdir().unwrap();
+    let connectors = Arc::new(Connectors::with(folder.path(), Arc::new(Secrets::in_memory()), places).unwrap());
+    connectors.connect(GITHUB, Credentials::default()).await.unwrap();
+    until(&connectors, GITHUB, |shown| shown.connected && shown.waiting.is_none()).await;
+    *fake.expires.lock().unwrap() = Some(28_800);
+    assert_eq!(connectors.github().await.unwrap().login().await.unwrap(), "sergio");
+    assert_eq!(connectors.keys(GITHUB).unwrap().unwrap().refresh.as_deref(), Some("r2"));
+    connectors.github().await.unwrap();
+    assert_eq!(*fake.renewed.lock().unwrap(), 1, "con ocho horas por delante no se renueva otra vez");
+
+    // Si ya no se puede renovar, se pide conectar de nuevo.
+    let mut keys = connectors.keys(GITHUB).unwrap().unwrap();
+    (keys.expires, keys.refresh) = (Some(0), Some("retirado".into()));
+    connectors.secrets.set(&secret_name(GITHUB), &serde_json::to_string(&keys).unwrap()).unwrap();
+    let error = connectors.github().await.err().unwrap().to_string();
+    assert!(error.contains("volver a conectarlo"), "{error}");
+    assert!(until(&connectors, GITHUB, |_| true).await.problem.contains("caducado"));
 }
 
 #[tokio::test]
@@ -121,7 +145,7 @@ async fn a_bad_key_is_not_saved() {
     let folder = tempfile::tempdir().unwrap();
     let connectors = Arc::new(Connectors::with(folder.path(), Arc::new(Secrets::in_memory()), places).unwrap());
     assert!(connectors.connect(GITHUB, Credentials { key: "otra".into(), ..Default::default() }).await.is_err());
-    assert!(connectors.github().is_err() && connectors.tools(&[]).is_empty());
+    assert!(connectors.github().await.is_err() && connectors.tools(&[]).is_empty());
 }
 
 #[tokio::test]

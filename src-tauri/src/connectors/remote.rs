@@ -27,7 +27,7 @@ const MAX_TOOLS: usize = 200;
 
 /// El servidor pide iniciar sesión. Lleva su cabecera `WWW-Authenticate`.
 #[derive(Debug, thiserror::Error)]
-#[error("Hay que volver a conectarlo en Ajustes › Conectores.")]
+#[error("El permiso ya no vale. Hay que volver a conectarlo en Ajustes › Conectores.")]
 pub struct NeedsLogin(pub String);
 
 #[derive(Debug, Clone, PartialEq)]

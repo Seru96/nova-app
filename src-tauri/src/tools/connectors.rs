@@ -34,7 +34,7 @@ impl ToolContext<'_> {
                     if tool.connector != GITHUB {
                         return self.brain.connectors.call(tool, args).await;
                     }
-                    let outcome = self.brain.connectors.github()?.run(&tool.visible, args, self.cancel).await;
+                    let outcome = self.brain.connectors.github().await?.run(&tool.visible, args, self.cancel).await;
                     self.brain.connectors.note_problem(GITHUB, &outcome);
                     outcome
                 }
@@ -101,7 +101,7 @@ impl ToolContext<'_> {
         let scan = tokio::task::spawn_blocking(move || folders::scan(&root)).await??;
         let kept = scan.kept.clone();
         let outcome = async {
-            let github = connectors.github()?;
+            let github = connectors.github().await?;
             let repo = github.full_name(&repo).await?;
             let plan = github.plan(&repo, args["private"].as_bool().unwrap_or(true), link.as_ref(), scan).await?;
             anyhow::Ok((github, plan))
@@ -128,7 +128,7 @@ impl ToolContext<'_> {
 
     async fn bring_repo(&self, tool: &ConnectorTool, args: &Value) -> Result<String> {
         let connectors = &self.brain.connectors;
-        let github = connectors.github()?;
+        let github = connectors.github().await?;
         let repo = github.full_name(&text_arg(args, "repo")?).await?;
         self.permit(tool, &format!("¿Descargo {repo}?"), &readable(args), false).await?;
         let reference = args["ref"].as_str().map(str::trim).filter(|name| !name.is_empty());
