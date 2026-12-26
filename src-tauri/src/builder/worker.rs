@@ -3,7 +3,7 @@
 
 use super::app::App;
 use super::checks::{self, Checked};
-use super::versions;
+use super::{versions, BASE_STYLE};
 use crate::agent_loop::{actions_grammar, append_user, compact, one_line, parse_decision, text_arg, Decision, NodeHandle, MAX_STEP_TOKENS};
 use crate::chat::estimate_tokens;
 use crate::model_engine::{too_long, CutShort, EngineMessage, GenerateRequest, ModelEngine, OutputFormat, CANCELLED};
@@ -77,7 +77,8 @@ fn files(app: &App, wanted: &[String], mut room: usize) -> String {
     for (name, path) in own.into_iter().chain(rest) {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let size = estimate_tokens(&text) + 20;
-        if size > room {
+        // La guía ya cuenta qué trae.
+        if size > room || name == BASE_STYLE && !wanted.contains(name) {
             left.push(name.as_str());
             continue;
         }

@@ -2,7 +2,7 @@
 name: app-web
 description: App o página web con HTML, CSS y JavaScript, sin instalar nada. Lo mejor para casi todo lo que se ve en pantalla, también en el iPhone.
 ---
-Archivos, todos en la carpeta de la app: `index.html`, `estilo.css`, `app.js` y `pruebas.js`. El CSS y el JavaScript van en sus archivos, nunca dentro de `index.html`. Un estilo sencillo de unas 80 líneas basta. Con más de 250 líneas, parte `app.js` en varios archivos.
+Archivos, todos en la carpeta de la app: `index.html`, `app.js` y `pruebas.js`. El CSS y el JavaScript van en sus archivos, nunca dentro de `index.html`. Con más de 250 líneas, parte `app.js` en varios archivos.
 
 Reglas:
 - Tiene que abrirse con doble clic y sin internet. Nada de CDN, bibliotecas ni letras de fuera.
@@ -16,7 +16,8 @@ Reglas:
 - Lo que se repite en cada elemento de una lista (texto, botón de borrar) lleva `class`, nunca `id`, y sus eventos se ponen al crearlo en `pintar()`.
 - El aviso de lista vacía va fuera de la lista, con su propio `id`: así contar los elementos es fiable.
 - Un estado, como «hecha», es una clase del elemento. Las pruebas miran la clase con `count("#lista li.hecha")`, no el texto.
-- Diseño cuidado: colores en variables de `:root`, espacios regulares, letra del sistema, botones de 44 px de alto, y que quepa en 390 px de ancho. Di algo útil cuando la lista está vacía.
+- El estilo ya está hecho en `base.css`, que está en la carpeta: cárgalo con `<link rel="stylesheet" href="base.css">` y no lo escribas otra vez. Da forma a `header`, `main`, `form`, `input`, `button`, `ul`, `li` y `table`. En una lista, el texto va en un `<span>` y ocupa lo que queda. Clases listas: `.hecha` en un `li` lo tacha, `button.suave`, `button.peligro` para borrar, `.fila`, `.tarjeta`, `.aviso` para la lista vacía, `.error` y `.oculto`.
+- Crea `estilo.css`, corto y cargado después, solo si la app necesita algo más o el usuario pide otro aspecto. Colores de `base.css`: `--fondo`, `--tarjeta`, `--texto`, `--suave`, `--borde`, `--acento` y `--peligro`. Todo tiene que caber en 390 px de ancho.
 
 `pruebas.js` no se carga en `index.html`. Nova lo ejecuta aparte: abre la página de nuevo y sin datos en cada prueba, y la usa como una persona. Solo puedes usar esto, que ya existe (no lo definas tú):
 - `test("nombre", async () => { … })`

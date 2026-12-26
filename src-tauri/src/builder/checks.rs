@@ -2,7 +2,7 @@
 //! que la página funciona. Lo decide lo que hay en la carpeta, no el modelo.
 
 use super::page::TESTS;
-use super::versions;
+use super::{versions, BASE_STYLE};
 use crate::shell;
 use crate::tools::{clip, ToolContext};
 use anyhow::Result;
@@ -117,6 +117,10 @@ fn page_problems(root: &Path, name: &str, html: &str) -> Vec<String> {
     let mut found = Vec::new();
     if SCRIPT.captures_iter(html).any(|tag| MODULE.is_match(&tag[1])) {
         found.push(format!("{name}: quita type=\"module\". Al abrir el archivo con doble clic no funciona. Usa programas normales."));
+    }
+    let styled = html.contains("<style") || html.contains("stylesheet");
+    if name == "index.html" && !styled && root.join(BASE_STYLE).exists() {
+        found.push(format!("{name}: no carga ningún estilo. Pon en <head>: <link rel=\"stylesheet\" href=\"{BASE_STYLE}\">"));
     }
     for tag in ADDRESS.captures_iter(html) {
         let (kind, address) = (tag[1].to_lowercase(), tag[2].trim());
@@ -331,6 +335,9 @@ mod tests {
         let html = r##"<link href="https://cdn.x/a.css"><script type="module" src="app.js"></script><img src="no.png"><a href="#x"><link href="data:,">"##;
         let found = page_problems(folder.path(), "index.html", html);
         assert_eq!(found.len(), 3, "{found:?}");
+        std::fs::write(folder.path().join(BASE_STYLE), "").unwrap();
+        assert!(page_problems(folder.path(), "index.html", "<p>")[0].contains("no carga ningún estilo"));
+        assert!(page_problems(folder.path(), "index.html", "<link rel=\"stylesheet\" href=\"base.css\">").is_empty());
     }
 
     #[test]

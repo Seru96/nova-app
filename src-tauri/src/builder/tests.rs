@@ -4,7 +4,7 @@ use crate::protocol::{AgentStatus, ChatMessage, ChatMode, InterventionAnswer};
 use serde_json::json;
 
 const PLAN: &str = r#"{"name":"Mis tareas","summary":"Una lista de tareas.","skills":["app-web"],"features":["Añadir tareas"],"decisions":["Las tareas se guardan en localStorage con la clave tareas"],"tasks":[{"title":"Lista","detail":"Añadir y ver tareas","files":["index.html","app.js","pruebas.js"]}]}"#;
-const PAGE: &str = r#"<!doctype html><html lang="es"><body><ul id="lista"></ul><script src="app.js"></script></body></html>"#;
+const PAGE: &str = r#"<!doctype html><html lang="es"><head><link rel="stylesheet" href="base.css"></head><body><ul id="lista"></ul><script src="app.js"></script></body></html>"#;
 const NOTHING_MISSING: &str = r#"{"tasks":[]}"#;
 
 fn step(action: &str, args: Value) -> String {
@@ -98,6 +98,8 @@ async fn what_never_works_is_undone_split_and_told() {
     assert_eq!(std::fs::read_to_string(app.root.join("app.js")).unwrap().trim(), "const a = 1;");
     assert!(sent(&test).iter().any(|text| text.contains("YA SE HA INTENTADO") && text.contains("ROTO")));
     assert!(sent(&test).iter().any(|text| text.contains("Nova ha probado la app")));
+
+    assert!(app.root.join("base.css").exists());
 
     // «Sigue» retoma lo pendiente sin planificar otra vez.
     let more = [write("app.js", "const a = 2;"), finish(), NOTHING_MISSING.to_string()];

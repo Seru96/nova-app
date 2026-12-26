@@ -36,6 +36,8 @@ const MAX_JOBS: usize = 10;
 const MAX_ATTEMPTS: usize = 3;
 const MAX_REVIEWS: usize = 2;
 const MAX_SKILLS: usize = 3;
+/// El estilo con el que empieza cada página. Un modelo local tarda minutos en escribir uno.
+const BASE_STYLE: &str = "base.css";
 const REQUESTS_KEPT: usize = 30;
 
 /// Dónde y para quién se hace la app.
@@ -286,7 +288,7 @@ impl Builder<'_> {
              - features: lo que tiene que poder hacer el usuario, en frases que se puedan comprobar. Incluye todo lo que ha \
              pedido y lo imprescindible para que sirva, nada más.\n\
              - decisions: lo que todas las tareas comparten: qué datos se guardan y con qué forma exacta, los nombres de las \
-             funciones y los id de los elementos principales, y el estilo.\n\
+             funciones y los id de los elementos principales.\n\
              - tasks: en orden, y entre todas hacen todo lo de «features». Cada una es pequeña, deja la app funcionando e incluye sus pruebas. En «detail» di qué se \
              hace y cómo se sabe que está bien. En «files», los archivos que toca, con ruta relativa. No hagas tareas solo para \
              preparar, documentar o probar.\n\
@@ -327,6 +329,9 @@ impl Builder<'_> {
             root,
             ..Default::default()
         };
+        if app.skills.iter().any(|skill| skill == "app-web") {
+            std::fs::write(app.root.join(BASE_STYLE), include_str!("builder/base.css"))?;
+        }
         for decision in &plan.decisions {
             app.decide(decision)?;
         }
