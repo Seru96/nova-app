@@ -31,7 +31,7 @@ function svg({ stroke, scale }, { colors = LIGHT, tile } = {}) {
   const [x, y] = logo.center;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${background}` +
-    `<path transform="translate(512 512) scale(${scale}) translate(${-x} ${-y})" d="${logo.path}" fill="none" stroke="${colors.ink}" stroke-width="${stroke}" stroke-miterlimit="10"/></svg>\n`
+    `<path transform="translate(512 512) scale(${scale}) translate(${-x} ${-y})" d="${logo.path}" fill="none" stroke="${colors.ink}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>\n`
   );
 }
 

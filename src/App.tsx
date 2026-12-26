@@ -1,17 +1,20 @@
 import { Computers } from "./components/Computers";
-import { Menu, X } from "./components/icons";
-import { useEffect, useState } from "react";
+import { Menu, PanelRight, X } from "./components/icons";
+import { useEffect, useRef, useState } from "react";
 import { ArtifactPanel } from "./components/Artifact";
-import { ProjectPanel, ProjectTabs, Projects, ProjectHeader } from "./components/Projects";
+import { ModelPicker } from "./components/ModelPicker";
+import { ProjectPanel, Projects, ProjectHeader } from "./components/Projects";
 import { Chat } from "./components/Chat";
 import { Pairing } from "./components/Pairing";
 import { PairRequest } from "./components/PairingCode";
 import { Proactive } from "./components/Proactive";
 import { DeviceSettings, SettingsView } from "./components/SettingsView";
-import { Sidebar } from "./components/Sidebar";
-import { IconButton } from "./components/ui";
+import { Rail, Sidebar } from "./components/Sidebar";
+import { Grabber, IconButton } from "./components/ui";
 import { answerer } from "./lib/device";
-import { mainChat } from "./lib/projects";
+import type { Project } from "./lib/protocol";
+import { remember, remembered } from "./lib/remember";
+import { useSheetDrag } from "./lib/sheet";
 import { useWide } from "./lib/wide";
 import { errorText, useStore } from "./store";
 
@@ -78,43 +81,104 @@ function Workspace() {
   const projectId = useStore((s) => s.projectId);
   const artifact = useStore((state) => (state.artifactId ? state.brain.artifacts[state.artifactId] : undefined));
   const writing = useStore((state) => state.artifactId !== null && state.brain.writing.includes(state.artifactId));
+  const openArtifact = useStore((s) => s.openArtifact);
+  const rightPanel = useStore((s) => s.rightPanel);
+  const showRightPanel = useStore((s) => s.showRightPanel);
+  const showThreads = useStore((s) => s.showProjectPanel);
   const [menu, setMenu] = useState(false);
-  const split = view === "chat" && artifact;
+  const [sidebar, setSidebar] = useState(() => remembered("nova-left-panel", false));
+  const [searching, setSearching] = useState(false);
+  const [large, setLarge] = useState(false);
   const wide = useWide();
-  const project = useStore((s) => {
-    const inMain = s.view === "chat" && s.conversationId !== null && mainChat(s.brain, s.projectId)?.id === s.conversationId;
-    return inMain ? s.brain.projects.find((p) => p.id === s.projectId) : undefined;
-  });
-  const covered = useStore((s) => s.projectPanel) && project !== undefined && !wide;
+  const open = view === "chat" ? artifact : undefined;
+  const project = useStore((s) => (s.view === "chat" ? s.brain.projects.find((p) => p.id === s.projectId) : undefined));
+  const threads = useStore((s) => s.projectPanel) && project !== undefined && !wide;
+  const enlarged = large && wide && open !== undefined;
+  // Con algo encima, lo de detrás no recibe el teclado ni el lector de pantalla.
+  const covered = enlarged || (!wide && (threads || open !== undefined));
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+
+  const toggleSidebar = (next: boolean, search = false) => {
+    remember("nova-left-panel", next);
+    setSidebar(next);
+    setSearching(search);
+  };
 
   useEffect(() => {
-    if (!menu) return;
-    const close = (event: KeyboardEvent) => event.key === "Escape" && setMenu(false);
+    if (!open) setLarge(false);
+  }, [open]);
+
+  useEffect(() => {
+    if (!menu && !covered) return;
+    const close = (event: KeyboardEvent) => {
+      // En un campo o en una pregunta, Escape es suyo.
+      const target = event.target as HTMLElement;
+      if (event.key !== "Escape" || event.defaultPrevented || target.isContentEditable || target.closest("dialog, input, textarea")) return;
+      if (menu) setMenu(false);
+      else if (enlarged) setLarge(false);
+      else if (threads) showThreads(false);
+      else openArtifact(null);
+    };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [menu]);
+  }, [menu, covered, enlarged, threads, showThreads, openArtifact]);
 
   return (
-    <div className="flex h-full">
-      <div className="hidden w-64 shrink-0 md:block">
-        <Sidebar onNavigate={() => {}} />
+    <div
+      className="flex h-full"
+      onTouchStart={({ touches }) => {
+        const touch = touches[0]!;
+        swipe.current = touches.length === 1 && !covered && (menu || touch.clientX < 28) ? { x: touch.clientX, y: touch.clientY } : null;
+      }}
+      onTouchEnd={({ changedTouches }) => {
+        const start = swipe.current;
+        swipe.current = null;
+        if (!start || window.matchMedia("(min-width: 768px)").matches) return;
+        const across = changedTouches[0]!.clientX - start.x;
+        if (Math.abs(across) < 56 || Math.abs(changedTouches[0]!.clientY - start.y) > Math.abs(across)) return;
+        setMenu(across > 0);
+      }}
+    >
+      <div inert={covered} className="hidden shrink-0 md:block">
+        {sidebar ? (
+          <div className="h-full w-68">
+            <Sidebar searching={searching} onNavigate={() => {}} onClose={() => toggleSidebar(false)} />
+          </div>
+        ) : (
+          <Rail onOpen={(search) => toggleSidebar(true, search)} />
+        )}
       </div>
       {menu && (
         <div className="fixed inset-0 z-30 md:hidden">
-          <button type="button" aria-label="Cerrar el menú" className="absolute inset-0 bg-black/40" onClick={() => setMenu(false)} />
-          <div className="relative h-full w-72 max-w-[85vw]">
-            <Sidebar onNavigate={() => setMenu(false)} />
+          <button type="button" aria-label="Cerrar el menú" className="shade absolute inset-0 bg-black/40" onClick={() => setMenu(false)} />
+          <div className="drawer relative h-full w-76 max-w-[86vw]">
+            <Sidebar onNavigate={() => setMenu(false)} onClose={() => setMenu(false)} />
           </div>
         </div>
       )}
 
-      <div className="safe-top flex min-w-0 flex-1 flex-col">
-        <header className={`flex min-h-12 items-center gap-1 architrave relative z-10 px-2 md:px-5 ${view === "chat" ? "" : "md:hidden"}`}>
+      <div inert={covered} className="safe-top flex min-w-0 flex-1 flex-col">
+        <header className={`relative z-10 flex min-h-15 items-center gap-1 px-2 md:px-3 ${view === "chat" ? "" : "md:hidden"}`}>
           <IconButton label={pending ? "Abrir el menú, hay avisos pendientes" : "Abrir el menú"} className="relative min-h-11 min-w-11 md:hidden" onClick={() => setMenu(true)}>
-            <Menu size={20} />
-            {pending && <span className="absolute top-1 right-1 size-2 rounded-full bg-fill" />}
+            <Menu size={22} />
+            {pending && <span className="absolute top-2.5 right-2 size-2.5 rounded-full bg-fill ring-2 ring-page" />}
           </IconButton>
-          {view === "chat" ? <ProjectHeader /> : (
+          {view === "chat" ? (
+            <>
+              <ModelPicker />
+              <ProjectHeader />
+              {(wide ? project || open : project) && (
+                <IconButton
+                  label={wide ? (rightPanel ? "Plegar el panel derecho" : "Abrir el panel derecho") : "Ver los hilos del proyecto"}
+                  aria-expanded={wide ? rightPanel : threads}
+                  className="min-h-11 min-w-11"
+                  onClick={() => (wide ? showRightPanel(!rightPanel) : showThreads(true))}
+                >
+                  <PanelRight size={22} />
+                </IconButton>
+              )}
+            </>
+          ) : (
             <p className="truncate font-serif text-lg">
               {view === "settings" ? "Ajustes" : view === "proactive" ? "Centro Proactivo" : "Proyectos"}
             </p>
@@ -134,20 +198,9 @@ function Workspace() {
             <Computers onDone={() => setChoosing(false)} />
           </div>
         )}
-        {project && !wide && <ProjectTabs />}
         <main className="min-h-0 flex-1">
           {view === "chat" ? (
-            <div className="relative flex h-full min-w-0">
-              {/* Tapado y no quitado: así conserva el sitio por el que iba y lo que se estaba escribiendo. */}
-              <div className={covered ? "invisible absolute inset-0" : "h-full min-w-0 flex-1"}>
-                <Chat key={projectId} />
-              </div>
-              {project && (wide ? !split : covered) && (
-                <div className="safe-bottom h-full min-w-0 flex-1 overflow-y-auto lg:max-w-[22rem] lg:border-l lg:border-line">
-                  <ProjectPanel key={project.id} project={project} />
-                </div>
-              )}
-            </div>
+            <Chat key={projectId} />
           ) : view === "projects" ? (
             <Projects key={computer} />
           ) : view === "settings" ? (
@@ -162,12 +215,51 @@ function Workspace() {
         </main>
       </div>
 
-      {split && (
-        <div className="safe-top safe-bottom fixed inset-0 z-20 bg-card lg:static lg:min-w-0 lg:flex-1 lg:border-l lg:border-line">
-          <ArtifactPanel key={artifact.id} artifact={artifact} writing={writing} />
+      {project && wide && rightPanel && !open && (
+        <div className="safe-top safe-bottom h-full w-88 shrink-0 overflow-y-auto border-l border-line">
+          <ProjectPanel key={project.id} project={project} />
         </div>
       )}
+      {threads && <ThreadsSheet project={project} onClose={() => showThreads(false)} />}
+      {open && (
+        <>
+          <button type="button" aria-label="Cerrar" className="shade fixed inset-0 z-20 bg-black/40 lg:hidden" onClick={() => openArtifact(null)} />
+          {/* Siempre el mismo elemento: así un Word a medio editar sigue abierto al ampliarlo o plegarlo. */}
+          <div
+            data-sheet
+            className={`sheet fixed z-30 bg-card lg:animate-none ${
+              enlarged
+                ? "safe-top safe-bottom inset-0"
+                : `safe-bottom inset-x-0 top-[calc(env(safe-area-inset-top)+0.625rem)] bottom-0 overflow-hidden rounded-t-2xl lg:static lg:min-w-0 lg:flex-1 lg:rounded-none lg:border-l lg:border-line ${rightPanel ? "" : "lg:hidden"}`
+            }`}
+          >
+            <ArtifactPanel key={open.id} artifact={open} writing={writing} large={enlarged} onLarge={setLarge} />
+          </div>
+        </>
+      )}
     </div>
+  );
+}
+
+/** En pantallas estrechas, los hilos suben desde abajo. */
+function ThreadsSheet({ project, onClose }: { project: Project; onClose: () => void }) {
+  const drag = useSheetDrag(onClose);
+  return (
+    <>
+      <button type="button" aria-label="Cerrar" className="shade fixed inset-0 z-20 bg-black/40" onClick={onClose} />
+      <div data-sheet className="sheet fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.625rem)] bottom-0 z-30 flex flex-col overflow-hidden rounded-t-2xl bg-page">
+        <div {...drag} className="flex shrink-0 touch-none items-center gap-1 px-2 pt-3 pb-1">
+          <Grabber />
+          <IconButton label="Cerrar" className="min-h-11 min-w-11" onClick={onClose}>
+            <X size={20} />
+          </IconButton>
+          <p className="font-medium">Proyecto</p>
+        </div>
+        <div className="safe-bottom min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ProjectPanel key={project.id} project={project} />
+        </div>
+      </div>
+    </>
   );
 }
 

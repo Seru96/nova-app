@@ -4,7 +4,7 @@ import { imageSource } from "../components/Artifact";
 import { fileName, originalImage } from "./names";
 import { withPaths } from "../components/Chat";
 import type { AgentNode, ChatMessage, ServerEvent, Snapshot } from "./protocol";
-import { buildTrees, emptyBrain, grouped, reduce, segments } from "./state";
+import { answerText, buildTrees, emptyBrain, grouped, reduce, segments } from "./state";
 
 const at = "2026-12-24T10:00:00Z";
 const play = (...events: ServerEvent[]) => events.reduce(reduce, emptyBrain);
@@ -177,5 +177,12 @@ describe("grouped", () => {
       { kind: "text", text: "\n\nfin " },
       { kind: "artifacts", ids: ["c"] },
     ]);
+  });
+});
+
+describe("answerText", () => {
+  it("copia el texto sin las marcas de los archivos", () => {
+    expect(answerText("Hecho:\n\n[[artifact:a]]\n\nRevísalo.")).toBe("Hecho:\n\nRevísalo.");
+    expect(answerText("[[artifact:a]]")).toBe("");
   });
 });

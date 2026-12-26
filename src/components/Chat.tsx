@@ -1,6 +1,6 @@
 import {
-  ArrowUp, File as FileIcon, FileCode, FileSpreadsheet, FileText, Folder, Globe, Image as ImageIcon, LoaderCircle, OctagonX, Paperclip,
-  Square, Workflow, X,
+  ArrowDown, ArrowUp, File as FileIcon, FileCode, FileSpreadsheet, FileText, Folder, Globe, Image as ImageIcon, LoaderCircle, OctagonX, Paperclip,
+  Plus, Square, Workflow, X,
 } from "./icons";
 import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
@@ -8,7 +8,7 @@ import { type Attachment, isImage, MAX_ATTACHMENTS, MAX_FILES_BYTES, prepare } f
 import { answerer, deviceOfRun, engineOfRun, isDeviceImage, isDeviceRun, providers } from "../lib/device";
 import { type Viewer, viewerOf } from "../lib/preview";
 import type { ChatMessage, ComputerFrame } from "../lib/protocol";
-import { buildTrees, grouped, segments, type TreeNode } from "../lib/state";
+import { answerText, buildTrees, grouped, segments, type TreeNode } from "../lib/state";
 import { speedText } from "../lib/speed";
 import { useStore } from "../store";
 import { AgentTree } from "./AgentTree";
@@ -17,12 +17,12 @@ import { Colonnade } from "./Colonnade";
 import { FileCard, MessageImages } from "./Attachments";
 import { Answering } from "./DeviceModel";
 import { InterventionCard } from "./Interventions";
+import { Logo } from "./Logo";
 import { Markdown } from "./Markdown";
-import { ModelPicker } from "./ModelPicker";
 import { ProjectStart, ThreadStrip } from "./Projects";
 import { ScreenButton } from "./ScreenButton";
 import { screenStatus } from "../lib/screen";
-import { Button, IconButton, ReopenButton } from "./ui";
+import { Button, CopyButton, IconButton, ReopenButton } from "./ui";
 
 const NO_MESSAGES: ChatMessage[] = [];
 
@@ -41,6 +41,7 @@ export function Chat() {
   const following = useRef(true);
   const { attachments, preparing, add, remove, clear } = useAttachments();
   const [dropping, setDropping] = useState(false);
+  const [far, setFar] = useState(false);
   const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
   const trees = useMemo(
@@ -63,12 +64,18 @@ export function Chat() {
     following.current = true;
   }, [conversationId]);
   useLayoutEffect(() => {
-    if (following.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+    const box = scroller.current;
+    if (!box) return;
+    if (following.current) box.scrollTop = box.scrollHeight;
+    setFar(!nearEnd(box));
   }, [messages, trees, waiting.length, frame]);
+  // Al empezar, la barra de escribir va en el centro; en pantallas estrechas, abajo, junto al pulgar.
+  const blank = messages.length === 0;
+  const centered = blank && starting;
 
   return (
     <div
-      className="relative flex h-full min-w-0 flex-col"
+      className={`relative flex h-full min-w-0 flex-col ${centered ? "md:justify-center" : ""}`}
       onDragOver={(event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
@@ -93,18 +100,20 @@ export function Chat() {
       <div
         ref={scroller}
         onScroll={({ currentTarget: box }) => {
-          following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+          following.current = nearEnd(box);
+          setFar(!following.current);
         }}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className={`min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin] ${
+          centered ? "md:flex-initial" : "[mask-image:linear-gradient(#000_calc(100%-1.75rem),transparent)]"}`}
       >
-        {messages.length === 0 ? (
-          <div className="mx-auto flex h-full flex-col items-center overflow-hidden px-5 pb-6">
-            <Colonnade className="min-h-0 w-full flex-1" />
-            <h1 className="relative mt-6 wrap-anywhere text-center font-serif text-3xl text-balance md:text-4xl">{starting ? project ? `¿Qué hacemos en «${project.name}»?` : "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
+        {blank ? (
+          <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center px-5 pb-6">
+            {starting && <Colonnade className="mb-6 w-full max-w-lg" />}
+            <h1 className="wrap-anywhere text-center font-serif text-3xl text-balance">{starting ? project ? `¿Qué hacemos en «${project.name}»?` : "¿En qué trabajamos?" : away ? "Esta conversación está en tu ordenador" : "Cargando la conversación…"}</h1>
             {main && starting && <ProjectStart />}
           </div>
         ) : (
-          <div className="mx-auto max-w-3xl space-y-7 px-5 py-6">
+          <div className="mx-auto max-w-3xl space-y-7 px-4 pt-3 pb-9 md:px-5">
             {messages.map((message, index) => (
               <Message
                 key={message.id}
@@ -121,11 +130,26 @@ export function Chat() {
           </div>
         )}
       </div>
+      {far && !blank && (
+        <div className="relative z-10 h-0">
+          <button
+            type="button"
+            aria-label="Ir al final"
+            onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" })}
+            className="absolute bottom-3 left-1/2 grid size-11 -translate-x-1/2 place-items-center rounded-full border border-line bg-card shadow-lift hover:bg-hover"
+          >
+            <ArrowDown size={20} aria-hidden />
+          </button>
+        </div>
+      )}
       {main && project && <ThreadStrip project={project} />}
       <Composer runId={running} attachments={attachments} preparing={preparing} onAdd={add} onRemove={remove} onSent={clear} />
+      {centered && <div className="hidden shrink-0 md:block md:h-[9vh]" />}
     </div>
   );
 }
+
+const nearEnd = (box: HTMLElement) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
 
 function Message({ message, last, live, tree }: { message: ChatMessage; last: boolean; live: boolean; tree?: TreeNode }) {
   const parts = useMemo(() => grouped(segments(message.content)), [message.content]);
@@ -134,10 +158,11 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
       <div className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2">
         {message.images && message.images.length > 0 && <MessageImages images={message.images} />}
         {message.files?.map((file) => <FileCard key={file.id} name={file.name} size={file.size} />)}
-        {message.content && <div className="max-w-full rounded-2xl bg-hover px-4 py-2.5 break-words whitespace-pre-wrap">{message.content}</div>}
+        {message.content && <div className="max-w-full rounded-2xl bg-bubble px-4.5 py-2.5 break-words whitespace-pre-wrap">{message.content}</div>}
       </div>
     );
   }
+  const text = answerText(message.content);
   const footer = [
     isDeviceRun(message.run_id) && answeredBy(message.run_id),
     speedText(message.tokens_per_second),
@@ -145,21 +170,24 @@ function Message({ message, last, live, tree }: { message: ChatMessage; last: bo
   return (
     <article className="space-y-4">
       {tree && (
-        <div className="border-y border-line py-1">
-          <AgentTree tree={tree} />
-        </div>
+        <AgentTree tree={tree} />
       )}
       {parts.map((part, index) =>
         part.kind === "text" ? <Markdown key={index} text={part.text} /> : <ArtifactLinks key={index} ids={part.ids} />,
       )}
       {live && parts.length === 0 && !tree && (
         <p role="status" className="flex items-center gap-2 text-soft">
-          <LoaderCircle size={16} className="animate-spin" aria-hidden /> Pensando…
+          <Logo stroke={19} drawing className="size-8 text-accent" /> Pensando…
         </p>
       )}
       {message.error && <p role="alert" className="text-sm text-bad">{message.error}</p>}
       {last && message.error?.includes("«Reabrir Nova»") && <ReopenButton />}
-      {!live && footer && <p className="text-xs text-soft">{footer}</p>}
+      {!live && (text || footer) && (
+        <div className="-ml-3 flex min-h-11 items-center text-xs text-soft">
+          {text && <CopyButton label="Copiar la respuesta" text={text} />}
+          {footer && <span className={text ? "" : "pl-3"}>{footer}</span>}
+        </div>
+      )}
     </article>
   );
 }
@@ -221,13 +249,14 @@ function ArtifactLink({ id }: { id: string }) {
     <button
       type="button"
       onClick={() => openArtifact(id)}
-      className="flex w-full max-w-md items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 text-left hover:bg-hover"
+      className="flex w-full max-w-md items-center gap-3.5 rounded-xl border border-line px-4 py-3 text-left hover:bg-hover"
     >
-      {writing ? <LoaderCircle size={20} className="shrink-0 animate-spin text-accent" aria-hidden /> : <Icon size={20} className="shrink-0 text-accent" aria-hidden />}
-      <span className="min-w-0">
+      {writing ? <LoaderCircle size={24} className="shrink-0 animate-spin text-accent" aria-hidden /> : <Icon size={24} className="shrink-0 text-accent" aria-hidden />}
+      <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{artifact.title}</span>
-        <span className="block text-sm text-soft">{writing ? "Escribiendo…" : `${kindName(artifact)}. Ábrelo aquí`}</span>
+        <span className="block text-sm text-soft">{writing ? "Escribiendo…" : kindName(artifact)}</span>
       </span>
+      <span className="shrink-0 text-sm font-medium">{writing ? "Ver" : "Abrir"}</span>
     </button>
   );
 }
@@ -405,7 +434,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
       {!onDevice && cpuNotice && (
         <p role="status" className="mx-auto max-w-3xl px-2 pt-1.5 text-center text-xs text-warn">{cpuNotice}</p>
       )}
-      <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-2xl border border-line bg-card p-2 focus-within:border-soft">
+      <div className="mx-auto mt-1.5 mb-3 max-w-3xl rounded-3xl border border-line bg-card p-1.5 shadow-lift focus-within:border-soft md:mb-4">
         {(attachments.length > 0 || preparing > 0) && (
           <ul aria-label="Adjuntos" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
             {attachments.map((item) => (
@@ -464,31 +493,7 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               : "Para manejar la pantalla hace falta un modelo que vea imágenes."}
           </p>
         )}
-        <textarea
-          ref={box}
-          rows={1}
-          value={text}
-          aria-label="Mensaje"
-          placeholder={screenHow ? "¿Qué hago en la pantalla?" : "Escribe a Nova"}
-          onChange={(event) => setText(event.target.value)}
-          onPaste={(event) => {
-            const files = [...event.clipboardData.files];
-            const { types } = event.clipboardData;
-            // Word y Excel copian el texto con formato y además una imagen de él.
-            if (files.length === 0 || (types.includes("text/plain") && types.includes("text/html"))) return;
-            event.preventDefault();
-            void onAdd(files);
-          }}
-          onKeyDown={(event) => {
-            const touch = window.matchMedia("(pointer: coarse)").matches;
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !touch) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-          className="block w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-soft"
-        />
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-end gap-0.5">
           <input
             ref={picker}
             type="file"
@@ -507,10 +512,33 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
             onAttach={() => picker.current?.click()}
             onPick={(folders) => void pick(folders)}
           />
+          <textarea
+            ref={box}
+            rows={1}
+            value={text}
+            aria-label="Mensaje"
+            placeholder={screenHow ? "¿Qué hago en la pantalla?" : "Escribe a Nova"}
+            onChange={(event) => setText(event.target.value)}
+            onPaste={(event) => {
+              const files = [...event.clipboardData.files];
+              const { types } = event.clipboardData;
+              // Word y Excel copian el texto con formato y además una imagen de él.
+              if (files.length === 0 || (types.includes("text/plain") && types.includes("text/html"))) return;
+              event.preventDefault();
+              void onAdd(files);
+            }}
+            onKeyDown={(event) => {
+              const touch = window.matchMedia("(pointer: coarse)").matches;
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !touch) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+            className="block min-w-0 flex-1 resize-none bg-transparent px-2 py-2.5 leading-6 outline-none placeholder:text-soft"
+          />
           <ScreenButton onReady={() => box.current?.focus()} />
-          <ModelPicker />
           {runId ? (
-            <Button variant="secondary" icon={<Square size={14} fill="currentColor" aria-hidden />} onClick={() => cancelRun(runId)}>
+            <Button className="min-h-11 rounded-full" icon={<Square size={14} fill="currentColor" aria-hidden />} onClick={() => cancelRun(runId)}>
               Parar
             </Button>
           ) : (
@@ -518,9 +546,9 @@ function Composer({ runId, attachments, preparing, onAdd, onRemove, onSent }: {
               type="submit"
               aria-label="Enviar"
               disabled={(!text.trim() && attachments.length === 0 && paths.length === 0) || preparing > 0 || sending || noModel || problem !== null}
-              className="grid size-10 place-items-center rounded-full bg-fill text-fill-ink disabled:opacity-40"
+              className="grid size-11 shrink-0 place-items-center rounded-full bg-fill text-fill-ink hover:opacity-90 disabled:bg-hover disabled:text-soft"
             >
-              {sending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowUp size={18} />}
+              {sending ? <LoaderCircle size={20} className="animate-spin" /> : <ArrowUp size={20} />}
             </button>
           )}
         </div>
@@ -573,14 +601,15 @@ function AttachMenu({ here, full, onAttach, onPick }: {
     <div ref={area} className="relative">
       <IconButton
         label="Adjuntar"
+        className="size-11 rounded-full"
         disabled={!here && full}
         aria-expanded={here ? open : undefined}
         onClick={() => (here ? setOpen(!open) : onAttach())}
       >
-        <Paperclip size={20} aria-hidden />
+        <Plus size={22} aria-hidden />
       </IconButton>
       {open && (
-        <div className="absolute bottom-full left-0 z-20 mb-2 w-80 max-w-[85vw] rounded-xl border border-line bg-card p-1.5 shadow-lg">
+        <div className="absolute bottom-full left-0 z-20 mb-3 w-80 max-w-[85vw] rounded-xl border border-line bg-card p-1.5 shadow-lift">
           {option(<Paperclip size={18} aria-hidden />, "Imágenes o archivos", "Nova recibe una copia y los lee", onAttach, full)}
           {option(<FileIcon size={18} aria-hidden />, "Archivos de este ordenador", "El agente trabaja con los originales", () => onPick(false))}
           {option(<Folder size={18} aria-hidden />, "Una carpeta de este ordenador", "El agente trabaja con lo que hay dentro", () => onPick(true))}

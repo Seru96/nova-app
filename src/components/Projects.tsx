@@ -4,7 +4,7 @@ import { MAX_FILES_BYTES, prepareFile, sizeText } from "../lib/attachments";
 import { projectSummary, PROJECTS_PROTOCOL } from "../lib/projects";
 import type { Project, ProjectDetail } from "../lib/protocol";
 import { useStore } from "../store";
-import { Plus, Temple, Trash2 } from "./icons";
+import { Plus, Quill, Temple, Trash2 } from "./icons";
 import { Button, Field, IconButton, inputClass, timeAgo } from "./ui";
 
 const distribute = "Reparte la meta de este proyecto en trabajos independientes y ponlos en marcha.";
@@ -16,17 +16,20 @@ export function ProjectHeader() {
   const projects = useStore((s) => s.brain.projects);
   const project = useStore((s) => s.brain.projects.find((p) => p.id === s.projectId));
   const supported = useStore((s) => s.brain.protocol >= PROJECTS_PROTOCOL);
-  const { openProject, setView, attempt } = useStore.getState();
+  const { openProject, openConversation, setView, attempt } = useStore.getState();
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 font-serif text-lg">
-      {project && <>
-        <button className={`min-h-11 truncate hover:underline ${chat?.main ? "min-w-0 flex-1 text-left" : "max-w-[42%]"}`} onClick={() => openProject(project.id)}>{project.name}</button>
-        {!chat?.main && <span aria-hidden>›</span>}
-      </>}
-      {!chat?.main && <span className="min-w-0 flex-1 truncate">{chat?.title ?? (project ? "Nuevo hilo" : "Nueva conversación")}</span>}
+    <div className="flex min-w-0 flex-1 items-center gap-1">
+      <h1 className="sr-only">{chat?.title ?? (project ? "Nuevo hilo" : "Nueva conversación")}</h1>
+      {project && (
+        <button className="min-h-11 min-w-0 truncate rounded-lg px-2 text-soft hover:bg-hover hover:text-ink" onClick={() => openProject(project.id)}>
+          {project.name}
+        </button>
+      )}
+      {project && !chat?.main && <span aria-hidden className="hidden min-w-0 truncate text-soft lg:block">› {chat?.title ?? "Nuevo hilo"}</span>}
+      <span className="flex-1" />
       {supported && chat && !chat.main && !chat.on_device && (
         <label className="relative grid size-11 shrink-0 place-items-center rounded-lg hover:bg-hover focus-within:ring">
-          <Temple aria-hidden size={20} />
+          <Temple aria-hidden size={22} className="text-soft" />
           <select className="absolute inset-0 size-full cursor-pointer opacity-0" aria-label="Mover a un proyecto"
             value="" onChange={(e) => {
               const id = e.target.value;
@@ -39,6 +42,11 @@ export function ProjectHeader() {
             {!projects.length && <option value="new">Nuevo proyecto…</option>}
           </select>
         </label>
+      )}
+      {chat && !project && (
+        <IconButton label="Nueva conversación" className="min-h-11 min-w-11 md:hidden" onClick={() => openConversation(null)}>
+          <Quill size={22} />
+        </IconButton>
       )}
     </div>
   );
@@ -169,18 +177,6 @@ export function ProjectStart() {
   return <div className="mt-4 space-y-3 text-center">
     <p className="text-soft">Pide aquí lo que quieras. Nova lo reparte en hilos si hace falta y te responde aquí.</p>
     <Button className="min-h-11" onClick={() => sendChat(distribute, [], [], "agent")}>Repartir el trabajo</Button>
-  </div>;
-}
-
-/** En pantallas estrechas, el chat general y el resto del proyecto. */
-export function ProjectTabs() {
-  const panel = useStore((s) => s.projectPanel);
-  const show = useStore((s) => s.showProjectPanel);
-  return <div role="group" aria-label="Vista del proyecto" className="flex shrink-0 border-b border-line">
-    {[false, true].map((value) => <button key={String(value)} aria-pressed={panel === value} onClick={() => show(value)}
-      className={`min-h-11 flex-1 border-b-2 ${panel === value ? "border-accent" : "border-transparent text-soft"}`}>
-      {value ? "Proyecto" : "Chat"}
-    </button>)}
   </div>;
 }
 
