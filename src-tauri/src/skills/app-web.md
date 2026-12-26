@@ -13,6 +13,9 @@ Reglas:
 - El texto del usuario se escribe con `textContent`, nunca con `innerHTML`.
 - Los formularios usan `submit` con `event.preventDefault()`. No aceptes textos vacíos.
 - Da un `id` a cada botón, campo y lista importantes. Los botones con solo un icono llevan `aria-label`.
+- Lo que se repite en cada elemento de una lista (texto, botón de borrar) lleva `class`, nunca `id`, y sus eventos se ponen al crearlo en `pintar()`.
+- El aviso de lista vacía va fuera de la lista, con su propio `id`: así contar los elementos es fiable.
+- Un estado, como «hecha», es una clase del elemento. Las pruebas miran la clase con `count("#lista li.hecha")`, no el texto.
 - Diseño cuidado: colores en variables de `:root`, espacios regulares, letra del sistema, botones de 44 px de alto, y que quepa en 390 px de ancho. Di algo útil cuando la lista está vacía.
 
 `pruebas.js` no se carga en `index.html`. Nova lo ejecuta aparte: abre la página de nuevo y sin datos en cada prueba, y la usa como una persona. Solo puedes usar esto:
