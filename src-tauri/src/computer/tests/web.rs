@@ -268,13 +268,18 @@ async fn does_not_open_and_close_the_same_thing() {
     let t = Trial::new(ComputerMode::Live, false, SHOP);
     t.change(|items| {
         items[4] = Element { open: Some(false), name: "Tipos de envío para 28005".into(), ..items[4].clone() };
-        items[5] = Element { open: Some(false), name: "Enviar a otra persona".into(), ..items[5].clone() };
+        items[5] = Element { open: Some(false), name: "Envío a otra persona".into(), ..items[5].clone() };
     });
     t.step(json!({"action":"look"})).await.unwrap();
     // Desplegar no pide permiso.
     t.step(json!({"action":"click","element":5})).await.unwrap();
     t.step(json!({"action":"click","element":4})).await.unwrap();
     assert!(t.judge.asked.lock().unwrap().is_empty());
+    // «Enviar» sí, aunque la página diga que se despliega.
+    t.change(|items| items[5].name = "Enviar mensaje".into());
+    t.step(json!({"action":"look"})).await.unwrap();
+    assert!(t.step(json!({"action":"click","element":5})).await.is_err());
+    assert_eq!(t.judge.asked.lock().unwrap().len(), 1);
     t.change(|items| items[4].open = Some(true));
     t.step(json!({"action":"find","text":"envío"})).await.unwrap();
     let again = t.step(json!({"action":"click","element":4})).await.unwrap_err();

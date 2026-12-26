@@ -81,6 +81,15 @@ pub(super) fn advances(name: &str) -> bool {
             .any(|word| has_word(&name, word))
 }
 
+/// Habla de cómo llega un paquete, no de enviar algo.
+pub(super) fn is_delivery(name: &str) -> bool {
+    const NOUNS: &[&str] = &["envio", "envios"];
+    let name = fold(name);
+    let rest: Vec<&str> =
+        name.split(|c: char| !c.is_alphanumeric()).filter(|word| !NOUNS.contains(word)).collect();
+    NOUNS.iter().any(|noun| has_word(&name, noun)) && judge_target(&rest.join(" ")) == Verdict::Allow
+}
+
 /// Lo que Nova no pregunta: ni el modelo ni el historial deben tener esos datos.
 pub fn asks_secret(question: &str) -> bool {
     const SECRETS: &[&str] = &[
@@ -273,6 +282,7 @@ mod tests {
         assert!(matches!(typing("x", "campo Contraseña"), Verdict::Deny(_)));
         assert!(matches!(typing("hola\n", "chat"), Verdict::Confirm(_)));
         assert_eq!(typing("hola", "opinión"), Verdict::Allow);
+        assert!(is_delivery("Envío a 28005") && !is_delivery("Enviar") && !is_delivery("Enviar con envío urgente"));
         assert!(asks_secret("¿Cuál es tu número de tarjeta para pagar?") && asks_secret("¿Cuál es tu contraseña?"));
         assert!(!asks_secret("¿Cuál es tu código postal?") && !asks_secret("¿Pagas con tarjeta de crédito?"));
     }

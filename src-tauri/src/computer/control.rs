@@ -57,9 +57,10 @@ fn spot(source: &dyn ElementSource, e: &Element, screen: Area) -> Result<Option<
 /// Las reglas de siempre, más lo que se sabe por ser una web.
 fn judge(action: &Action, e: &Element, caution: Option<&'static str>) -> Verdict {
     let verdict = guard::judge(action, Some(e));
-    // Desplegar «Opciones de envío» solo enseña lo que hay dentro.
+    // Desplegar «Envío a 28005» solo enseña lo que hay dentro. «Enviar» pregunta siempre:
+    // que se despliegue lo dice la página.
     let verdict = match verdict {
-        Verdict::Confirm(safety::SENDS) if e.open.is_some() && matches!(action, Action::Click { .. }) => Verdict::Allow,
+        Verdict::Confirm(safety::SENDS) if e.open == Some(false) && safety::is_delivery(&e.name) && matches!(action, Action::Click { .. }) => Verdict::Allow,
         verdict => verdict,
     };
     if !matches!(verdict, Verdict::Allow) || !matches!(action, Action::Click { .. } | Action::DoubleClick { .. }) {
