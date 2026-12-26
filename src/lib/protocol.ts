@@ -59,7 +59,8 @@ export interface Connector {
   problem: string;
   /** El inicio de sesión en marcha. */
   waiting: { code: string | null; url: string } | null;
-  by_code: boolean;
+  /** Basta con iniciar sesión, sin claves ni registros. */
+  ready: boolean;
   register: string | null;
   client_id: string;
   redirect: string | null;

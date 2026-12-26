@@ -103,6 +103,7 @@ async fn github_connects_with_a_code_and_the_key_stays_in_the_keychain() {
     let shown = until(&connectors, GITHUB, |shown| shown.waiting.is_some()).await;
     assert_eq!(shown.waiting.unwrap().code.as_deref(), Some("ABCD-1234"));
     let shown = until(&connectors, GITHUB, |shown| shown.connected && shown.waiting.is_none()).await;
+    assert!(shown.ready);
     assert_eq!((shown.account.as_str(), shown.tools.len()), ("sergio", github::tools().len()));
     assert!(!std::fs::read_to_string(folder.path().join("connectors.json")).unwrap().contains(TOKEN));
 
@@ -452,6 +453,17 @@ async fn older_servers_without_sign_in_still_work_from_the_agent() {
     assert_eq!((steps[2].ok, output(&steps[2])), (Some(true), "Nota: comprar pan"));
     assert!(asked[0].1.contains("«crear»") && asked[0].1.contains("texto: pan"), "{asked:?}");
     assert_eq!(fake.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn only_what_needs_no_registration_is_offered_as_a_plain_sign_in() {
+    let folder = tempfile::tempdir().unwrap();
+    for shown in plain(folder.path()).list() {
+        let known = known(&shown.id).unwrap();
+        let nova = if shown.id == GITHUB { github::Places::default().client_id.is_some() } else { known.client_id.is_some() };
+        let free = shown.id != GITHUB && known.register.is_none();
+        assert_eq!(shown.ready, nova || free, "{}", shown.id);
+    }
 }
 
 #[test]

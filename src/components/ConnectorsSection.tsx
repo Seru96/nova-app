@@ -40,9 +40,11 @@ export function ConnectorsSection() {
 
   if (!connectors) return null;
   const ready = connectors.filter((item) => item.connected);
-  const others = connectors.filter((item) => !item.connected);
+  const others = connectors.filter((item) => !item.connected && (item.ready || item.custom));
+  const manual = connectors.filter((item) => !item.connected && !item.ready);
+  const github = others.find((item) => item.id === "github");
   return (
-    <Section title="Conectores" hint="Servicios de internet que Nova puede usar por ti. Las claves se guardan en el llavero del ordenador.">
+    <Section title="Conectores" hint="Servicios de internet que Nova puede usar por ti. Inicias sesión en su página, y el permiso se guarda en el llavero del ordenador.">
       <div className="min-w-0 space-y-6">
         {ready.length > 0 && (
           <ul className="divide-y divide-line">
@@ -55,11 +57,22 @@ export function ConnectorsSection() {
             {others.map((item) => <Available key={item.id} item={item} change={change} />)}
           </ul>
         </div>
-        {adding ? (
-          <Custom change={change} close={() => setAdding(false)} />
-        ) : (
-          <Button icon={<Plus size={16} />} onClick={() => setAdding(true)}>Añadir otro por su dirección</Button>
-        )}
+        <details>
+          <summary className="min-h-11 content-center text-sm">Opciones avanzadas</summary>
+          <div className="space-y-4 pt-2">
+            {(manual.length > 0 || github) && (
+              <ul className="divide-y divide-line">
+                {github && <Available item={{ ...github, ready: false, waiting: null, problem: "", about: "Con una clave tuya, en vez de iniciar sesión." }} change={change} />}
+                {manual.map((item) => <Available key={item.id} item={item} change={change} />)}
+              </ul>
+            )}
+            {adding ? (
+              <Custom change={change} close={() => setAdding(false)} />
+            ) : (
+              <Button icon={<Plus size={16} />} onClick={() => setAdding(true)}>Añadir otro por su dirección</Button>
+            )}
+          </div>
+        </details>
       </div>
     </Section>
   );
@@ -188,7 +201,7 @@ function Waiting({ item, change }: { item: Connector; change: Change }) {
 /** Un botón, o los datos que pide el servicio antes de poder entrar. */
 function Connect({ item, change, label }: { item: Connector; change: Change; label: string }) {
   const github = item.id === "github";
-  const direct = item.register ? !!item.client_id : !github || item.by_code;
+  const direct = item.ready || !!item.client_id;
   const [asking, setAsking] = useState(false);
   const [given, setGiven] = useState<ConnectorCredentials>({ key: "", client_id: "", client_secret: "" });
   const connect = (credentials: ConnectorCredentials) => change(() => api.connectConnector(item.id, credentials));
@@ -197,9 +210,8 @@ function Connect({ item, change, label }: { item: Connector; change: Change; lab
     return (
       <>
         <Button onClick={() => (direct ? connect({}) : setAsking(true))}>{label}</Button>
-        {direct && (github || item.register || item.custom) && (
-          <Button variant="ghost" onClick={() => setAsking(true)}>{item.register ? "Cambiar los datos" : "Usar una clave"}</Button>
-        )}
+        {item.custom && <Button variant="ghost" onClick={() => setAsking(true)}>Usar una clave</Button>}
+        {item.client_id && <Button variant="ghost" onClick={() => setAsking(true)}>Cambiar los datos</Button>}
       </>
     );
   }
@@ -210,7 +222,7 @@ function Connect({ item, change, label }: { item: Connector; change: Change; lab
       {item.register ? (
         <>
           <p className="text-sm text-soft">
-            {item.name} solo deja entrar a aplicaciones registradas. Crea una en su página y pega aquí sus datos.
+            Nova todavía no tiene inicio de sesión propio en {item.name}. Si tienes una aplicación registrada allí, pega sus datos.
             {item.redirect && <> Como dirección de vuelta pon <code className="break-all">{item.redirect}</code>.</>}
           </p>
           <Button icon={<ExternalLink size={16} />} onClick={() => open(item.register!)}>Abrir la página de {item.name}</Button>

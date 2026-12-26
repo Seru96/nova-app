@@ -70,6 +70,9 @@ struct Known {
     scopes: &'static str,
     /// Para los que no aceptan aplicaciones desconocidas: dónde se registra una.
     register: Option<&'static str>,
+    /// La de Nova, registrada una vez para todos. Es pública: identifica a la app,
+    /// no a una cuenta, y va sin secreto.
+    client_id: Option<&'static str>,
     extra: &'static [(&'static str, &'static str)],
     redirect_host: &'static str,
     port: u16,
@@ -82,6 +85,7 @@ const PLAIN: Known = Known {
     url: "",
     scopes: "",
     register: None,
+    client_id: None,
     extra: &[],
     redirect_host: "127.0.0.1",
     port: 0,
@@ -187,8 +191,8 @@ pub struct Shown {
     account: String,
     problem: String,
     waiting: Option<Waiting>,
-    /// Se conecta con un código, y vale desde cualquier dispositivo.
-    by_code: bool,
+    /// Basta con iniciar sesión, sin claves ni registros.
+    ready: bool,
     /// Dónde registrar una aplicación, si el servicio la pide.
     register: Option<&'static str>,
     client_id: String,
@@ -371,7 +375,11 @@ impl Connectors {
             Shown {
                 about: known.map(|known| known.about.to_string()).unwrap_or_default(),
                 waiting: waiting.get(&saved.id).cloned(),
-                by_code: saved.id == GITHUB && self.github.client_id.is_some(),
+                ready: match known {
+                    Some(known) if known.id == GITHUB => self.github.client_id.is_some(),
+                    Some(known) => known.register.is_none() || known.client_id.is_some(),
+                    None => true,
+                },
                 register: known.and_then(|known| known.register),
                 redirect: known.filter(|known| known.port > 0).map(|known| format!("http://{}:{}/callback", known.redirect_host, known.port)),
                 tools,
@@ -455,6 +463,7 @@ impl Connectors {
             let secret = self.secrets.get(&format!("{}_client", secret_name(id))).ok().flatten();
             Client { id: saved.client_id.clone(), secret: secret.filter(|secret| !secret.is_empty()) }
         });
+        let client = client.or(known.client_id.map(|id| Client { id: id.into(), secret: None }));
         if client.is_none() && known.register.is_some() {
             bail!("{} pide que registres antes una aplicación. Pega aquí su ID de cliente.", saved.name);
         }
