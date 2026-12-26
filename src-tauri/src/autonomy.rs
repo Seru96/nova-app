@@ -79,6 +79,11 @@ fn judge_part(part: &str, workspace: &Path) -> Everyday {
     let first = args.first().map(String::as_str);
     let known = match BUILD_TOOLS.iter().find(|(name, _)| *name == program) {
         Some((_, orders)) => first.is_some_and(|order| orders.contains(&order)),
+        // Las pruebas y la revisión de Python y de Node.
+        None if first == Some("-m") && program.starts_with("py") => {
+            args.get(1).is_some_and(|module| ["unittest", "pytest", "py_compile", "compileall"].contains(&module.as_str()))
+        }
+        None if program == "node" && first.is_some_and(|option| ["--test", "--check"].contains(&option)) => true,
         // `python -c` y `node -e` llevan el código dentro de la propia orden.
         None if ["pytest", "make", "tsc"].contains(&program) => true,
         None => RUNNERS.contains(&program) && first.is_some_and(|file| !file.starts_with('-')),
@@ -190,7 +195,7 @@ mod tests {
         for line in ["ls -la src", "mkdir -p a/b && touch a/b/c.txt", "cat notas.txt | grep -n hola", "cat /trabajo/x"] {
             assert_eq!(judge(line), Everyday::Contained, "{line}");
         }
-        for line in ["cargo test foo::bar 2>&1 | tail -5", "npm run build:web", "python informe.py", "git status", "pytest"] {
+        for line in ["cargo test foo::bar 2>&1 | tail -5", "npm run build:web", "python informe.py", "git status", "pytest", "python3 -m unittest -v", "node --test"] {
             assert_eq!(judge(line), Everyday::RunsCode, "{line}");
         }
     }
@@ -201,7 +206,7 @@ mod tests {
             "", "programa-raro", "echo $(whoami)", "echo x > a.sh", "cat ../secreto", "cat ~/notas", "cat /etc/passwd",
             "cat /trabajo/../etc/passwd", "python -c 'import os'", "node -e 1", "bash x.sh", "./x", "git clone x",
             "git -c core.pager=x log", "cargo test --config x", "make SHELL=x", "go test -exec x", "ls & otro",
-            "curl https://x.com", "grep --file=/etc/passwd x", "go run x@latest", "echo %USERPROFILE%", "ls\nbash x",
+            "curl https://x.com", "grep --file=/etc/passwd x", "go run x@latest", "echo %USERPROFILE%", "python3 -m http.server", "python3 -m", "ls\nbash x",
             "cat 'C:\\Users\\a'", "tail -f/etc/passwd",
         ] {
             assert_eq!(judge(line), Everyday::No, "{line}");

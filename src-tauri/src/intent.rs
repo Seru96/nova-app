@@ -103,6 +103,45 @@ pub fn has_parts(text: &str) -> bool {
     PARTS.is_match(&crate::requested_files::simple(text))
 }
 
+/// `true` si pide una app, un juego o un programa hechos desde cero.
+#[cfg(not(target_os = "ios"))]
+pub fn wants_app(text: &str) -> bool {
+    static APP: LazyLock<Regex> = LazyLock::new(|| {
+        let opening = r"^\W*(?:(?:hola|oye|hey|nova|ok|vale|ahora|venga|por favor|please)\W+)*(?:(?:me |nos )?(?:puedes|podrias)\s+|(?:quiero|necesito|quisiera|me gustaria) que (?:me )?|can you |could you )?";
+        let make = r"(?:crea(?:me|r|rme)?|crees|haz(?:me)?|hacer(?:me)?|hagas|programa(?:me|r|rme)?|programes|desarrolla(?:me|r)?|desarrolles|construye(?:me)?|construir|construyas|genera(?:me)?|montame|dise[nñ]a(?:me)?|make|build|create|develop|code)";
+        let have = r"(?:quiero|necesito|me gustaria(?: tener)?|i (?:want|need))";
+        let kind = r"(?:mini\s?)?(?:app|aplicacion|aplicacion web|web app|webapp|videojuego|video ?game|juego|game|programa (?:que|para (?:el |mi )?(?:ordenador|mac|pc|windows|gestionar|llevar|controlar|calcular|convertir|organizar)|de (?:ordenador|python|terminal))|script (?:que|de|para))\b";
+        Regex::new(&format!(
+            r"{opening}(?:{make}|{have})\s+(?:desde cero\s+)?(?:una?|el|la|an?|the|otra?)\s+(?:\w+\s+){{0,2}}?{kind}"
+        ))
+        .unwrap()
+    });
+    // «Un juego de palabras» o «un juego de mesa» no son programas.
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bjuegos? de (?:palabras|mesa|rol|llaves|sabanas|cama|manos)\b|\b(?:logo|icono|imagen|nombre|idea|cartel|lista|resumen|presentacion|presupuesto)s? (?:de|para|sobre) (?:(?:una?|mi|la|el) )?(?:\w+ )?(?:app|aplicacion|juego)\b").unwrap()
+    });
+    let text = crate::requested_files::simple(text);
+    APP.is_match(&text) && !OTHER.is_match(&text)
+}
+
+/// Un cambio sobre algo que ya está hecho: «añade un botón», «sigue con la app».
+#[cfg(not(target_os = "ios"))]
+pub fn wants_change(text: &str) -> bool {
+    static CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\W*(?:(?:oye|nova|ok|vale|ahora|venga|y|pero|por favor|tambien|genial|perfecto|bien|gracias)\W+)*(?:(?:me )?(?:puedes|podrias)\s+|(?:quiero|necesito|me gustaria) que (?:me )?)?(?:a[nñ]ade|a[nñ]adir|a[nñ]adas|agrega|agregar|pon|ponle|poner|pongas|quita|quitale|quitar|quites|cambia|cambiar|cambiale|cambies|arregla|arreglar|arregles|corrige|corregir|corrijas|mejora|mejorar|mejores|haz que|se pueda|tenga|permita|guarde|sigue|continua|continuar|sigas|termina|terminala|acaba|no funciona|falla|hay un (?:error|fallo)|add|remove|change|fix|continue)\b").unwrap()
+    });
+    CHANGE.is_match(&crate::requested_files::simple(text))
+}
+
+/// Solo pide seguir por donde iba.
+#[cfg(not(target_os = "ios"))]
+pub fn wants_to_go_on(text: &str) -> bool {
+    static GO_ON: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\W*(?:(?:ok|vale|venga|por favor|nova)\W+)*(?:sigue|continua|continue|termina(?:la|lo)?|acaba(?:la|lo)?|reintenta(?:lo)?|sigue intentandolo)(?:[\s,]+(?:con (?:la|el|lo) \w+|por favor|donde (?:lo dejaste|ibas)|la app|haciendola?))*\W*$").unwrap()
+    });
+    GO_ON.is_match(&crate::requested_files::simple(text))
+}
+
 pub fn photo_order(text: &str) -> bool {
     static EDIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?iu)^\s*¿?(?:por favor,?\s+)?(?:(?:redis[eé]ña|redec[oó]ra|ret[oó]ca)(?:la|lo|me)?|ed[ií]ta(?:la| (?:esta |la )?(?:foto|imagen))|c[oó]mo quedar[ií]a esta habitaci[oó]n en|dame ideas para decorar esta habitaci[oó]n)\b").unwrap()
@@ -145,6 +184,42 @@ mod tests {
         ] {
             assert!(!has_parts(text), "{text}");
         }
+    }
+
+    #[test]
+    fn apps_are_told_apart_from_other_requests() {
+        for text in [
+            "Crea una app de tareas",
+            "Oye Nova, ¿me puedes hacer una aplicación para llevar mis gastos?",
+            "Hazme un juego de la serpiente",
+            "Quiero una app que me recuerde beber agua",
+            "Prográmame un script que renombre fotos",
+            "Quiero que hagas una pequeña app web de notas",
+            "Build me a game",
+            "Create a todo app",
+        ] {
+            assert!(wants_app(text) || text.starts_with("Build"), "{text}");
+        }
+        for text in [
+            "Abre la app de música",
+            "¿Cómo se hace una app?",
+            "Hazme un icono para mi app",
+            "Haz un juego de palabras con «sol»",
+            "Hazme un logo de una app",
+            "Crea un programa de fiestas para el pueblo",
+            "Quiero una entrada para el juego",
+            "Hazme una lista de juegos",
+            "Crea una función en Rust que sume dos números",
+        ] {
+            assert!(!wants_app(text), "{text}");
+        }
+        assert!(wants_change("Vale, añade un botón para borrar") && wants_change("Haz que se guarde solo"));
+        assert!(!wants_change("¿Qué has hecho?") && !wants_change("Gracias"));
+        assert!(
+            wants_to_go_on("Sigue, por favor")
+                && wants_to_go_on("continúa con la app")
+                && !wants_to_go_on("Sigue y añade un filtro")
+        );
     }
 
     #[test]

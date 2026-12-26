@@ -1,7 +1,7 @@
 //! `ModelEngine`: una sola interfaz para el modelo embebido y las APIs.
 
 use crate::placement::Memory;
-use crate::protocol::{EngineState, EngineStatus};
+use crate::protocol::{EngineState, EngineStatus, ProjectModel};
 use crate::secrets::Secrets;
 use crate::settings::{CloudProvider, EnginePolicy, EngineSettings, Settings};
 use anyhow::{bail, Result};
@@ -46,6 +46,11 @@ pub trait LocalModel: ModelEngine {
     fn memory(&self) -> Option<Memory>;
     /// Empieza a cargar el modelo elegido, sin esperar a la primera pregunta.
     fn preload(&self) {}
+    /// El mismo motor con otro modelo. Comparten la memoria: al cambiar de uno a
+    /// otro, el anterior se descarga antes.
+    fn with_model(&self, _path: &str, _mmproj: &str) -> Option<Arc<dyn ModelEngine>> {
+        None
+    }
 }
 
 impl EngineRouter {
@@ -62,14 +67,18 @@ impl EngineRouter {
     }
 
     fn cloud(&self) -> Result<Option<Arc<dyn ModelEngine>>> {
+        self.cloud_of(self.engine_settings().cloud_provider)
+    }
+
+    fn cloud_of(&self, provider: CloudProvider) -> Result<Option<Arc<dyn ModelEngine>>> {
         let settings = self.engine_settings();
-        let Some(key) = self.cloud_key(&settings, settings.cloud_provider)? else { return Ok(None) };
-        let model = match settings.cloud_provider {
+        let Some(key) = self.cloud_key(&settings, provider)? else { return Ok(None) };
+        let model = match provider {
             CloudProvider::Claude => settings.claude_model,
             CloudProvider::Openai => settings.openai_model,
             CloudProvider::Gemini => settings.gemini_model,
         };
-        Ok(Some(crate::cloud_engines::build(settings.cloud_provider, model, &settings.openai_base_url, key)?))
+        Ok(Some(crate::cloud_engines::build(provider, model, &settings.openai_base_url, key)?))
     }
 
     /// `true` si ese proveedor se puede usar: tiene clave o no la necesita.
@@ -104,6 +113,30 @@ impl EngineRouter {
             None => bail!(
                 "No hay ningún modelo listo. Descarga uno local o añade una clave de API en Ajustes › Modelo."
             ),
+        }
+    }
+
+    /// El que se ha elegido para un proyecto, o el de Nova.
+    pub fn chosen(&self, model: Option<&ProjectModel>) -> Result<Arc<dyn ModelEngine>> {
+        let Some(model) = model else { return self.interactive() };
+        let engine = if let Some(path) = model.id.strip_prefix("local:") {
+            let settings = self.engine_settings();
+            if settings.model_path.trim() == path {
+                self.local()
+            } else if std::path::Path::new(path).is_file() {
+                self.local.with_model(path, &model.mmproj)
+            } else {
+                None
+            }
+        } else {
+            match crate::model_choice::PROVIDERS.iter().find(|(_, id, _)| *id == model.id) {
+                Some((provider, ..)) => self.cloud_of(*provider)?,
+                None => None,
+            }
+        };
+        match engine {
+            Some(engine) => Ok(engine),
+            None => bail!("El modelo «{}», elegido para este proyecto, ya no está disponible. Elige otro en el proyecto.", model.name),
         }
     }
 

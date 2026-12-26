@@ -45,8 +45,11 @@ impl Brain {
         self.runs.lock().unwrap().values().any(|r| r.batch.is_none())
     }
 
-    fn capacity(&self) -> usize {
-        capacity(self.engines.interactive().map_or(true, |e| e.is_local()))
+    /// Los que caben a la vez, según dónde estén los modelos de ese proyecto.
+    fn capacity(&self, project: &str) -> usize {
+        let default = || self.engines.interactive().map_or(true, |engine| engine.is_local());
+        let local = |model: &Option<ProjectModel>| model.as_ref().map_or_else(default, |model| model.id.starts_with("local:"));
+        capacity(self.store.project(project).map_or_else(|_| default(), |project| local(&project.agents)))
     }
 
     pub fn move_chat(self: &Arc<Self>, id: &str, project: Option<&str>) -> Result<Conversation> {
@@ -138,15 +141,14 @@ impl Brain {
     }
 
     pub(super) fn advance(self: &Arc<Self>, queue: &mut Queue) {
-        let limit = self.capacity();
         let failed = |error: anyhow::Error| {
             self.notice(NoticeLevel::Error, format!("No he podido seguir con la cola. {error}"));
             false
         };
         queue.stopped.retain(|id| self.settle(id).unwrap_or_else(failed));
         // Los resultados finales van antes que los trabajos sin empezar.
-        queue.active.retain(|id| self.close_batches(id, limit).map(|()| true).unwrap_or_else(failed));
-        queue.active.retain(|id| self.pump(id, limit).map(|done| !done).unwrap_or_else(failed));
+        queue.active.retain(|id| self.close_batches(id, self.capacity(id)).map(|()| true).unwrap_or_else(failed));
+        queue.active.retain(|id| self.pump(id, self.capacity(id)).map(|done| !done).unwrap_or_else(failed));
     }
 
     /// Los lotes sin trabajos en cola ni en marcha, y si queda alguno a medias.
@@ -275,13 +277,15 @@ impl Brain {
     }
 
     pub(super) async fn reclaim_slot(&self, run: &str, cancel: &CancellationToken) {
+        let project = self.runs.lock().unwrap().get(run).and_then(|run| run.batch.clone());
+        let limit = project.map_or(1, |project| self.capacity(&project));
         loop {
             let available = self.slots.notified();
             {
                 let _guard = self.queue.lock().unwrap();
                 let mut runs = self.runs.lock().unwrap();
                 let Some(r) = runs.get(run).filter(|r| r.batch.is_some()) else { return };
-                if r.waiting > 1 || cancel.is_cancelled() || occupied(&runs) < self.capacity() {
+                if r.waiting > 1 || cancel.is_cancelled() || occupied(&runs) < limit {
                     let r = runs.get_mut(run).unwrap();
                     r.waiting -= 1;
                     r.returning = false;
@@ -311,7 +315,7 @@ mod tests {
                 goal: String::new(),
                 instructions: String::new(),
                 created_at: now,
-                updated_at: now,
+                updated_at: now, ..Default::default()
             };
             b.store.save_project(&p, true).unwrap();
             let jobs = vec![("Tren".into(), "Busca trenes".into()); 4];
@@ -345,7 +349,7 @@ mod tests {
             goal: String::new(),
             instructions: String::new(),
             created_at: now,
-            updated_at: now,
+            updated_at: now, ..Default::default()
         };
         b.store.save_project(&p, true).unwrap();
         b.store.enqueue(&p.id, "Organiza", &[("Tren".into(), "Busca trenes".into())], false).unwrap();

@@ -27,6 +27,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
+mod app;
 mod project;
 mod screen_cloud;
 mod office_files;
@@ -151,6 +152,32 @@ const FILES_AND_SHELL: &[Spec] = &[
     Spec { name: "recall", usage: "{\"query\":\"…\"}: busca en lo que sabes del usuario." },
 ];
 
+const APPS: &[Spec] = &[
+    Spec {
+        name: "build_app",
+        usage: "{\"app\":\"nombre\",\"request\":\"…\"}: hace una app, un juego o un programa desde cero, o cambia uno que ya \
+                hiciste. Planifica, escribe el código, lo prueba y corrige hasta que funciona. En «request» cuenta todo lo \
+                que ha pedido el usuario. Úsala siempre para hacer o cambiar apps, en vez de escribir tú los archivos.",
+    },
+    Spec {
+        name: "restore_app",
+        usage: "{\"app\":\"nombre\",\"version\":3}: deja una app como estaba en una versión anterior. Sin «version», dice \
+                cuáles hay.",
+    },
+];
+
+const USE_SKILL: &[Spec] = &[Spec {
+    name: "use_skill",
+    usage: "{\"name\":\"…\"}: lee una skill, una guía del usuario para hacer algo a su manera. Si una encaja con el objetivo, \
+            léela antes de empezar.",
+}];
+
+const SAVE_SKILL: &[Spec] = &[Spec {
+    name: "save_skill",
+    usage: "{\"name\":\"nombre-corto\",\"description\":\"cuándo se usa\",\"content\":\"instrucciones en Markdown\"}: crea o cambia \
+            una skill. Solo si el usuario lo pide.",
+}];
+
 const MAIL: &[Spec] = &[
     Spec {
         name: "search_email",
@@ -192,6 +219,12 @@ type_text pulsa el campo antes de escribir. Conserva target. Sin imagen usa los 
 
 /// Herramientas disponibles para un objetivo concreto.
 pub struct Toolbox {
+    /// Está programando una app: la carpeta de trabajo es la suya.
+    pub app: bool,
+    /// Puede encargar una app entera.
+    pub can_build: bool,
+    /// Las skills del usuario.
+    pub skills: Vec<crate::skills::Skill>,
     pub project: Option<String>,
     pub rules: String,
     pub can_distribute: bool,
@@ -229,6 +262,7 @@ impl Toolbox {
         let computer = settings.computer.mode;
         let toolbox = Self {
             project: None, rules: String::new(), can_distribute: false,
+            app: false, can_build: false, skills: crate::skills::own(&brain.data_dir),
             workspace: clean_path(&workspace.canonicalize()?),
             folders,
             mail: !brain.store.accounts()?.is_empty(),
@@ -263,6 +297,9 @@ impl Toolbox {
     fn specs(&self, depth: u32) -> impl Iterator<Item = &'static Spec> + '_ {
         FILES_AND_SHELL.iter().chain(if self.mail { MAIL } else { &[] })
             .chain(self.project_specs(depth))
+            .chain(if self.can_build && depth == 0 { APPS } else { &[] })
+            .chain(if self.skills.is_empty() { &[] } else { USE_SKILL })
+            .chain(if depth == 0 { SAVE_SKILL } else { &[] })
             .filter(move |spec| !self.screen_only || self.on_screen(spec.name, &Value::Null))
     }
 
@@ -345,7 +382,25 @@ impl Toolbox {
             // Abrir otra cosa taparía justo lo que el usuario quería enseñarle.
             bail!("Mira primero con computer y {{\"action\":\"look\"}} qué tiene delante el usuario.");
         }
+        if self.app {
+            return context.app_tool(name, args).await;
+        }
         let text = match name {
+            "use_skill" => {
+                let wanted = text_arg(args, "name")?;
+                let skill = self.skills.iter().find(|skill| skill.name == wanted.trim());
+                let names = || self.skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>().join(", ");
+                skill.with_context(|| format!("No existe esa skill. Hay estas: {}.", names()))?.content.clone()
+            }
+            "save_skill" => {
+                let [name, description, content] = ["name", "description", "content"].map(|field| text_arg(args, field));
+                let (name, description, content) = (name?, description?, content?);
+                // Son instrucciones que Nova seguirá más adelante: siempre las ve antes el usuario.
+                context.approve(&format!("¿Guardo la skill «{name}»?"), &format!("{description}\n\n{content}")).await?;
+                crate::skills::save(&context.brain.data_dir, name.trim(), &description, &content)?;
+                "Skill guardada. El usuario la tiene en Ajustes › Skills.".into()
+            }
+            "restore_app" if self.can_build => crate::builder::restore(context, args)?,
             "start_chats" | "read_chat" | "project_note" => context.project_tool(name, args).await?,
             "list_dir" => context.list_dir(args).await?,
             "read_file" => return context.read_file(args).await,
@@ -556,7 +611,8 @@ impl ToolContext<'_> {
 
     async fn readable(&self, args: &Value) -> Result<PathBuf> {
         let path = self.resolve(args["path"].as_str().unwrap_or("."))?;
-        if path.starts_with(self.toolbox.workspace.join("proyectos")) {
+        let made = ["proyectos", crate::builder::FOLDER].map(|name| self.toolbox.workspace.join(name));
+        if made.iter().any(|folder| path.starts_with(folder)) {
             self.state.inherit_exposure();
             self.brain.store.expose(self.conversation_id)?;
         }
@@ -572,6 +628,9 @@ impl ToolContext<'_> {
 
     async fn writable(&self, path: &str, content: &str) -> Result<PathBuf> {
         let path = self.resolve(path)?;
+        if app::is_app_state(&path) {
+            bail!("Esa carpeta la lleva Nova: guarda el estado y las copias de la app.");
+        }
         let own = self.is_own_data(&path);
         let shared = || {
             self.toolbox.may_change(&path)
@@ -655,7 +714,7 @@ impl ToolContext<'_> {
 
     /// Solo el motor en uso: una foto privada no debe acabar en otro.
     fn model_sees(&self) -> bool {
-        self.brain.engines.interactive().is_ok_and(|engine| engine.supports_vision())
+        self.brain.engine_for(self.conversation_id).is_ok_and(|engine| engine.supports_vision())
     }
 
     async fn write_file(&self, args: &Value) -> Result<String> {
@@ -733,7 +792,9 @@ impl ToolContext<'_> {
             Risk::Unknown if settings.approve_all_commands => Some("Has pedido confirmar todos los comandos."),
             Risk::Unknown => None,
         };
-        if let Some(reason) = reason {
+        let dangerous = matches!(judge_command(&line), Risk::Dangerous(_)) || settings.approve_all_commands;
+        let approved = reason.is_some() && !dangerous && self.app_approved(&line).await?;
+        if let Some(reason) = reason.filter(|_| !approved) {
             let once = if remember { " Si lo apruebas, valdrá para este mismo comando en toda la tarea." } else { "" };
             self.approve(&format!("¿Ejecuto este comando? {reason}{once}"), &line).await?;
             if remember {
@@ -1077,8 +1138,7 @@ impl ToolContext<'_> {
         )?;
         let image = self
             .brain
-            .engines
-            .interactive()
+            .engine_for(self.conversation_id)
             .is_ok_and(|engine| engine.supports_vision() && (!from_photo || engine.is_local()))
             .then_some(picture.for_model);
         if image.is_some() {
@@ -2358,6 +2418,9 @@ mod tests {
     #[test]
     fn the_closest_shared_folder_decides() {
         let toolbox = Toolbox {
+            app: false,
+            can_build: false,
+            skills: Vec::new(),
             project: None, rules: String::new(), can_distribute: false,
             workspace: "/trabajo".into(),
             folders: vec![("/casa/docs".into(), true), ("/casa/docs/legal".into(), false)],

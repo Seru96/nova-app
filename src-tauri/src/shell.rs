@@ -146,13 +146,24 @@ async fn collect(mut stream: impl AsyncRead + Unpin) -> String {
 }
 
 pub async fn run(line: &str, folder: &Path, timeout: Duration, cancel: &CancellationToken) -> Result<Output> {
-    let mut child = shell_command(line)
+    finish(shell_command(line), folder, timeout, cancel).await
+}
+
+/// Un programa con sus argumentos, sin intérprete de por medio.
+pub async fn output(program: &Path, args: &[String], folder: &Path, timeout: Duration, cancel: &CancellationToken) -> Result<Output> {
+    let mut command = command(program);
+    command.args(args);
+    finish(command, folder, timeout, cancel).await
+}
+
+async fn finish(mut command: Command, folder: &Path, timeout: Duration, cancel: &CancellationToken) -> Result<Output> {
+    let mut child = command
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("no se pudo abrir el intérprete de comandos")?;
+        .context("no se pudo arrancar el programa")?;
     let stdout = child.stdout.take().context("sin salida del proceso")?;
     let stderr = child.stderr.take().context("sin salida de errores del proceso")?;
 

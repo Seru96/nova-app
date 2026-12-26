@@ -4,9 +4,10 @@
 use crate::attachments::Attachments;
 use crate::computer::ComputerControl;
 use crate::email::EmailProvider;
+use crate::builder::page::PageRunner;
 use crate::launcher::Launcher;
 use crate::mcp::McpHub;
-use crate::model_engine::{EngineRouter, LocalModel, CANCELLED};
+use crate::model_engine::{EngineRouter, LocalModel, CANCELLED, ModelEngine};
 use crate::oauth::{secret_name, AccountTokens, FixedToken, Login, OAuthConfig};
 use crate::protocol::*;
 use crate::secrets::Secrets;
@@ -63,6 +64,8 @@ pub struct Brain {
     pub engines: EngineRouter,
     pub computer: ComputerControl,
     pub launcher: Arc<dyn Launcher>,
+    /// Donde se prueban las apps que hace Nova.
+    pub pages: Arc<dyn PageRunner>,
     pub mcp: McpHub,
     pub http: reqwest::Client,
     /// Cambia de valor cada vez que se guardan ajustes, claves o cuentas.
@@ -86,6 +89,8 @@ pub struct BrainParts {
     pub local: Arc<dyn LocalModel>,
     pub computer: ComputerControl,
     pub launcher: Arc<dyn Launcher>,
+    /// Donde se prueban las apps que hace Nova.
+    pub pages: Arc<dyn PageRunner>,
 }
 
 impl Brain {
@@ -106,6 +111,7 @@ impl Brain {
             engines,
             computer: parts.computer,
             launcher: parts.launcher,
+            pages: parts.pages,
             mcp: McpHub::default(),
             http,
             config_version: watch::Sender::new(0),
@@ -261,6 +267,15 @@ impl Brain {
         self.submit(conversation_id, project_id, text, mode, attachments, ScreenRequest::Normal)
     }
 
+    /// El modelo que contesta en una conversación. En un proyecto puede haber uno
+    /// para el chat general, que coordina, y otro para los hilos.
+    pub fn engine_for(&self, conversation: &str) -> Result<Arc<dyn ModelEngine>> {
+        let Some(chat) = self.store.conversation(conversation)? else { return self.engines.interactive() };
+        let Some(project) = chat.project_id else { return self.engines.interactive() };
+        let project = self.store.project(&project)?;
+        self.engines.chosen(if chat.main { project.coordinator.as_ref() } else { project.agents.as_ref() })
+    }
+
     fn is_main(&self, conversation: Option<&str>) -> Result<bool> {
         let found = conversation.map(|id| self.store.conversation(id)).transpose()?.flatten();
         Ok(found.is_some_and(|c| c.main))
@@ -302,6 +317,8 @@ impl Brain {
             || mode == ChatMode::Agent
             // Los hilos no reciben los adjuntos: con ellos no se fuerza el reparto.
             || attachments.is_empty() && crate::intent::has_parts(text) && self.is_main(conversation_id.as_deref())?
+            || crate::intent::wants_app(text)
+            || crate::builder::continues(self, conversation_id.as_deref(), text)
             || crate::intent::is_order(text, !attachments.is_empty())
             || !chat::fits(self, conversation_id.as_deref(), project_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
@@ -687,6 +704,7 @@ pub fn node_name(settings: &Settings) -> String {
 pub mod testing {
     use super::*;
     use crate::computer::testing::{control, FakeDesktop};
+    use crate::builder::testing::FakePages;
     use crate::launcher::testing::FakeLauncher;
     use crate::model_engine::testing::ScriptedEngine;
 
@@ -705,15 +723,20 @@ pub mod testing {
 
         pub fn with_vision(replies: &[&str], vision: bool) -> Self {
             let engine = Arc::new(ScriptedEngine { vision, ..ScriptedEngine::new(replies) });
-            Self::build(engine.clone(), engine)
+            Self::build(engine.clone(), engine, Arc::new(FakePages))
         }
 
         /// Con otro motor, por ejemplo un modelo de verdad.
         pub fn with_engine(local: Arc<dyn LocalModel>) -> Self {
-            Self::build(local, Arc::default())
+            Self::build(local, Arc::default(), Arc::new(FakePages))
         }
 
-        fn build(local: Arc<dyn LocalModel>, engine: Arc<ScriptedEngine>) -> Self {
+        /// Con un modelo y una ventana de pruebas de verdad.
+        pub fn with_pages(local: Arc<dyn LocalModel>, pages: Arc<dyn PageRunner>) -> Self {
+            Self::build(local, Arc::default(), pages)
+        }
+
+        fn build(local: Arc<dyn LocalModel>, engine: Arc<ScriptedEngine>, pages: Arc<dyn PageRunner>) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let desktop = Arc::new(FakeDesktop::default());
             let launcher = Arc::new(FakeLauncher::default());
@@ -725,6 +748,7 @@ pub mod testing {
                 local,
                 computer: control(&desktop),
                 launcher: launcher.clone(),
+                pages,
             })
             .unwrap();
             Self { brain, engine, desktop, launcher, folder }

@@ -187,6 +187,18 @@ impl LocalModel for LocalEngine {
         self.shared.lock().unwrap().memory
     }
 
+    fn with_model(&self, path: &str, mmproj: &str) -> Option<Arc<dyn ModelEngine>> {
+        let mut settings = self.settings.read().unwrap().clone();
+        settings.engine.model_path = path.into();
+        settings.engine.mmproj_path = mmproj.into();
+        Some(Arc::new(Self {
+            settings: Arc::new(RwLock::new(settings)),
+            jobs: self.jobs.clone(),
+            shared: Arc::clone(&self.shared),
+            vision: Arc::default(),
+        }))
+    }
+
     fn preload(&self) {
         // Si el hilo ya no existe, el error saldrá al preguntar.
         let _ = self.jobs.send(Job::Load);
@@ -256,6 +268,9 @@ mod worker {
         mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdEvalError, MtmdInputText,
     };
     use llama_cpp_2::sampling::LlamaSampler;
+    use llama_cpp_2::token::data::LlamaTokenData;
+    use llama_cpp_2::token::data_array::LlamaTokenDataArray;
+    use llama_cpp_2::token::LlamaToken;
     use llama_cpp_2::{list_llama_ggml_backend_devices, DecodeError, LlamaBackendDeviceType};
     use std::ffi::CString;
     use std::num::NonZeroU32;
@@ -690,15 +705,13 @@ mod worker {
         };
 
         let mut samplers = Vec::new();
-        let json = match &request.format {
+        let mut grammar = match &request.format {
             OutputFormat::Json { grammar } => {
-                samplers.push(
-                    LlamaSampler::grammar(&chat.model, grammar, "root").context("gramática no válida")?,
-                );
-                true
+                Some(LlamaSampler::grammar(&chat.model, grammar, "root").context("gramática no válida")?)
             }
-            OutputFormat::Text => false,
+            OutputFormat::Text => None,
         };
+        let json = grammar.is_some();
         samplers.push(LlamaSampler::top_k(40));
         samplers.push(LlamaSampler::top_p(0.9, 1));
         samplers.push(LlamaSampler::temp(if json { 0.2 } else { 0.7 }));
@@ -717,8 +730,7 @@ mod worker {
             if cancel.is_cancelled() {
                 bail!(CANCELLED);
             }
-            // `sample` ya registra el token en la gramática.
-            let token = sampler.sample(&context, -1);
+            let token = pick(&context, &mut sampler, grammar.as_mut())?;
             started.get_or_insert_with(Instant::now);
             if chat.model.vocab().is_eog(token) {
                 break;
@@ -753,6 +765,29 @@ mod worker {
             bail!("el modelo local ha devuelto una respuesta vacía");
         }
         Ok(text)
+    }
+
+    /// Elige el siguiente token. Pasar la gramática por todo el vocabulario cuesta
+    /// más que calcular el token, y casi siempre el elegido ya la cumple: se mira
+    /// solo ese, y el resto únicamente si no vale.
+    fn pick(context: &LlamaContext<'_>, sampler: &mut LlamaSampler, grammar: Option<&mut LlamaSampler>) -> Result<LlamaToken> {
+        // `sample` ya registra el token.
+        let Some(grammar) = grammar else { return Ok(sampler.sample(context, -1)) };
+        let choose = |sampler: &mut LlamaSampler, mut all: LlamaTokenDataArray| {
+            all.apply_sampler(sampler);
+            all.selected_token().context("el modelo local no ha elegido ningún token")
+        };
+        let mut token = choose(sampler, context.token_data_array_ith(-1))?;
+        let mut only = LlamaTokenDataArray::new(vec![LlamaTokenData::new(token, 1.0, 0.0)], false);
+        only.apply_sampler(grammar);
+        if only.data[0].logit() == f32::NEG_INFINITY {
+            let mut all = context.token_data_array_ith(-1);
+            all.apply_sampler(grammar);
+            token = choose(sampler, all)?;
+        }
+        grammar.accept(token);
+        sampler.accept(token);
+        Ok(token)
     }
 
     fn evaluate_images(

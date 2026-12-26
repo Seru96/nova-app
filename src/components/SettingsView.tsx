@@ -36,6 +36,7 @@ import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
 import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
+import { SkillsSection } from "./SkillsSection";
 import { ModelSearch } from "./ModelSearch";
 import { OwnModels } from "./OwnModels";
 import { PairingCode } from "./PairingCode";
@@ -2739,6 +2740,8 @@ export function SettingsView() {
                 </div>
               </div>
             </Section>
+
+            <SkillsSection />
 
             <Section
               title="Red"

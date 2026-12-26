@@ -29,6 +29,7 @@ import type {
   QrImage,
   Project,
   ProjectDetail,
+  Skill,
   FileUpload,
   SecretName,
   Settings,
@@ -122,7 +123,8 @@ export const api = {
   projects: () => request<Project[]>("GET", "projects"),
   project: (id: string) => request<ProjectDetail>("GET", `projects/${id}`),
   createProject: (name: string, goal: string) => request<Project>("POST", "projects", { name, goal }),
-  updateProject: (id: string, changes: Partial<Pick<Project, "name" | "goal" | "instructions">>) =>
+  /** Los modelos van por su id. Vacío es el de Nova. */
+  updateProject: (id: string, changes: Partial<Record<"name" | "goal" | "instructions" | "coordinator" | "agents", string>>) =>
     request<Project>("PUT", `projects/${id}`, changes),
   deleteProject: (id: string, chats: boolean) =>
     request("DELETE", `projects/${id}${chats ? "?conversations=true" : ""}`),
@@ -147,6 +149,9 @@ export const api = {
   saveSecret: (name: SecretName, value: string) => request<void>("PUT", `secrets/${name}`, { value }),
   connectAccount: (provider: EmailProvider) => request<void>("POST", `accounts/${provider}/connect`),
   deleteAccount: (id: string) => request<void>("DELETE", `accounts/${id}`),
+  skills: () => request<Skill[]>("GET", "skills"),
+  saveSkill: ({ name, description, content }: Skill) => request<Skill>("PUT", `skills/${name}`, { description, content }),
+  deleteSkill: (name: string) => request<void>("DELETE", `skills/${name}`),
   modelChoices: () => request<ModelChoice[]>("GET", "models/choices"),
   chooseModel: (id: string) => request<ModelChoice[]>("POST", "models/choices", { id }),
   images: () => request<ImageStatus>("GET", "images"),

@@ -86,7 +86,10 @@ pub fn fits(brain: &Brain, conversation_id: Option<&str>, project_id: Option<&st
     if attachments.is_empty() {
         return Ok(true);
     }
-    let mut engine = brain.engines.interactive()?;
+    let mut engine = match conversation_id {
+        Some(id) => brain.engine_for(id)?,
+        None => brain.engines.interactive()?,
+    };
     if !attachments.images.is_empty() && !engine.supports_vision() {
         engine = brain.engines.vision()?;
     }
@@ -540,7 +543,7 @@ async fn generate(
     closing: Option<&Closing>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let mut engine = brain.engines.interactive()?;
+    let mut engine = brain.engine_for(conversation_id)?;
     let earlier = brain.store.messages(conversation_id)?;
     let attached = earlier.iter().rfind(|message| message.role == Role::User).map_or(0, |message| message.images.len());
     // También para seguir hablando de una imagen que envió antes.
@@ -839,6 +842,7 @@ mod tests {
             local: Arc::new(crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap()),
             computer: crate::computer::testing::control(&Arc::default()),
             launcher: Arc::new(crate::launcher::testing::FakeLauncher::default()),
+            pages: Arc::new(crate::builder::page::NoPages),
         })
         .unwrap();
         let photo = std::fs::read(given("NOVA_TEST_IMAGE")).unwrap();

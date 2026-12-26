@@ -96,7 +96,7 @@ impl ToolContext<'_> {
             }
             return Ok(screen);
         }
-        let chosen = self.brain.engines.interactive()?;
+        let chosen = self.brain.engine_for(self.conversation_id)?;
         if !decisions.allow(self, &*chosen).await? {
             bail!("No se permite enviar la pantalla a este modelo. Usa un modelo local.");
         }

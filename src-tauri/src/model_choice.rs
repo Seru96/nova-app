@@ -2,6 +2,7 @@
 
 use crate::model_files::file_label;
 use crate::models::Models;
+use crate::protocol::ProjectModel;
 use crate::settings::{CloudProvider, CustomModel, EnginePolicy, EngineSettings};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -33,7 +34,7 @@ enum Target {
     Cloud(CloudProvider),
 }
 
-const PROVIDERS: [(CloudProvider, &str, &str); 3] = [
+pub const PROVIDERS: [(CloudProvider, &str, &str); 3] = [
     (CloudProvider::Claude, "cloud:claude", "Claude"),
     (CloudProvider::Openai, "cloud:openai", "OpenAI"),
     (CloudProvider::Gemini, "cloud:gemini", "Gemini"),
@@ -144,6 +145,17 @@ pub fn choose(models: &Models, id: &str) -> Result<()> {
         brain.engines.preload_local();
     }
     Ok(())
+}
+
+/// Lo que hay que guardar para usar ese modelo solo en un proyecto.
+pub fn for_project(models: &Models, id: &str) -> Result<ProjectModel> {
+    let (choice, target) =
+        options(models)?.into_iter().find(|(choice, _)| choice.id == id).context("Ese modelo ya no está disponible.")?;
+    let mmproj = match target {
+        Target::Local(model) => model.mmproj,
+        Target::Cloud(_) => String::new(),
+    };
+    Ok(ProjectModel { id: choice.id, name: choice.name, mmproj })
 }
 
 /// Quita de la lista un modelo que Nova no descargó. Su archivo no se toca.

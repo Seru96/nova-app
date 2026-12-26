@@ -653,7 +653,7 @@ pub fn keep_word(brain: &Brain, message: &mut ChatMessage, request: &mut Request
 
 /// Segunda oportunidad: se pide solo el contenido, sin nada más.
 async fn write(brain: &Brain, message: &ChatMessage, request: &Request, cancel: &CancellationToken) -> Result<String> {
-    let engine = brain.engines.interactive()?;
+    let engine = brain.engine_for(&message.conversation_id)?;
     let window = engine.context_window();
     let max_tokens = 8_000.min((window / 3) as u32);
     let mut messages = crate::chat::history(brain, &message.conversation_id, window / 3, false, true)?;
@@ -1077,6 +1077,7 @@ mod tests {
             local: Arc::new(crate::local_engine::LocalEngine::start(settings, Arc::new(|| {})).unwrap()),
             computer: crate::computer::testing::control(&Arc::default()),
             launcher: Arc::new(crate::launcher::testing::FakeLauncher::default()),
+            pages: Arc::new(crate::builder::page::NoPages),
         })
         .unwrap();
         for (name, mode) in [("chat", ChatMode::Chat), ("agente", ChatMode::Agent)] {

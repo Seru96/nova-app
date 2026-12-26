@@ -154,14 +154,31 @@ pub fn title_from(text: &str) -> String {
     title
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
     pub goal: String,
     pub instructions: String,
+    /// El modelo del chat general, que planifica, reparte y repasa. Sin él, el de Nova.
+    #[serde(default)]
+    pub coordinator: Option<ProjectModel>,
+    /// El de los hilos y el de quien programa.
+    #[serde(default)]
+    pub agents: Option<ProjectModel>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Un modelo elegido para un proyecto. Lleva su nombre para poder decir cuál
+/// falta si ya no está.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectModel {
+    /// Como en el selector de modelos: `local:<ruta>` o `cloud:<proveedor>`.
+    pub id: String,
+    pub name: String,
+    pub mmproj: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

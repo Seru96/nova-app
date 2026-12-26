@@ -48,6 +48,13 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             }
         }
     }
+    for column in ["coordinator", "agents"] {
+        let missing: bool =
+            tx.query_row("SELECT count(*)=0 FROM pragma_table_info('projects') WHERE name=?1", [column], |r| r.get(0))?;
+        if missing {
+            tx.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {column} TEXT"))?;
+        }
+    }
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS by_project ON conversations(project_id, task);
          CREATE INDEX IF NOT EXISTS by_batch ON conversations(batch_id);
@@ -91,6 +98,10 @@ fn date(r: &Row<'_>, i: usize) -> rusqlite::Result<DateTime<Utc>> {
     Ok(DateTime::from_timestamp_millis(r.get(i)?).unwrap_or_default())
 }
 
+fn model(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<ProjectModel>> {
+    Ok(r.get::<_, Option<String>>(i)?.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
 fn project_row(r: &Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         id: r.get(0)?,
@@ -99,6 +110,8 @@ fn project_row(r: &Row<'_>) -> rusqlite::Result<Project> {
         instructions: r.get(3)?,
         created_at: date(r, 4)?,
         updated_at: date(r, 5)?,
+        coordinator: model(r, 6)?,
+        agents: model(r, 7)?,
     })
 }
 
@@ -107,20 +120,20 @@ fn touch(tx: &Connection, id: &str) -> Result<Project> {
         "UPDATE projects SET updated_at=max(updated_at+1,?2) WHERE id=?1",
         params![id, Utc::now().timestamp_millis()],
     )?;
-    Ok(tx.query_row("SELECT * FROM projects WHERE id=?1", [id], project_row)?)
+    Ok(tx.query_row("SELECT id,name,goal,instructions,created_at,updated_at,coordinator,agents FROM projects WHERE id=?1", [id], project_row)?)
 }
 
 impl Store {
     pub fn projects(&self) -> Result<Vec<Project>> {
         let db = self.db();
-        let mut stmt = db.prepare("SELECT * FROM projects ORDER BY updated_at DESC,rowid DESC")?;
+        let mut stmt = db.prepare("SELECT id,name,goal,instructions,created_at,updated_at,coordinator,agents FROM projects ORDER BY updated_at DESC,rowid DESC")?;
         let rows = stmt.query_map([], project_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn project(&self, id: &str) -> Result<Project> {
         self.db()
-            .query_row("SELECT * FROM projects WHERE id=?1", [id], project_row)
+            .query_row("SELECT id,name,goal,instructions,created_at,updated_at,coordinator,agents FROM projects WHERE id=?1", [id], project_row)
             .optional()?
             .context("Ese proyecto ya no existe.")
     }
@@ -131,21 +144,22 @@ impl Store {
             p.goal.chars().count() <= 1000 && p.instructions.chars().count() <= 4000,
             "Usa hasta 1.000 caracteres para la meta y 4.000 para las instrucciones."
         );
+        let model = |chosen: &Option<ProjectModel>| chosen.as_ref().map(serde_json::to_string).transpose();
         let mut db = self.db();
         let tx = db.transaction()?;
         let sql = if create {
-            "INSERT INTO projects VALUES (?1,?2,?3,?4,?5,?5)"
+            "INSERT INTO projects(id,name,goal,instructions,created_at,updated_at,coordinator,agents) VALUES (?1,?2,?3,?4,?5,?5,?6,?7)"
         } else {
-            "UPDATE projects SET name=?2,goal=?3,instructions=?4,updated_at=max(updated_at+1,?5) WHERE id=?1"
+            "UPDATE projects SET name=?2,goal=?3,instructions=?4,updated_at=max(updated_at+1,?5),coordinator=?6,agents=?7 WHERE id=?1"
         };
         ensure!(
-            tx.execute(sql, params![p.id, p.name.trim(), p.goal, p.instructions, Utc::now().timestamp_millis()])? == 1,
+            tx.execute(sql, params![p.id, p.name.trim(), p.goal, p.instructions, Utc::now().timestamp_millis(), model(&p.coordinator)?, model(&p.agents)?])? == 1,
             "Ese proyecto ya no existe."
         );
         if create {
             add_main(&tx, &p.id)?;
         }
-        let saved = tx.query_row("SELECT * FROM projects WHERE id=?1", [&p.id], project_row)?;
+        let saved = tx.query_row("SELECT id,name,goal,instructions,created_at,updated_at,coordinator,agents FROM projects WHERE id=?1", [&p.id], project_row)?;
         tx.commit()?;
         Ok(saved)
     }

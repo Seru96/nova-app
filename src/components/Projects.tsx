@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { MAX_FILES_BYTES, prepareFile, sizeText } from "../lib/attachments";
 import { projectSummary, PROJECTS_PROTOCOL } from "../lib/projects";
-import type { Project, ProjectDetail } from "../lib/protocol";
+import type { ModelChoice, Project, ProjectApp, ProjectDetail } from "../lib/protocol";
 import { useStore } from "../store";
 import { Plus, Temple, Trash2 } from "./icons";
 import { Button, Field, IconButton, inputClass, timeAgo } from "./ui";
@@ -241,6 +241,74 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   </details>;
 }
 
+const taskMarks = { done: ["✓", "Hecha"], blocked: ["!", "No ha salido"], pending: ["○", "Pendiente"] } as const;
+
+/** Por dónde va una app, y dónde está. */
+function AppProgress({ app }: { app: ProjectApp }) {
+  const done = app.tasks.filter((task) => task.state === "done").length;
+  const tests = app.tests === 1 ? "1 prueba pasada" : `${app.tests} pruebas pasadas`;
+  return <details className="rounded-lg border border-line px-3 text-sm">
+    <summary className="min-h-11 content-center">{app.name}
+      <span className="text-soft"> · {done} de {app.tasks.length} tareas{app.tests > 0 && ` · ${tests}`}</span>
+    </summary>
+    <ul className="space-y-1 pb-3">
+      {app.tasks.map((task, index) => <li key={index} className={task.state === "blocked" ? "text-warn" : undefined}>
+        <span aria-hidden>{taskMarks[task.state][0]} </span>
+        <span className="sr-only">{taskMarks[task.state][1]}: </span>
+        {task.title}
+      </li>)}
+      <li className="pt-1 text-xs break-all text-soft">{app.folder}</li>
+    </ul>
+  </details>;
+}
+
+/** Quién coordina y quién hace el trabajo. */
+function Models({ project }: { project: Project }) {
+  const [choices, setChoices] = useState<ModelChoice[]>();
+  const [saving, setSaving] = useState(false);
+  const attempt = useStore((s) => s.attempt);
+  useEffect(() => {
+    let current = true;
+    void attempt(() => api.modelChoices()).then((list) => {
+      if (current && list) setChoices(list);
+    });
+    return () => { current = false; };
+  }, [attempt]);
+
+  const nova = choices?.find((choice) => choice.active);
+  const picker = (role: "coordinator" | "agents", label: string, hint: string) => {
+    const chosen = project[role];
+    const missing = chosen && choices && !choices.some((choice) => choice.id === chosen.id);
+    return <Field label={label} hint={hint}>
+      <select className={inputClass + " min-h-11"} value={chosen?.id ?? ""} disabled={saving || !choices} onChange={async (e) => {
+        const id = e.target.value;
+        setSaving(true);
+        await attempt(() => api.updateProject(project.id, { [role]: id }));
+        setSaving(false);
+      }}>
+        <option value="">El de Nova{nova ? ` (${nova.name})` : ""}</option>
+        {chosen && !choices?.some((choice) => choice.id === chosen.id) &&
+          <option value={chosen.id}>{chosen.name}{missing ? " (ya no está)" : ""}</option>}
+        {(["local", "cloud"] as const).map((place) => {
+          const options = choices?.filter((choice) => choice.place === place) ?? [];
+          return options.length > 0 && <optgroup key={place} label={place === "local" ? "En tu ordenador" : "En la nube"}>
+            {options.map((choice) => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
+          </optgroup>;
+        })}
+      </select>
+    </Field>;
+  };
+  const find = (role: "coordinator" | "agents") =>
+    project[role] ? choices?.find((choice) => choice.id === project[role]?.id) : nova;
+  const [first, second] = [find("coordinator"), find("agents")];
+  const swaps = first?.place === "local" && second?.place === "local" && first.id !== second.id;
+  return <>
+    {picker("coordinator", "Coordinador", "Habla contigo en el chat general, planifica, reparte y repasa.")}
+    {picker("agents", "Agentes", "Hacen los hilos y programan las apps.")}
+    {swaps && <p className="text-sm text-soft">Los dos están en tu ordenador. Nova los carga por turnos para no llenar la memoria, y cada cambio tarda un poco.</p>}
+  </>;
+}
+
 function Shared({ project, revision }: { project: Project; revision: number }) {
   const { id } = project;
   const [detail, setDetail] = useState<ProjectDetail>();
@@ -271,6 +339,11 @@ function Shared({ project, revision }: { project: Project; revision: number }) {
       <Trash2 size={16} />
     </IconButton>;
   return <div className="min-w-0">
+    {!!detail?.apps?.length && <section className="space-y-3 border-t border-line py-4">
+      <h2 className={heading}>Aplicaciones</h2>
+      {detail.apps.map((app) => <AppProgress key={app.folder} app={app} />)}
+    </section>}
+    {detail?.apps && <Panel title="Modelos"><Models project={project} /></Panel>}
     <Panel title="Instrucciones"><Editable project={project} field="instructions" /></Panel>
     <Panel title={`Apuntes · ${detail?.notes.length ?? 0}`}>
       <textarea className={inputClass} aria-label="Nuevo apunte" maxLength={1000} placeholder="¿Qué deben recordar todos?"

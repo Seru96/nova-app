@@ -41,7 +41,7 @@ pub const PARTS_NOTE: &str = "\n\nEl usuario pide varias partes. Empieza con sta
 los hilos pídeles solo el contenido de su parte. Si quiere un archivo con todo junto, no lo crees ahora ni se lo pidas a \
 un hilo: Nova lo crea aquí al unir los resultados.";
 
-fn folder(brain: &Brain, id: &str) -> PathBuf {
+pub fn folder(brain: &Brain, id: &str) -> PathBuf {
     brain.settings().workspace(&brain.data_dir).join("proyectos").join(&id[..8])
 }
 
@@ -112,7 +112,7 @@ pub fn build(brain: &Brain, id: &str, own: &str, window: usize) -> Result<Projec
         dir.display(),
         p.goal,
         p.instructions
-    );
+    ) + &crate::builder::note(brain, Some(id));
     let rules: String = rules.chars().take(room).collect();
     room -= rules.chars().count();
     let files = db.project_files(id)?;
@@ -301,7 +301,7 @@ pub async fn close(
     batch: &str,
     cancel: CancellationToken,
 ) -> AgentStatus {
-    let closing = brain.engines.interactive().and_then(|engine| {
+    let closing = brain.engine_for(conversation_id).and_then(|engine| {
         let closing = brain.with_members(|| Closing::read(brain, batch, engine.context_window()))?;
         if closing.exposed {
             brain.store.expose(conversation_id)?;

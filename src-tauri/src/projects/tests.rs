@@ -14,7 +14,7 @@ fn project(db: &Store, name: &str) -> Project {
             goal: "Preparar el viaje".into(),
             instructions: "Usa euros".into(),
             created_at: now,
-            updated_at: now,
+            updated_at: now, ..Default::default()
         },
         true,
     )

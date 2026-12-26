@@ -42,6 +42,7 @@ desktop_modules!(
     attachments,
     autonomy,
     brain,
+    builder,
     chat,
     computer,
     desktop,
@@ -59,6 +60,7 @@ desktop_modules!(
     oauth,
     office,
     overlay,
+    page_window,
     pictures,
     previews,
     proactive_watcher,
@@ -67,6 +69,7 @@ desktop_modules!(
     server,
     settings,
     shell,
+    skills,
     store,
     stream_parser,
     telegram,
@@ -662,6 +665,34 @@ fn preview_page(previews: State<'_, Previews>, html: String) -> String {
     id
 }
 
+/// Los archivos de una app mientras Nova la prueba, solo para esa ventana.
+#[cfg(not(target_os = "ios"))]
+fn serve_test_page(path: &str) -> tauri::http::Response<Vec<u8>> {
+    let page = builder::page::serve(path);
+    let status = if page.is_some() { 200 } else { 404 };
+    let (kind, body) = page.unwrap_or(("text/plain", Vec::new()));
+    tauri::http::Response::builder()
+        .status(status)
+        .header("content-type", kind)
+        .header("content-security-policy", builder::page::POLICY)
+        .header("cache-control", "no-store")
+        .body(body)
+        .expect("respuesta fija")
+}
+
+/// Las órdenes de Nova son solo para su ventana: las de prueba llevan código recién escrito.
+fn only_main(
+    handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if invoke.message.webview_ref().label() != "main" {
+            invoke.resolver.reject("No permitido.");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 fn serve_preview(app: &AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
     let id = path.trim_start_matches('/');
     let pages = app.state::<Previews>();
@@ -957,6 +988,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol(builder::page::SCHEME, |_, request| serve_test_page(request.uri().path()))
         .on_window_event(desktop::on_window_event);
 
     #[cfg(target_os = "ios")]
@@ -970,7 +1002,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(only_main(tauri::generate_handler![
             app_info,
             connection_state,
             connect_local,
@@ -1032,7 +1064,7 @@ pub fn run() {
             set_editing,
             save_document,
             save_photo,
-        ])
+        ]))
         .setup(setup)
         .build(tauri::generate_context!())
         .expect("Nova no ha podido arrancar");

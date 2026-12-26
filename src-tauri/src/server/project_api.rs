@@ -18,9 +18,12 @@ struct Changes {
     name: Option<String>,
     goal: Option<String>,
     instructions: Option<String>,
+    /// El id del modelo, o vacío para usar el de Nova.
+    coordinator: Option<String>,
+    agents: Option<String>,
 }
 
-fn save(brain: &Brain, mut p: Project, changes: Changes, new: bool) -> Result<Json<Project>> {
+fn save(server: &Server, mut p: Project, changes: Changes, new: bool) -> Result<Json<Project>> {
     if let Some(name) = changes.name {
         p.name = name;
     }
@@ -29,6 +32,12 @@ fn save(brain: &Brain, mut p: Project, changes: Changes, new: bool) -> Result<Js
     }
     if let Some(instructions) = changes.instructions {
         p.instructions = instructions;
+    }
+    let brain = &server.brain;
+    for (chosen, model) in [(changes.coordinator, &mut p.coordinator), (changes.agents, &mut p.agents)] {
+        if let Some(id) = chosen {
+            *model = if id.is_empty() { None } else { Some(crate::model_choice::for_project(&server.models, &id)?) };
+        }
     }
     let project = brain.store.save_project(&p, new)?;
     if new {
@@ -49,27 +58,21 @@ async fn list(State(s): App) -> Api<Json<Vec<Project>>> {
 async fn create(State(s): App, Json(body): Json<Changes>) -> Api<Json<Project>> {
     let now = chrono::Utc::now();
     Ok(save(
-        &s.brain,
-        Project {
-            id: new_id(),
-            name: String::new(),
-            goal: String::new(),
-            instructions: String::new(),
-            created_at: now,
-            updated_at: now,
-        },
+        &s,
+        Project { id: new_id(), created_at: now, updated_at: now, ..Default::default() },
         body,
         true,
     )?)
 }
 
 async fn update(State(s): App, Path(id): Path<String>, Json(body): Json<Changes>) -> Api<Json<Project>> {
-    Ok(s.brain.with_members(|| save(&s.brain, s.brain.store.project(&id)?, body, false))?)
+    Ok(s.brain.with_members(|| save(&s, s.brain.store.project(&id)?, body, false))?)
 }
 
 async fn detail(State(s): App, Path(id): Path<String>) -> Api<Json<Value>> {
     let db = &s.brain.store;
-    Ok(Json(json!({"project":db.project(&id)?,"main":db.main_chat(&id)?,"notes":db.notes(&id)?,"files":db.project_files(&id)?})))
+    Ok(Json(json!({"project":db.project(&id)?,"main":db.main_chat(&id)?,"notes":db.notes(&id)?,"files":db.project_files(&id)?,
+        "apps":crate::builder::summaries(&s.brain, &id)})))
 }
 
 #[derive(Deserialize)]
@@ -185,6 +188,7 @@ mod tests {
             instructions: String::new(),
             created_at: now,
             updated_at: now,
+            ..Default::default()
         };
         let deleted = ServerEvent::ProjectDeleted { project_id: project.id.clone() };
         let saved = ServerEvent::ProjectUpserted { project };

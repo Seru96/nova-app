@@ -73,6 +73,7 @@ pub fn start(app: &AppHandle, secrets: Arc<Secrets>) -> Result<Desktop> {
         computer: ComputerControl::new(Arc::new(Screen), Arc::new(SystemInput::new(main_thread(app))), overlay)
             .desktop(app.clone()),
         launcher: Arc::new(SystemLauncher),
+        pages: Arc::new(crate::page_window::WindowPages::new(app.clone())),
         data_dir,
     })?;
     // Solo se rellena aquí, así que no puede estar ocupado.

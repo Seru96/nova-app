@@ -14,6 +14,7 @@ use crate::model_search::{Range, Sort};
 use crate::models::Models;
 use crate::office::Format;
 use crate::pairing::{Invitation, PairingCodes};
+use crate::skills::{self, Skill};
 use crate::protocol::*;
 use crate::secrets::Secrets;
 use crate::settings::{ServerSettings, Settings};
@@ -293,6 +294,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/models/{id}/files", delete(delete_model))
         .route("/memories", get(list_memories).post(add_memory))
         .route("/memories/{id}", delete(delete_memory))
+        .route("/skills", get(list_skills))
+        .route("/skills/{name}", put(save_skill).delete(delete_skill))
         .route("/telegram/pair", post(pair_telegram))
         .route("/notifications/test", post(test_notifications))
         .route("/watcher/run", post(run_watcher))
@@ -739,6 +742,25 @@ async fn forget_model(State(server): App, Json(model): Json<ExternalModel>) -> A
 
 async fn delete_model(State(server): App, Path(id): Path<String>) -> Api<Json<Value>> {
     server.models.delete(&id).await?;
+    Ok(Json(json!({})))
+}
+
+async fn list_skills(State(server): App) -> Api<Json<Vec<Skill>>> {
+    Ok(Json(skills::all(&server.brain.data_dir)))
+}
+
+#[derive(Deserialize)]
+struct SkillText {
+    description: String,
+    content: String,
+}
+
+async fn save_skill(State(server): App, Path(name): Path<String>, Json(skill): Json<SkillText>) -> Api<Json<Skill>> {
+    Ok(Json(skills::save(&server.brain.data_dir, &name, &skill.description, &skill.content)?))
+}
+
+async fn delete_skill(State(server): App, Path(name): Path<String>) -> Api<Json<Value>> {
+    skills::remove(&server.brain.data_dir, &name)?;
     Ok(Json(json!({})))
 }
 

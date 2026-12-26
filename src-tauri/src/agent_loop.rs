@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-const MAX_STEP_TOKENS: u32 = 8_000;
+pub const MAX_STEP_TOKENS: u32 = 8_000;
 /// Fallos seguidos antes de exigir otra estrategia y, si se puede, otro motor.
 const FAILURES_TO_CHANGE: u32 = 3;
 const FAILURES_TO_GIVE_UP: u32 = 10;
@@ -54,6 +54,10 @@ pub struct RunState {
     pub approved_hosts: Mutex<HashSet<String>>,
     /// Comandos exactos que el usuario ya ha aprobado (solo en modo automático).
     pub approved_commands: Mutex<HashSet<String>>,
+    /// El usuario deja ejecutar el código de la app que se está haciendo.
+    pub approved_app: AtomicBool,
+    /// Ya se ha hecho una app, con sus propias comprobaciones.
+    pub built: AtomicBool,
     /// Se han escrito archivos después de leer textos de terceros.
     pub mixed: AtomicBool,
     pub artifacts: Mutex<Vec<String>>,
@@ -92,12 +96,73 @@ impl NodeHandle {
         self.brain.emit(ServerEvent::AgentNodeUpdated { node });
     }
 
+    /// Empieza un nodo del árbol. `parent` es el que lo encarga.
+    pub fn start(brain: &Arc<Brain>, run_id: &str, conversation_id: &str, parent: Option<&AgentNode>, goal: &str) -> Self {
+        Self {
+            brain: Arc::clone(brain),
+            node: Mutex::new(AgentNode {
+                id: new_id(),
+                run_id: run_id.into(),
+                parent_id: parent.map(|parent| parent.id.clone()),
+                conversation_id: conversation_id.into(),
+                depth: parent.map_or(0, |parent| parent.depth + 1),
+                goal: goal.into(),
+                status: AgentStatus::Running,
+                engine: String::new(),
+                steps: Vec::new(),
+                result: None,
+                activity: None,
+                started_at: Utc::now(),
+                finished_at: None,
+            }),
+        }
+    }
+
+    pub fn finish(&self, outcome: &Result<String>, cancelled: bool) {
+        self.update(|node| {
+            node.finished_at = Some(Utc::now());
+            node.activity = None;
+            (node.status, node.result) = match outcome {
+                Ok(result) => (AgentStatus::Succeeded, Some(result.clone())),
+                Err(_) if cancelled => (AgentStatus::Cancelled, None),
+                Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
+            };
+            // Un paso sin terminar ya no va a tener salida.
+            if let Some(step) = node.steps.last_mut().filter(|step| step.ok.is_none()) {
+                step.ok = Some(false);
+            }
+        });
+    }
+
+    pub fn add_step(&self, decision: &Decision, input: String) {
+        self.update(|node| {
+            node.activity = None;
+            node.steps.push(AgentStep {
+                thought: decision.thought.clone(),
+                tool: decision.action.clone(),
+                input,
+                output: None,
+                ok: None,
+                at: Utc::now(),
+            });
+        });
+    }
+
+    pub fn close_step(&self, ok: bool, output: &str) {
+        self.update(|node| {
+            if let Some(step) = node.steps.last_mut() {
+                step.ok = Some(ok);
+                step.output = Some(tools::clip(output, SHOWN_OUTPUT));
+            }
+        });
+    }
+
     pub fn get(&self) -> AgentNode {
         self.node.lock().unwrap().clone()
     }
 
     /// Lo que está haciendo entre un paso y el siguiente.
-    fn doing(&self, text: impl Into<String>) {
+    pub fn doing(&self, text: impl Into<String>) {
         let activity = AgentActivity { text: text.into(), since: Utc::now() };
         self.update(|node| node.activity = Some(activity));
     }
@@ -137,7 +202,7 @@ struct Goal {
     /// Los archivos que espera recibir el usuario.
     wanted: Request,
     depth: u32,
-    parent: Option<String>,
+    parent: Option<AgentNode>,
 }
 
 #[derive(Clone)]
@@ -209,8 +274,9 @@ pub async fn resolve(
         toolbox.project = conversation.project_id;
         let mut shared = String::new();
         let mut project_tokens = 0;
+        toolbox.can_build = !screen && closing.is_none();
         if let Some(id) = &toolbox.project {
-            let window = brain.engines.interactive()?.context_window();
+            let window = brain.engine_for(conversation_id)?.context_window();
             let mut project = crate::projects::context(brain, conversation_id, window)?;
             if let Some(closing) = closing {
                 closing.adapt(&mut project);
@@ -222,8 +288,20 @@ pub async fn resolve(
             toolbox.rules = project.rules;
             shared = project.shared;
             toolbox.can_distribute = conversation.main && closing.is_none();
+            // Un hilo hace su parte. La app entera se encarga en el chat general.
+            toolbox.can_build = conversation.task.is_none() && closing.is_none();
             crate::projects::place(brain, id, conversation_id, &state).await?;
         }
+        if !screen {
+            if !toolbox.skills.is_empty() {
+                toolbox.rules.push_str(&format!("\n\nSkills del usuario, para leer con use_skill:\n{}", crate::skills::list(&toolbox.skills)));
+            }
+            if toolbox.can_build && toolbox.project.is_none() {
+                toolbox.rules.push_str(&crate::builder::note(brain, None));
+            }
+        }
+        let builds = toolbox.can_build
+            && (crate::intent::wants_app(goal) || crate::builder::continues(brain, Some(conversation_id), goal));
         for problem in problems {
             brain.notice(NoticeLevel::Error, problem);
         }
@@ -251,6 +329,9 @@ pub async fn resolve(
         }
         if !executor.done_before.is_empty() {
             earlier.push_str(&format!("\n\n{}", executor.done_before));
+        }
+        if builds {
+            return executor.build(None, goal, &earlier, None).await;
         }
         let text = match closing {
             Some(_) => format!("Da al usuario el resultado final de lo que pidió: {goal}"),
@@ -313,7 +394,7 @@ pub async fn resolve(
 /// Lo hablado antes, para entender «hazlo otra vez» o «el segundo», y las
 /// imágenes que acompañan al objetivo.
 fn earlier_messages(brain: &Brain, conversation_id: &str, editing: bool, project_tokens: usize, answers_last: bool) -> Result<(String, Vec<ImageData>)> {
-    let engine = brain.engines.interactive()?;
+    let engine = brain.engine_for(conversation_id)?;
     // Para editar basta el id. Evita mandar la referencia al chat en la nube antes del permiso.
     let sees = if editing {
         engine.is_local() && engine.supports_vision()
@@ -349,7 +430,7 @@ async fn attached_files(brain: &Brain, conversation_id: &str) -> Result<(String,
     let current = messages.iter().rfind(|message| message.role == Role::User).map(|message| message.id.clone());
     let folder = brain.settings().workspace(&brain.data_dir).join("adjuntos");
     // Lo que se incluye entero sin comerse el sitio de los pasos.
-    let mut room = brain.engines.interactive()?.context_window() / 4;
+    let mut room = brain.engine_for(conversation_id)?.context_window() / 4;
     let (mut note, mut names) = (String::new(), Vec::new());
     for message in &messages {
         for file in &message.files {
@@ -415,38 +496,9 @@ impl Executor {
     /// más abajo, por cada subobjetivo que delega el modelo.
     fn execute_goal(&self, goal: Goal) -> BoxFuture<'_, Result<String>> {
         Box::pin(async move {
-            let node = NodeHandle {
-                brain: Arc::clone(&self.brain),
-                node: Mutex::new(AgentNode {
-                    id: new_id(),
-                    run_id: self.run_id.clone(),
-                    parent_id: goal.parent.clone(),
-                    conversation_id: self.conversation_id.clone(),
-                    depth: goal.depth,
-                    goal: goal.text.clone(),
-                    status: AgentStatus::Running,
-                    engine: String::new(),
-                    steps: Vec::new(),
-                    result: None,
-                    activity: None,
-                    started_at: Utc::now(),
-                    finished_at: None,
-                }),
-            };
+            let node = NodeHandle::start(&self.brain, &self.run_id, &self.conversation_id, goal.parent.as_ref(), &goal.text);
             let outcome = self.solve(&goal, &node).await;
-            node.update(|node| {
-                node.finished_at = Some(Utc::now());
-                node.activity = None;
-                (node.status, node.result) = match &outcome {
-                    Ok(result) => (AgentStatus::Succeeded, Some(result.clone())),
-                    Err(_) if self.cancel.is_cancelled() => (AgentStatus::Cancelled, None),
-                    Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
-                };
-                // Un paso sin terminar ya no va a tener salida.
-                if let Some(step) = node.steps.last_mut().filter(|step| step.ok.is_none()) {
-                    step.ok = Some(false);
-                }
-            });
+            node.finish(&outcome, self.cancel.is_cancelled());
             outcome
         })
     }
@@ -538,7 +590,7 @@ impl Executor {
 
     async fn work(&self, goal: &Goal, node: &NodeHandle, draft: &mut Option<Draft>) -> Result<String> {
         let settings = self.brain.settings().agent;
-        let mut engine = self.brain.engines.interactive()?;
+        let mut engine = self.brain.engine_for(&self.conversation_id)?;
         node.update(|node| node.engine = engine.name());
         let screen = self.brain.screen_request(&self.run_id) != crate::brain::ScreenRequest::Normal;
         let mut system = self.system_prompt(goal.depth, if screen { 0 } else { settings.max_depth });
@@ -719,6 +771,7 @@ impl Executor {
                     ))
                 } else if goal.depth == 0
                     && reviews < MAX_REVIEWS
+                    && !self.state.built.load(Ordering::SeqCst)
                     // Llegar al pago es donde Nova se para: un repaso no debe empujarla a seguir.
                     && !self.brain.computer.at_payment(&self.run_id)
                     && (step > 1 || CLAIMS_ACTION.is_match(&result))
@@ -827,26 +880,11 @@ impl Executor {
     }
 
     fn add_step(&self, node: &NodeHandle, decision: &Decision, input: String) {
-        node.update(|node| {
-            node.activity = None;
-            node.steps.push(AgentStep {
-                thought: decision.thought.clone(),
-                tool: decision.action.clone(),
-                input,
-                output: None,
-                ok: None,
-                at: Utc::now(),
-            });
-        });
+        node.add_step(decision, input);
     }
 
     fn close_step(&self, node: &NodeHandle, ok: bool, output: &str) {
-        node.update(|node| {
-            if let Some(step) = node.steps.last_mut() {
-                step.ok = Some(ok);
-                step.output = Some(tools::clip(output, SHOWN_OUTPUT));
-            }
-        });
+        node.close_step(ok, output);
     }
 
     fn context<'a>(&'a self, goal: &'a Goal, node: &'a NodeHandle) -> ToolContext<'a> {
@@ -890,10 +928,44 @@ impl Executor {
                 let answer = context.ask(&question, options).await?;
                 Ok(tools::ToolOutput::text(format!("El usuario responde: {answer}")))
             }
+            "build_app" if self.toolbox.can_build && goal.depth == 0 => {
+                let request = text_arg(&decision.args, "request")?;
+                // Lo que escribió el usuario manda sobre el resumen del modelo.
+                let context = format!("Mensaje del usuario: {}\n\n{}", goal.text, goal.context);
+                let report = self.build(decision.args["app"].as_str(), &request, &context, Some(node)).await?;
+                self.state.built.store(true, Ordering::SeqCst);
+                Ok(tools::ToolOutput::text(report))
+            }
             "delegate" if can_delegate => self.delegate(&decision.args, goal, node).await,
             "delegate" => bail!("Aquí ya no se puede delegar más: resuélvelo directamente."),
             name => self.toolbox.run(name, &decision.args, &context).await,
         }
+    }
+
+    /// Encarga una app entera. Sin `parent`, es el propio objetivo.
+    async fn build(&self, app: Option<&str>, request: &str, context: &str, parent: Option<&NodeHandle>) -> Result<String> {
+        let own;
+        let node = match parent {
+            Some(node) => node,
+            None => {
+                own = NodeHandle::start(&self.brain, &self.run_id, &self.conversation_id, None, request);
+                &own
+            }
+        };
+        let site = crate::builder::Site {
+            brain: &self.brain,
+            run_id: &self.run_id,
+            conversation_id: &self.conversation_id,
+            project: self.toolbox.project.as_deref(),
+            cancel: &self.cancel,
+            state: &self.state,
+            node,
+        };
+        let outcome = crate::builder::build(&site, app, request, context).await;
+        if parent.is_none() {
+            node.finish(&outcome, self.cancel.is_cancelled());
+        }
+        outcome
     }
 
     async fn delegate(&self, args: &Value, goal: &Goal, node: &NodeHandle) -> Result<tools::ToolOutput> {
@@ -901,7 +973,7 @@ impl Executor {
         if goals.is_empty() || goals.len() > MAX_SUBGOALS {
             bail!("Delega entre 1 y {MAX_SUBGOALS} subobjetivos.");
         }
-        let parent = node.get().id;
+        let parent = node.get();
         let mut report = Vec::new();
         let mut any_ok = false;
         // Uno detrás de otro: comparten el modelo local y la pantalla.
@@ -1131,7 +1203,7 @@ pub fn text_arg(args: &Value, name: &str) -> Result<String> {
     }
 }
 
-fn one_line(args: &Value) -> String {
+pub fn one_line(args: &Value) -> String {
     let Some(map) = args.as_object() else { return args.to_string() };
     let parts: Vec<String> = map
         .iter()
@@ -1144,7 +1216,7 @@ fn one_line(args: &Value) -> String {
 }
 
 /// Primer objeto JSON de un texto que puede llevar explicaciones alrededor.
-fn first_json(text: &str) -> Result<Value> {
+pub fn first_json(text: &str) -> Result<Value> {
     let mut last = anyhow!("no hay ningún objeto JSON");
     for (at, _) in text.match_indices('{').take(20) {
         match serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>().next() {
@@ -1205,7 +1277,7 @@ fn may_repeat(decision: &Decision) -> bool {
 }
 
 /// Recorta los resultados antiguos cuando la conversación no cabe.
-fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
+pub fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
     let header = crate::computer::elements::HEADER;
     let mut latest = None;
     for (index, message) in messages.iter_mut().enumerate().rev() {
@@ -1265,7 +1337,7 @@ static FORMAT_DOUBT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-const JSON_RULES: &str = r#"
+pub const JSON_RULES: &str = r#"
 object ::= "{" ws ( member ( "," ws member )* )? "}" ws
 member ::= string ws ":" ws value
 array ::= "[" ws ( value ( "," ws value )* )? "]" ws
@@ -1280,8 +1352,11 @@ ws ::= [ \n\t]{0,8}
 /// Gramática GBNF que obliga al modelo local a elegir una acción existente.
 fn action_grammar(tools: &[String], can_delegate: bool) -> String {
     let control = ["finish", "ask_user"].into_iter().chain(can_delegate.then_some("delegate"));
-    let actions = control
-        .chain(tools.iter().map(String::as_str))
+    actions_grammar(control.chain(tools.iter().map(String::as_str)))
+}
+
+pub fn actions_grammar<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let actions = names
         .map(|name| format!("\"\\\"{name}\\\"\""))
         .collect::<Vec<_>>()
         .join(" | ");

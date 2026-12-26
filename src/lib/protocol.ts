@@ -15,8 +15,34 @@ export interface Project {
   name: string;
   goal: string;
   instructions: string;
+  /** El modelo del chat general. Sin él, el de Nova. */
+  coordinator?: ProjectModel | null;
+  /** El de los hilos y el de quien programa. */
+  agents?: ProjectModel | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ProjectModel {
+  id: string;
+  name: string;
+}
+
+/** Una app que hace Nova en un proyecto. */
+export interface ProjectApp {
+  name: string;
+  folder: string;
+  tests: number;
+  tasks: { title: string; state: "pending" | "done" | "blocked" }[];
+}
+
+/** Una guía que Nova lee cuando le hace falta. */
+export interface Skill {
+  name: string;
+  description: string;
+  content: string;
+  /** Las demás vienen con Nova. */
+  mine: boolean;
 }
 
 export interface ProjectNote {
@@ -33,6 +59,8 @@ export interface ProjectDetail {
   main: Conversation;
   notes: ProjectNote[];
   files: MessageFile[];
+  /** No lo mandan los ordenadores con una versión anterior. */
+  apps?: ProjectApp[];
 }
 
 export interface Conversation {
