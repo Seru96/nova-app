@@ -132,6 +132,8 @@ pub struct ReplyWriter {
     request: Request,
     /// Archivos que el modelo está escribiendo de nuevo, y su formato.
     renewed: Vec<(String, Format)>,
+    /// Los artefactos que ha escrito esta respuesta, con su versión anterior.
+    written: Vec<(String, Option<Artifact>)>,
     pub meter: Meter,
 }
 
@@ -161,6 +163,7 @@ files: Vec::new(),
             act: false,
             request: Request::default(),
             renewed: Vec::new(),
+            written: Vec::new(),
             meter: Meter::default(),
         })
     }
@@ -175,9 +178,27 @@ files: Vec::new(),
         crate::requested_files::keep_word(&self.brain, &mut self.message, &mut self.request)
     }
 
-    /// Una respuesta parada antes de escribir nada no se queda en blanco.
-    pub fn stopped(&mut self) -> Result<()> {
+    /// Una respuesta parada antes de escribir nada no se queda en blanco. Si era
+    /// el resultado de un reparto, lo que llevaba escrito tampoco sirve: daría por
+    /// hecho un documento cortado, y Nova cuenta después lo que hay de cada hilo.
+    pub fn stopped(&mut self, closing: bool) -> Result<()> {
         self.flush()?;
+        if closing {
+            self.message.content.clear();
+            for (id, earlier) in std::mem::take(&mut self.written) {
+                // Lo que ya es un archivo en el disco no se toca.
+                if self.brain.store.artifact(&id)?.is_some_and(|artifact| artifact.on_disk()) {
+                    continue;
+                }
+                match earlier {
+                    Some(artifact) => {
+                        self.brain.store.save_artifact(&artifact)?;
+                        self.brain.emit(ServerEvent::ArtifactCompleted { artifact });
+                    }
+                    None => self.brain.store.delete_artifact(&id)?,
+                }
+            }
+        }
         if self.message.content.trim().is_empty() {
             self.write("Respuesta parada antes de terminar.".into());
         }
@@ -231,6 +252,9 @@ files: Vec::new(),
                 let id = earlier.map_or_else(new_id, |artifact| artifact.id.clone());
                 if let Some(format) = earlier.and_then(|artifact| format_of(artifact.kind)) {
                     self.renewed.push((id.clone(), format));
+                }
+                if !self.written.iter().any(|(other, _)| *other == id) {
+                    self.written.push((id.clone(), earlier.cloned()));
                 }
                 let artifact = Artifact {
                     id,
@@ -323,7 +347,11 @@ files: Vec::new(),
     /// Cierra el mensaje, con el error si lo hubo, y lo guarda.
     pub fn finish(mut self, error: Option<String>) -> Result<()> {
         self.flush()?;
-        self.message.content = without_invented_images(self.message.content.trim());
+        self.message.content = without_invented_images(self.message.content.trim(), |url| {
+            // Ni las que llevan una ruta de este ordenador, que tampoco existen.
+            let home = crate::settings::home();
+            !home.is_some_and(|home| crate::local_paths::in_address(url, &[&home]))
+        });
         self.message.error = error;
         self.message.tokens_per_second = self.meter.tokens_per_second();
         self.brain.store.save_message(&self.message)?;
@@ -333,13 +361,15 @@ files: Vec::new(),
 }
 
 /// Quita las imágenes en Markdown que no llevan a ningún sitio, como
-/// `![Vela](bc8d8796)`: las de Nova se enseñan con su tarjeta. Respeta las de
-/// internet, los enlaces y el código.
-fn without_invented_images(text: &str) -> String {
+/// `![Vela](bc8d8796)`: las de Nova se enseñan con su tarjeta. Respeta los
+/// enlaces, el código y las de internet que `real` reconozca.
+pub fn without_invented_images(text: &str, real: impl Fn(&str) -> bool) -> String {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut clean = String::new();
     let mut from = 0;
     let mut in_link = false;
+    // Si no había nada más, al menos queda lo que decía la imagen.
+    let mut name = String::new();
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
             Event::Start(Tag::Link { .. }) => in_link = true,
@@ -347,9 +377,11 @@ fn without_invented_images(text: &str) -> String {
             // Dentro de un enlace, quitarla lo dejaría sin nada que pulsar.
             Event::Start(Tag::Image { dest_url, .. }) if !in_link && range.start >= from => {
                 let url = dest_url.to_lowercase();
-                if ["http://", "https://", "data:image/"].iter().any(|real| url.starts_with(real)) {
+                let web = ["http://", "https://"].iter().any(|start| url.starts_with(start));
+                if url.starts_with("data:image/") || web && real(&dest_url) {
                     continue;
                 }
+                name = text[range.start + 2..range.end].split(']').next().unwrap_or_default().into();
                 clean.push_str(&text[from..range.start]);
                 from = range.end;
                 let rest = &text[from..];
@@ -365,7 +397,7 @@ fn without_invented_images(text: &str) -> String {
     }
     clean.push_str(&text[from..]);
     let clean = clean.trim();
-    if clean.is_empty() { text.into() } else { clean.into() }
+    if clean.is_empty() { name } else { clean.into() }
 }
 
 /// Historial listo para el modelo, con los artefactos en su sitio y recortado
@@ -525,7 +557,7 @@ pub async fn reply(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    let kept = if status == AgentStatus::Cancelled { writer.stopped(closing.is_some()) } else { Ok(()) };
     if let Err(error) = kept.and_then(|()| writer.finish(error)) {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
         return AgentStatus::Failed;
@@ -648,7 +680,7 @@ mod tests {
             ("Mira ![Vela](vela.png) qué bien.", "Mira qué bien."),
             ("![a](x)\n![b](y)\nListo", "Listo"),
         ] {
-            assert_eq!(without_invented_images(text), expected);
+            assert_eq!(without_invented_images(text, |_| true), expected);
         }
         for same in [
             "![Mac](https://x.com/a.png) y [web](https://a.es)",
@@ -656,10 +688,11 @@ mod tests {
             "Se escribe `![Vela](vela.png)`.",
             "```md\n![Vela](vela.png)\n```",
             "[![Vela](vela.png)](https://a.es)",
-            "![Vela](bc8d8796)",
         ] {
-            assert_eq!(without_invented_images(same), same);
+            assert_eq!(without_invented_images(same, |_| true), same);
         }
+        assert_eq!(without_invented_images("![Vela](bc8d8796)", |_| true), "Vela");
+        assert_eq!(without_invented_images("Hecha. ![Vela](https://nova.ai/vela.png)", |_| false), "Hecha.");
     }
 
     #[tokio::test]

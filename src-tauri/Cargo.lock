@@ -3617,7 +3617,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anthropic",
  "anyhow",
@@ -3652,6 +3652,7 @@ dependencies = [
  "objc2-photos",
  "objc2-ui-kit",
  "pdf-extract",
+ "percent-encoding",
  "pulldown-cmark",
  "qrcode",
  "quick-xml 0.42.0",

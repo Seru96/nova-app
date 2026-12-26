@@ -1,6 +1,6 @@
 //! Herramientas del agente y las reglas que deciden cuándo pedir permiso.
 
-use crate::agent_loop::{text_arg, NodeHandle, RunState};
+use crate::agent_loop::{links, text_arg, NodeHandle, RunState};
 use crate::autonomy::{self, Everyday};
 use crate::brain::Brain;
 use crate::computer::{aim, capture::Frame, Action, Sighting, Supervisor};
@@ -12,7 +12,7 @@ use crate::office::Format;
 use crate::pictures::{self, Picture};
 use crate::protocol::*;
 use crate::settings::{home, ComputerMode, SharedFolder};
-use crate::{documents, shell};
+use crate::{documents, local_paths, shell};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -712,6 +712,9 @@ impl ToolContext<'_> {
 
     async fn run_command(&self, args: &Value) -> Result<String> {
         let line = text_arg(args, "command")?;
+        for link in links(&line) {
+            self.check_address(&link)?;
+        }
         let settings = self.brain.settings().agent;
         let auto = self.auto();
         let mut remember = false;
@@ -793,6 +796,36 @@ impl ToolContext<'_> {
 
     // ----------------------------------------------------------------- Web ---
 
+    /// Los modelos se inventan direcciones con rutas de este ordenador. Pedirlas
+    /// las entregaría a un sitio ajeno, así que ni se pregunta. Las que ha escrito
+    /// el usuario o ha devuelto una herramienta sí se abren.
+    fn check_address(&self, url: &str) -> Result<()> {
+        if self.state.has_seen(url) || Url::parse(url).is_ok_and(|url| is_internal(&url)) {
+            return Ok(());
+        }
+        if self.is_local(url, local_paths::in_address) {
+            bail!(
+                "Esa dirección lleva una ruta de este ordenador o el nombre de su usuario y no ha salido de ningún \
+                 resultado: no se abre. No la uses. Si es una página de verdad, pide al usuario que la escriba."
+            );
+        }
+        Ok(())
+    }
+
+    /// Lo que se escribe en un buscador también sale a internet.
+    fn check_words(&self, words: &str) -> Result<()> {
+        if self.is_local(words, local_paths::has_path) {
+            bail!("Esa búsqueda lleva una ruta de este ordenador: no se envía. Búscalo sin la ruta.");
+        }
+        Ok(())
+    }
+
+    fn is_local(&self, text: &str, check: fn(&str, &[&Path]) -> bool) -> bool {
+        // Sin carpeta personal, la primera queda vacía y no cuenta.
+        let home = home().unwrap_or_default();
+        check(text, &[&home, &self.toolbox.workspace])
+    }
+
     async fn check_host(&self, url: &Url) -> Result<()> {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("Solo se admiten direcciones http y https.");
@@ -859,6 +892,7 @@ impl ToolContext<'_> {
 
     async fn http_get(&self, args: &Value) -> Result<String> {
         let url = parse_url(&text_arg(args, "url")?)?;
+        self.check_address(url.as_str())?;
         if let Some(name) = args["save_as"].as_str().filter(|name| !name.trim().is_empty()) {
             return self.save_download(url, name).await;
         }
@@ -913,12 +947,14 @@ impl ToolContext<'_> {
         let (target, shown) = match (given("search"), given("url"), given("path")) {
             (None, None, None) => (None, String::new()),
             (Some(words), None, None) => {
+                self.check_words(words)?;
                 let url = Url::parse_with_params("https://www.google.com/search", [("q", words)])?;
                 (Some(Target::Page(url)), format!("la búsqueda «{words}»"))
             }
             // Con una dirección, la búsqueda sobra: algunos modelos rellenan las dos.
             (_, Some(url), None) => {
                 let url = parse_url(url)?;
+                self.check_address(url.as_str())?;
                 (Some(Target::Page(url.clone())), url.to_string())
             }
             (None, None, Some(_)) => {
@@ -1092,7 +1128,9 @@ impl ToolContext<'_> {
         let given = |name: &str| args[name].as_str().map(str::trim).filter(|text| !text.is_empty());
         let (picture, name, source) = match (given("url"), given("path"), given("search")) {
             (Some(url), None, None) => {
-                let (picture, url) = self.download_picture(parse_url(url)?).await?;
+                let url = parse_url(url)?;
+                self.check_address(url.as_str())?;
+                let (picture, url) = self.download_picture(url).await?;
                 (picture, String::new(), url.to_string())
             }
             (None, Some(_), None) => {
@@ -1100,7 +1138,10 @@ impl ToolContext<'_> {
                 let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 (load_picture(&path).await?, name, path.display().to_string())
             }
-            (None, None, Some(words)) => self.search_picture(words).await?,
+            (None, None, Some(words)) => {
+                self.check_words(words)?;
+                self.search_picture(words).await?
+            }
             _ => bail!("Indica uno de estos argumentos: «url», «path» o «search»."),
         };
         let title = match given("title") {
@@ -1348,6 +1389,9 @@ impl ToolContext<'_> {
     // ------------------------------------------------------ Pantalla y MCP ---
 
     async fn computer(&self, args: &Value) -> Result<ToolOutput> {
+        for link in args["text"].as_str().map(links).unwrap_or_default() {
+            self.check_address(&link)?;
+        }
         let screen = self.screen_model().await?;
         let action = crate::computer::Request::parse(args, screen.vision.is_some(), screen.window)?;
         self.mark_private();
@@ -2110,6 +2154,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_paths_never_travel_to_the_internet() {
+        use serde_json::json;
+        const URL: &str = "https://nova.invalid/Library/Application%20Support/com.nova/vela.png";
+        let command = format!("curl {URL}");
+        let calls = [
+            call("http_get", json!({ "url": URL })),
+            call("http_get", json!({ "url": URL, "save_as": "vela.png" })),
+            call("show_image", json!({ "url": URL })),
+            call("open", json!({ "url": URL })),
+            call("open", json!({ "search": "error en C:\\Users\\ana\\a.txt" })),
+            call("run_command", json!({ "command": command })),
+        ];
+        // De una en una: varios fallos seguidos terminan el encargo.
+        for action in &calls {
+            let test = TestBrain::new(&[action, END, OK]);
+            let asked = answer_all(&test, InterventionAnswer::Approve);
+            let steps = run(&test, "Enséñame la vela").await;
+            assert!(steps[0].output.as_ref().unwrap().contains("ruta de este ordenador"), "{:?}", steps[0]);
+            assert!(asked.lock().unwrap().is_empty(), "no se pregunta: {action}");
+        }
+        // Si la escribe el usuario, es suya.
+        let test = TestBrain::new(&[&calls[0], END, OK]);
+        let steps = run(&test, &format!("Lee {URL}")).await;
+        assert!(!steps[0].output.as_ref().unwrap().contains("ruta de este ordenador"), "{:?}", steps[0]);
+    }
+
+    #[tokio::test]
     async fn a_picture_from_a_page_is_shown_in_the_chat() {
         let base = serve(picture_server()).await;
         let read = call("http_get", serde_json::json!({ "url": format!("{base}/pagina") }));
@@ -2119,7 +2190,7 @@ mod tests {
             "create_artifact",
             serde_json::json!({ "title": "Mac mini", "kind": "image", "content": format!("{base}/foto.png") }),
         );
-        let markdown = call("finish", serde_json::json!({ "result": "![Mac](https://x.com/a.png)" }));
+        let markdown = call("finish", serde_json::json!({ "result": format!("![Mac]({base}/foto.png)") }));
         let test = TestBrain::with_vision(&[&read, &show, &wrong, &by_artifact, &markdown, END, OK], true);
         answer_all(&test, InterventionAnswer::Approve);
         let steps = run(&test, "Enséñame un Mac mini").await;
