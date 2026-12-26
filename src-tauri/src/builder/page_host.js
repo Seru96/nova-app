@@ -202,6 +202,11 @@
         await load();
         await limited(Promise.resolve().then(run));
         await pause(20);
+        const blank = [...app().document.querySelectorAll("button")].find((item) => item.getClientRects().length && !item.innerText.trim()
+          && !item.querySelector("img,svg,canvas") && app().getComputedStyle(item).backgroundImage === "none"
+          && ["::before", "::after"].every((part) => ["none", "normal"].includes(app().getComputedStyle(item, part).content)));
+        const said = blank && `Hay un botón sin texto ni icono, que se ve vacío: ${blank.outerHTML.slice(0, 120)}`;
+        if (said && !report.warnings.some((known) => known.startsWith("Hay un botón sin texto"))) report.warnings.push(said);
         if (report.errors.length > before) result.error = `La página da un error durante la prueba: ${report.errors[before]}`;
       } catch (error) {
         const more = hint();
