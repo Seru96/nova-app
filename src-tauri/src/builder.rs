@@ -138,11 +138,14 @@ pub fn note(brain: &Brain, project: Option<&str>) -> String {
     )
 }
 
-/// Sigue con la app de la que se habla en esta conversación.
-pub fn continues(brain: &Brain, conversation: Option<&str>, text: &str) -> bool {
-    let Some(conversation) = conversation.filter(|_| crate::intent::wants_change(text)) else { return false };
-    let Ok(Some(chat)) = brain.store.conversation(conversation) else { return false };
-    talked_about(&place(brain, chat.project_id.as_deref()), conversation).is_some()
+/// `true` si es una app nueva, o un cambio en la de esta conversación. Mientras el modo
+/// está en pruebas, solo en los proyectos: fuera, Nova hace una página como siempre.
+pub fn takes(brain: &Brain, conversation: Option<&str>, project: Option<&str>, text: &str) -> bool {
+    let chat = conversation.and_then(|id| brain.store.conversation(id).ok().flatten());
+    let Some(project) = chat.as_ref().and_then(|chat| chat.project_id.as_deref()).or(project) else { return false };
+    crate::intent::wants_app(text)
+        || crate::intent::wants_change(text)
+            && conversation.is_some_and(|conversation| talked_about(&place(brain, Some(project)), conversation).is_some())
 }
 
 fn talked_about(place: &Path, conversation: &str) -> Option<App> {
@@ -229,8 +232,22 @@ pub async fn build(site: &Site<'_>, name: Option<&str>, request: &str, context: 
     if app.exposed {
         site.state.inherit_exposure();
     }
-    builder.work(&mut app).await?;
-    builder.report(&app).await
+    let stopped = match builder.work(&mut app).await {
+        Ok(()) => None,
+        Err(error) if site.cancel.is_cancelled() => return Err(error),
+        Err(error) => Some(error),
+    };
+    if app.count(TaskState::Done) == 0 && !builder.recover(&app).await? {
+        let reason = app.jobs.iter().find(|job| job.state == TaskState::Blocked).map(|job| job.note.as_str()).unwrap_or_default();
+        return Err(stopped.unwrap_or_else(|| anyhow::anyhow!("No he conseguido hacer «{}» con este modelo. {reason}", app.name)));
+    }
+    builder.report(&app, stopped).await
+}
+
+/// Lo que hay se puede abrir y usar, aunque falle alguna prueba o falten.
+fn opens(checked: &checks::Checked) -> bool {
+    let small = |problem: &String| problem.starts_with("Prueba «") || problem.starts_with(&format!("Falta {}", page::TESTS));
+    checked.problems.iter().all(small)
 }
 
 impl Builder<'_> {
@@ -576,20 +593,35 @@ impl Builder<'_> {
         Ok(missing)
     }
 
+    /// Ninguna tarea ha salido del todo. Deja puesto el último intento que se puede abrir, si lo hay.
+    async fn recover(&self, app: &App) -> Result<bool> {
+        self.site.node.doing("Buscando la última copia que funciona");
+        let toolbox = Toolbox::for_app(self.site.brain, &app.root)?;
+        let context = self.context(&toolbox, self.site.node, &app.name);
+        // En un cambio, la app sigue como estaba: no hay nada que buscar.
+        if app.root.join("index.html").is_file() && opens(&checks::run(&app.root, &context).await?) {
+            return Ok(true);
+        }
+        let start = versions::save(&app.root, "Antes de buscar una copia")?;
+        for version in versions::list(&app.root).iter().rev().filter(|version| version.files.contains_key("index.html")).take(6) {
+            versions::restore(&app.root, version.number, "Antes de buscar una copia")?;
+            if opens(&checks::run(&app.root, &context).await?) {
+                return Ok(true);
+            }
+        }
+        versions::restore(&app.root, start, "Antes de buscar una copia")?;
+        Ok(false)
+    }
+
     /// Lo que se le cuenta al usuario: solo lo que se ha comprobado.
-    async fn report(&self, app: &App) -> Result<String> {
+    async fn report(&self, app: &App, stopped: Option<anyhow::Error>) -> Result<String> {
         self.site.node.doing("Última comprobación");
         let toolbox = Toolbox::for_app(self.site.brain, &app.root)?;
         let context = self.context(&toolbox, self.site.node, &app.name);
         let checked = checks::run(&app.root, &context).await?;
-        let done = app.count(TaskState::Done);
-        if done == 0 {
-            let reason = app.jobs.iter().find(|job| job.state == TaskState::Blocked).map(|job| job.note.as_str()).unwrap_or_default();
-            bail!("No he conseguido hacer «{}» con este modelo. {reason}", app.name);
-        }
-        let blocked: Vec<&Job> = app.jobs.iter().filter(|job| job.state == TaskState::Blocked).collect();
+        let blocked: Vec<&Job> = app.jobs.iter().filter(|job| job.state != TaskState::Done).collect();
         let mut text = if !checked.ok() {
-            format!("**{}** está a medias. {}", app.name, checked.text())
+            format!("**{}** está a medias. {}", app.name, worker::gist(&checked.text()).join("\n"))
         } else if blocked.is_empty() {
             let tests = match checked.passed.len() {
                 0 => String::new(),
@@ -609,6 +641,9 @@ impl Builder<'_> {
                 text.push_str(&format!("\n- {}", job.title));
             }
             text.push_str("\n\nDime «sigue» y lo intento otra vez, o elige en el proyecto un modelo más capaz para los agentes.");
+        }
+        if let Some(error) = stopped {
+            text.push_str(&format!("\n\nMe he parado antes de acabar: {}", clip(&format!("{error:#}"), 300)));
         }
         for item in &checked.untested {
             text.push_str(&format!("\n\nNo he podido probar {item}"));
@@ -632,7 +667,8 @@ pub mod testing {
     use std::path::Path;
     use tokio_util::sync::CancellationToken;
 
-    /// Hace de navegador: una página falla si su programa dice `ROTO` o `ILEGIBLE`.
+    /// Hace de navegador: una página falla si su programa dice `ROTO` o
+    /// `ILEGIBLE`, y sus pruebas si dice `MAL`.
     pub struct FakePages;
 
     #[async_trait]
@@ -648,7 +684,7 @@ pub mod testing {
                     () if code.contains("ROTO") => vec!["ReferenceError: ROTO (app.js, línea 1)".into()],
                     () => vec![],
                 },
-                tests: names.map(|name| PageTest { name: name.into(), error: None }).collect(),
+                tests: names.map(|name| PageTest { name: name.into(), error: code.contains("MAL").then(|| "Se esperaba 1, y es 0".into()) }).collect(),
                 ..Default::default()
             }))
         }

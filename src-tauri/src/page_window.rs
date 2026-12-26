@@ -221,12 +221,13 @@ mod tests {
                 settings.agent.workspace = output;
                 test.brain.save_settings(settings).unwrap();
             }
+            let mut project = Some(test.project());
             let goals = std::env::var("NOVA_TEST_GOALS").unwrap_or_else(|_| "Hazme una app de tareas pendientes".into());
             let (start, mut chat, mut steps) = (std::time::Instant::now(), None, HashMap::new());
             for goal in goals.split(';') {
                 println!("\n== {goal}");
                 let mut events = test.brain.subscribe();
-                let id = test.brain.send_chat(chat.take(), goal, ChatMode::Agent, Default::default()).unwrap();
+                let id = test.brain.send_in_project(chat.take(), project.take(), goal, ChatMode::Agent, Default::default()).unwrap();
                 loop {
                     match events.recv().await {
                         Ok(ServerEvent::AgentNodeUpdated { node }) => {

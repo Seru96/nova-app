@@ -22,7 +22,7 @@ pub struct Version {
     pub number: u32,
     pub title: String,
     pub at: DateTime<Utc>,
-    files: BTreeMap<String, String>,
+    pub files: BTreeMap<String, String>,
 }
 
 /// Los archivos de la app, con rutas relativas con «/» y en orden.

@@ -317,8 +317,7 @@ impl Brain {
             || mode == ChatMode::Agent
             // Los hilos no reciben los adjuntos: con ellos no se fuerza el reparto.
             || attachments.is_empty() && crate::intent::has_parts(text) && self.is_main(conversation_id.as_deref())?
-            || crate::intent::wants_app(text)
-            || crate::builder::continues(self, conversation_id.as_deref(), text)
+            || crate::builder::takes(self, conversation_id.as_deref(), project_id.as_deref(), text)
             || crate::intent::is_order(text, !attachments.is_empty())
             || !chat::fits(self, conversation_id.as_deref(), project_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
@@ -729,6 +728,22 @@ pub mod testing {
         /// Con otro motor, por ejemplo un modelo de verdad.
         pub fn with_engine(local: Arc<dyn LocalModel>) -> Self {
             Self::build(local, Arc::default(), Arc::new(FakePages))
+        }
+
+        /// Un proyecto, siempre el mismo.
+        pub fn project(&self) -> String {
+            if let Some(project) = self.brain.store.projects().unwrap().pop() {
+                return project.id;
+            }
+            let now = chrono::Utc::now();
+            let project = crate::protocol::Project {
+                id: crate::protocol::new_id(),
+                name: "Pruebas".into(),
+                created_at: now,
+                updated_at: now,
+                ..Default::default()
+            };
+            self.brain.store.save_project(&project, true).unwrap().id
         }
 
         /// Con un modelo y una ventana de pruebas de verdad.

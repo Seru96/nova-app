@@ -310,7 +310,6 @@ pub async fn resolve(
         toolbox.project = conversation.project_id;
         let mut shared = String::new();
         let mut project_tokens = 0;
-        toolbox.can_build = !screen && closing.is_none();
         if let Some(id) = &toolbox.project {
             let window = brain.engine_for(conversation_id)?.context_window();
             let mut project = crate::projects::context(brain, conversation_id, window)?;
@@ -328,16 +327,11 @@ pub async fn resolve(
             toolbox.can_build = conversation.task.is_none() && closing.is_none();
             crate::projects::place(brain, id, conversation_id, &state).await?;
         }
-        if !screen {
-            if !toolbox.skills.is_empty() {
-                toolbox.rules.push_str(&format!("\n\nSkills del usuario, para leer con use_skill:\n{}", crate::skills::list(&toolbox.skills)));
-            }
-            if toolbox.can_build && toolbox.project.is_none() {
-                toolbox.rules.push_str(&crate::builder::note(brain, None));
-            }
+        if !screen && !toolbox.skills.is_empty() {
+            toolbox.rules.push_str(&format!("\n\nSkills del usuario, para leer con use_skill:\n{}", crate::skills::list(&toolbox.skills)));
         }
-        let builds = toolbox.can_build
-            && (crate::intent::wants_app(goal) || crate::builder::continues(brain, Some(conversation_id), goal));
+        let builds = toolbox.can_build && crate::builder::takes(brain, Some(conversation_id), None, goal);
+        let quick = toolbox.project.is_none() && crate::intent::wants_app(goal);
         for problem in problems {
             brain.notice(NoticeLevel::Error, problem);
         }
@@ -376,6 +370,7 @@ pub async fn resolve(
         executor
             .execute_goal(Goal { text, wanted, images, files, context: earlier, depth: 0, parent: None })
             .await
+            .map(|reply| if quick { format!("{reply}\n\nSi me la pides dentro de un proyecto, la hago por pasos y probándola.") } else { reply })
     };
     tokio::pin!(work);
     // Cada archivo se enseña en cuanto existe, sin esperar a que acabe el objetivo.

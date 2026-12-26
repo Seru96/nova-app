@@ -60,7 +60,7 @@ fn system(skills: &[Skill]) -> String {
 }
 
 /// Los fallos sin el código que los acompaña, que cambia con cada arreglo.
-fn gist(failure: &str) -> Vec<&str> {
+pub fn gist(failure: &str) -> Vec<&str> {
     failure.lines().filter(|line| !line.starts_with("    ")).collect()
 }
 

@@ -107,9 +107,15 @@ static BORROWED: LazyLock<Regex> = LazyLock::new(|| {
 static INSIDE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^([ \t]*)expect\((.+?)((?:\.not)?\.to[A-Z]\w*)\((.*)\)\);?[ \t]*$").unwrap());
 
-/// Quita de `pruebas.js` lo que sobra siempre: traer las ayudas de Nova, que ya están,
+/// Quita lo que va detrás de una página, y de `pruebas.js` lo que sobra siempre: traer las ayudas de Nova, que ya están,
 /// y el «function» delante de cada prueba. También cierra bien `expect(x.toBe(y))`. Corregirlo el modelo le cuesta minutos.
-pub fn tidy(root: &Path, name: &str, text: String) -> String {
+pub fn tidy(root: &Path, name: &str, mut text: String) -> String {
+    // Un modelo pequeño escribe a veces los demás archivos detrás de la página, y se verían en ella.
+    if let Some(end) = text.rfind("</html>").filter(|_| name.ends_with(".html")) {
+        text.truncate(end + "</html>".len());
+        text.push('\n');
+        return text;
+    }
     if name != TESTS || root.join("package.json").exists() {
         return text;
     }
@@ -391,6 +397,8 @@ mod tests {
         let tidied = tidy(folder.path(), TESTS, own.into());
         assert_eq!(tidied, "test('a', async () => {\n  const n = count(\"li\");\n});");
         assert_eq!(tidy(folder.path(), "app.js", own.into()), own);
+        let page = "<html><p>a</p></html>\n--- app.js ---\nconst a = 1;";
+        assert_eq!(tidy(folder.path(), "index.html", page.into()), "<html><p>a</p></html>\n");
         let same = "  expect(text(\"#a\")).toBe(suma(1));\n  expect(count(\"li\")).toBe(1);";
         assert_eq!(tidy(folder.path(), TESTS, same.into()), same);
         let closed = tidy(folder.path(), TESTS, "  expect(text(\"#a li\").toContain(\"pan (1)\"));".into());

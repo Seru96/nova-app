@@ -35,7 +35,8 @@ fn one(reply: &str) -> Vec<String> {
 
 async fn say(test: &TestBrain, conversation: Option<&str>, text: &str) -> (String, AgentStatus, ChatMessage) {
     let mut events = test.brain.subscribe();
-    let id = test.brain.send_chat(conversation.map(String::from), text, ChatMode::Agent, Default::default()).unwrap();
+    let project = conversation.is_none().then(|| test.project());
+    let id = test.brain.send_in_project(conversation.map(String::from), project, text, ChatMode::Agent, Default::default()).unwrap();
     let status = wait_for(&mut events, |event| match event {
         ServerEvent::RunFinished { status, .. } => Some(*status),
         _ => None,
@@ -46,7 +47,7 @@ async fn say(test: &TestBrain, conversation: Option<&str>, text: &str) -> (Strin
 }
 
 fn only_app(test: &TestBrain) -> App {
-    let mut apps = App::all(&place(&test.brain, None));
+    let mut apps = App::all(&place(&test.brain, Some(&test.project())));
     assert_eq!(apps.len(), 1);
     apps.remove(0)
 }
@@ -134,7 +135,7 @@ async fn a_change_keeps_the_tests_that_passed() {
 async fn stopping_leaves_the_last_good_version() {
     let test = brain(&[one(PLAN), vec![write("index.html", PAGE), crate::model_engine::testing::STILL_WRITING.into()]]);
     let mut events = test.brain.subscribe();
-    test.brain.send_chat(None, "Hazme una app de tareas", ChatMode::Agent, Default::default()).unwrap();
+    test.brain.send_in_project(None, Some(test.project()), "Hazme una app de tareas", ChatMode::Agent, Default::default()).unwrap();
     while test.engine.requests.lock().unwrap().len() < 3 {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
@@ -252,4 +253,30 @@ async fn a_change_that_breaks_the_file_is_undone() {
     assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
     assert_eq!(std::fs::read_to_string(only_app(&test).root.join("app.js")).unwrap(), "const a = 1;");
     assert!(sent(&test).iter().any(|text| text.contains("se ha deshecho") && text.contains("sigue igual:\nPágina: ReferenceError")));
+}
+
+#[tokio::test]
+async fn the_last_copy_that_opens_is_delivered() {
+    // Ninguna prueba sale, pero la página se abre.
+    let mut stuck = whole("const a = 1; // MAL");
+    stuck.extend([finish(), finish()]);
+    let split = r#"{"tasks":[{"title":"Página","detail":"Solo la página","files":[]},{"title":"Guardar","detail":"Guardar","files":[]}]}"#;
+    let mut replies = vec![one(PLAN), stuck.clone(), stuck.clone(), stuck.clone(), one(split)];
+    replies.extend(std::iter::repeat_n(stuck, 6));
+    let test = brain(&replies);
+    let (_, status, reply) = say(&test, None, "Crea una app de tareas").await;
+    assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
+    assert!(reply.content.contains("está a medias") && reply.content.contains("- Guardar"), "{}", reply.content);
+    assert!(only_app(&test).root.join("index.html").exists());
+}
+
+#[tokio::test]
+async fn outside_projects_nothing_changes() {
+    let test = brain(&[one(&step("finish", json!({ "result": "Aquí la tienes" })))]);
+    let mut events = test.brain.subscribe();
+    let id = test.brain.send_chat(None, "Hazme una app de tareas", ChatMode::Agent, Default::default()).unwrap();
+    wait_for(&mut events, |event| matches!(event, ServerEvent::RunFinished { .. }).then_some(())).await;
+    let reply = test.brain.store.messages(&id).unwrap().pop().unwrap();
+    assert!(reply.content.starts_with("Aquí la tienes") && reply.content.contains("dentro de un proyecto"), "{}", reply.content);
+    assert!(App::all(&place(&test.brain, None)).is_empty());
 }

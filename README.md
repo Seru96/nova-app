@@ -63,9 +63,9 @@ En el panel del proyecto, «Modelos» deja elegir uno para el coordinador (plani
 Los proyectos se guardan en el ordenador y requieren conexión con él desde el iPhone o el iPad. Encontrarás el Centro Proactivo en Ajustes.
 
 ### Aplicaciones desde cero (en pruebas)
-Todavía falla a menudo con modelos pequeños: puede dejar la app a medias, y entonces lo dice.
+Todavía falla a menudo con modelos pequeños: puede dejar la app a medias. Entonces entrega la última copia que se abre y dice qué falta.
 
-Pide «hazme una app de…» en un proyecto o en cualquier chat. Nova prepara un plan de tareas pequeñas y, en cada una, escribe el código, lo prueba, corrige lo que falla y guarda una copia. Lo que no sale se deshace. Las páginas web se prueban en una ventana oculta, sin instalar nada. Lo que Nova tiene que recordar está en la carpeta `memoria/` de la app, en texto.
+Pide «hazme una app de…» en un proyecto. Fuera de ellos, Nova hace una página de una vez, como siempre. En el proyecto prepara un plan de tareas pequeñas y, en cada una, escribe el código, lo prueba, corrige lo que falla y guarda una copia. Lo que no sale se deshace. Las páginas web se prueban en una ventana oculta, sin instalar nada. Lo que Nova tiene que recordar está en la carpeta `memoria/` de la app, en texto.
 
 Después puedes pedir cambios en el mismo chat, decir «sigue» si quedó algo pendiente o volver a una versión anterior. Con un modelo pequeño tarda bastante.
 
