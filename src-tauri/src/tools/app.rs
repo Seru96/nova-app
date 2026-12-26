@@ -40,6 +40,8 @@ impl Toolbox {
             control: Default::default(),
             screen: Default::default(),
             mcp: Vec::<McpTool>::new(),
+            connectors: Vec::new(),
+            connector_lines: Vec::new(),
         })
     }
 }

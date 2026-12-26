@@ -331,6 +331,17 @@ pub async fn resolve(
             toolbox.rules.push_str(&format!("\n\nSkills del usuario, para leer con use_skill:\n{}", crate::skills::list(&toolbox.skills)));
         }
         let builds = toolbox.can_build && crate::builder::takes(brain, Some(conversation_id), None, goal);
+        let off = brain.store.connectors_off(conversation_id)?;
+        let (_, missing) = brain.connectors.names(&off, goal);
+        let mut uploads = false;
+        if !screen && closing.is_none() {
+            brain.connectors.refresh_old();
+            let services = brain.connectors.tools(&off);
+            uploads = builds && services.iter().any(|tool| tool.visible == "github_publish") && crate::connectors::names_github(goal);
+            toolbox.connect(services, goal, brain.engine_for(conversation_id)?.context_window() / 10);
+            toolbox.rules.push_str(&crate::connectors::missing_note(&missing));
+        }
+        let project = toolbox.project.clone();
         let quick = toolbox.project.is_none() && crate::intent::wants_app(goal);
         for problem in problems {
             brain.notice(NoticeLevel::Error, problem);
@@ -361,7 +372,25 @@ pub async fn resolve(
             earlier.push_str(&format!("\n\n{}", executor.done_before));
         }
         if builds {
-            return executor.build(None, goal, &earlier, None).await;
+            let made = executor.build(None, goal, &earlier, None).await?;
+            if !missing.is_empty() {
+                return Ok(format!("{made}\n\nPara usar {}, conéctalo en Ajustes › Conectores y pídemelo otra vez.", missing.join(", ")));
+            }
+            let Some(folder) = crate::builder::made_in(brain, project.as_deref(), conversation_id).filter(|_| uploads) else {
+                return Ok(made);
+            };
+            // El orden lo lleva este código: primero la app y después, solo, lo de GitHub.
+            let context = format!(
+                "La app ya está hecha y probada en {}. No la hagas ni la cambies: ahora haz solo lo que se pide con GitHub. \
+                 Se sube con github_publish.\n\n{made}",
+                folder.display()
+            );
+            let goal = Goal { text: goal.into(), wanted: Request::default(), images: Vec::new(), files: Vec::new(), context, depth: 0, parent: None };
+            return match executor.execute_goal(goal).await {
+                Ok(done) => Ok(format!("{made}\n\n{done}")),
+                Err(error) if cancel.is_cancelled() => Err(error),
+                Err(error) => Ok(format!("{made}\n\nLa app está hecha, pero no he podido terminar lo de GitHub: {error:#}")),
+            };
         }
         let text = match closing {
             Some(_) => format!("Da al usuario el resultado final de lo que pidió: {goal}"),
@@ -1345,7 +1374,8 @@ fn push_image(messages: &mut [EngineMessage], image: ImageData) {
 
 /// En la pantalla casi todo se puede repetir. Pulsar siempre el mismo control, no.
 fn may_repeat(decision: &Decision) -> bool {
-    decision.action == "computer" && (decision.args["element"].is_null() || decision.args["action"] == "scroll")
+    ["github_checks", "github_publish"].contains(&decision.action.as_str())
+        || decision.action == "computer" && (decision.args["element"].is_null() || decision.args["action"] == "scroll")
 }
 
 /// Recorta los resultados antiguos cuando la conversación no cabe.

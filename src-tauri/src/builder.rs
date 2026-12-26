@@ -148,6 +148,11 @@ pub fn takes(brain: &Brain, conversation: Option<&str>, project: Option<&str>, t
             && conversation.is_some_and(|conversation| talked_about(&place(brain, Some(project)), conversation).is_some())
 }
 
+/// La carpeta de la app de esta conversación.
+pub fn made_in(brain: &Brain, project: Option<&str>, conversation: &str) -> Option<PathBuf> {
+    talked_about(&place(brain, project), conversation).map(|app| app.root)
+}
+
 fn talked_about(place: &Path, conversation: &str) -> Option<App> {
     App::all(place).into_iter().find(|app| app.conversations.iter().any(|known| known == conversation))
 }
@@ -310,7 +315,7 @@ impl Builder<'_> {
              - name: nombre corto de la app, que diga para qué sirve y sin la palabra Nova. summary: qué es, en una frase.\n\
              - skills: las guías que hacen falta, de esta lista:\n{}\
              - features: lo que tiene que poder hacer el usuario, en frases que se puedan comprobar. Incluye todo lo que ha \
-             pedido y lo imprescindible para que sirva, nada más: ni fechas, ni filtros, ni búsqueda, ni orden, ni contadores, ni campos de más si no los ha pedido.\n\
+             pedido y lo imprescindible para que sirva, nada más: ni fechas, ni filtros, ni búsqueda, ni orden, ni contadores, ni campos de más si no los ha pedido. Si el usuario añade cosas a una lista, también tiene que poder borrarlas.\n\
              - decisions: lo que todas las tareas comparten: qué datos se guardan y con qué forma exacta, los nombres de las \
              funciones y los id de los elementos principales.\n\
              - tasks: en orden, y entre todas hacen todo lo de «features». Cada una es pequeña, deja la app funcionando e incluye sus pruebas. En «detail» di qué se \
@@ -588,7 +593,7 @@ impl Builder<'_> {
         if !checked.ok() {
             missing.insert(0, Job { title: "Arreglar lo que falla".into(), detail: checked.text(), ..Default::default() });
         } else if first && !checked.warnings.is_empty() {
-            missing.push(Job { title: "Que quepa en la pantalla del iPhone".into(), detail: checked.warnings.join("\n"), ..Default::default() });
+            missing.push(Job { title: "Retocar lo que se ve mal".into(), detail: checked.warnings.join("\n"), ..Default::default() });
         }
         Ok(missing)
     }

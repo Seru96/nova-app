@@ -166,6 +166,7 @@ mod tests {
         with_windows(|pages| async move {
             let mut found = HashMap::new();
             let wide = PAGE.replace("<ul", "<div style='width:900px'>ancho</div><ul");
+            let blank = PAGE.replace("<ul", "<button aria-label='Borrar'></button><ul");
             let launched = format!("{TESTS}\nconst todas = [test(\"sin código\")];\nfor (const test of todas) {{\n  test();\n}}\n");
             for (name, page, code) in [
                 ("lanzadas", PAGE, GOOD),
@@ -174,6 +175,7 @@ mod tests {
                 ("bucle", PAGE, "while (true) {}"),
                 ("red", PAGE, "fetch('https://example.com/a').catch(() => {});"),
                 ("ancha", &wide, GOOD),
+                ("vacía", &blank, GOOD),
             ] {
                 let folder = tempfile::tempdir().unwrap();
                 let tests = if name == "lanzadas" { &launched } else { TESTS };
@@ -192,6 +194,7 @@ mod tests {
             assert_eq!(launched, [true, true, false, false], "{:?}", found["lanzadas"]);
             assert!(errors("lanzadas").is_empty(), "{}", errors("lanzadas"));
             assert!(found["bien"].warnings.is_empty() && !found["ancha"].warnings.is_empty());
+            assert!(found["vacía"].warnings.len() == 1 && found["vacía"].warnings[0].contains("se ve vacío"), "{:?}", found["vacía"]);
             let wrong = found["bien"].tests[2].error.as_deref().unwrap();
             assert!(wrong.contains("no hay #no-existe") && wrong.contains("#texto, #mas, #lista"), "{wrong}");
             assert!(errors("rota").contains("nada") && errors("rota").contains("app.js, línea 1"), "{}", errors("rota"));

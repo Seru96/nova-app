@@ -47,6 +47,7 @@ desktop_modules!(
     builder,
     chat,
     computer,
+    connectors,
     desktop,
     documents,
     email,

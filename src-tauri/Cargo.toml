@@ -1,6 +1,6 @@
 [package]
 name = "nova"
-version = "0.2.9"
+version = "0.2.10"
 description = "Sistema de agentes autónomos: Nodo Cerebro de escritorio y cliente ligero para iOS"
 authors = ["Nova"]
 edition = "2021"
@@ -67,6 +67,8 @@ encoding_rs = "0.8"
 async-stream = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pdf-extract = "0.12"
+ignore = "0.4"
+sha1 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Documentos de Word, Excel y PDF. IronCalc calcula las fórmulas sin tener Excel.
 quick-xml = "0.42"
