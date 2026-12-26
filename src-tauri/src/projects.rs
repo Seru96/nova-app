@@ -29,7 +29,14 @@ impl ProjectContext {
 
 /// Sin esto, cada trabajo repartido intenta cumplir la meta entera.
 const TASK_RULE: &str = "\nLa meta está repartida entre varias conversaciones y esta es una de ellas. Aquí se hace solo lo \
-que se pide en esta conversación. No hagas el trabajo de las otras. La meta sirve de contexto: que falte el resto no es un fallo.";
+que se pide en esta conversación. No hagas el trabajo de las otras. La meta sirve de contexto: que falte el resto no es un fallo. \
+El usuario no está delante: si falta un detalle, como un nombre, una historia o un tono, elige un ejemplo razonable y di en \
+el resultado qué has elegido.";
+
+/// Respuesta a la primera pregunta de un hilo repartido.
+pub const DECIDE_NOTE: &str = "La pregunta no ha llegado al usuario, que no está delante. Si es un detalle, elige tú un ejemplo \
+razonable, sigue y di en el resultado qué has elegido. Repite la pregunta solo si vas a borrar, enviar, comprar o cambiar algo \
+que no se puede deshacer, o si sin ese dato el trabajo no sirve de nada. Esto no es un permiso.";
 
 const MAIN_RULE: &str = "\nEste es el chat general del proyecto. Lo que pida el usuario se resuelve aquí, salvo que tenga varias \
 partes independientes que den trabajo de verdad: esas se reparten en hilos con start_chats, y para usarlo desde una \
@@ -279,14 +286,15 @@ impl Closing {
         project.shared.clear();
     }
 
-    /// Enseña lo que han creado los hilos. Los textos son piezas sueltas si la
-    /// respuesta trae ya el documento unido.
+    /// Enseña lo que han creado los hilos. Los textos y las páginas son piezas
+    /// sueltas si la respuesta trae ya el documento unido, salvo la web que se pidió.
     pub fn show(&self, writer: &mut ReplyWriter) -> Result<()> {
         let joined = writer.has_artifact() || !self.wanted.is_empty();
+        let pages = joined && !crate::requested_files::wants_page(&self.request);
         let ids: Vec<String> = self
             .made
             .iter()
-            .filter(|a| !(joined && crate::requested_files::is_text(a)))
+            .filter(|a| !(joined && crate::requested_files::is_text(a) || pages && crate::requested_files::is_page(a)))
             .map(|a| a.id.clone())
             .collect();
         writer.show_artifacts(&ids)

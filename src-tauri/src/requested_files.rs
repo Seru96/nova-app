@@ -375,6 +375,26 @@ pub fn is_text(artifact: &Artifact) -> bool {
     written(artifact).is_some()
 }
 
+/// Es una página web, entera o en código.
+pub fn is_page(artifact: &Artifact) -> bool {
+    let language = artifact.language.as_deref().unwrap_or_default().to_lowercase();
+    artifact.kind == ArtifactKind::Html
+        || artifact.kind == ArtifactKind::Code && ["html", "css"].contains(&language.as_str())
+}
+
+/// Además del documento, quiere una página: «un informe en Word y una web». No lo
+/// es «un texto para la web», ni si pide juntarlo todo en un archivo.
+pub fn wants_page(text: &str) -> bool {
+    static PAGE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?:\b(\w+) )?\b(?:un|una|el|la|mi|a|the|en) (?:\w+ )?(?:pagina|web|website|sitio|landing|html|app|aplicacion|juego|game)\b")
+    });
+    let plain = simple(text);
+    !JOINS.is_match(&plain)
+        && PAGE
+            .captures_iter(&plain)
+            .any(|found| !found.get(1).is_some_and(|word| ["para", "de", "en", "sobre", "for", "of", "on"].contains(&word.as_str())))
+}
+
 fn is_csv(language: &str) -> bool {
     ["csv", "tsv"].contains(&language.to_lowercase().as_str())
 }
@@ -859,6 +879,20 @@ mod tests {
             assert_eq!(formats(text), [], "{text}");
         }
         assert!(Request::read("Guárdamelo en markdown").other && Request::read("Hazme un CSV").other);
+    }
+
+    #[test]
+    fn a_page_is_a_result_only_when_it_was_asked_for() {
+        for text in ["Haz un informe en Word y una página web", "Quiero el catálogo en HTML y la carta en Word"] {
+            assert!(wants_page(text), "{text}");
+        }
+        for text in [
+            "Reparte esto en dos hilos: la carta y el catálogo para la web. Dámelo en un Word",
+            "Haz una web y una carta, y júntalo en un Word",
+            "Hazme la carta y el catálogo en un Word",
+        ] {
+            assert!(!wants_page(text), "{text}");
+        }
     }
 
     #[tokio::test]

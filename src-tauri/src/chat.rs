@@ -132,6 +132,8 @@ pub struct ReplyWriter {
     request: Request,
     /// Archivos que el modelo está escribiendo de nuevo, y su formato.
     renewed: Vec<(String, Format)>,
+    /// Los artefactos que ha escrito esta respuesta, con su versión anterior.
+    written: Vec<(String, Option<Artifact>)>,
     pub meter: Meter,
 }
 
@@ -161,6 +163,7 @@ files: Vec::new(),
             act: false,
             request: Request::default(),
             renewed: Vec::new(),
+            written: Vec::new(),
             meter: Meter::default(),
         })
     }
@@ -175,9 +178,27 @@ files: Vec::new(),
         crate::requested_files::keep_word(&self.brain, &mut self.message, &mut self.request)
     }
 
-    /// Una respuesta parada antes de escribir nada no se queda en blanco.
-    pub fn stopped(&mut self) -> Result<()> {
+    /// Una respuesta parada antes de escribir nada no se queda en blanco. Si era
+    /// el resultado de un reparto, lo que llevaba escrito tampoco sirve: daría por
+    /// hecho un documento cortado, y Nova cuenta después lo que hay de cada hilo.
+    pub fn stopped(&mut self, closing: bool) -> Result<()> {
         self.flush()?;
+        if closing {
+            self.message.content.clear();
+            for (id, earlier) in std::mem::take(&mut self.written) {
+                // Lo que ya es un archivo en el disco no se toca.
+                if self.brain.store.artifact(&id)?.is_some_and(|artifact| artifact.on_disk()) {
+                    continue;
+                }
+                match earlier {
+                    Some(artifact) => {
+                        self.brain.store.save_artifact(&artifact)?;
+                        self.brain.emit(ServerEvent::ArtifactCompleted { artifact });
+                    }
+                    None => self.brain.store.delete_artifact(&id)?,
+                }
+            }
+        }
         if self.message.content.trim().is_empty() {
             self.write("Respuesta parada antes de terminar.".into());
         }
@@ -231,6 +252,9 @@ files: Vec::new(),
                 let id = earlier.map_or_else(new_id, |artifact| artifact.id.clone());
                 if let Some(format) = earlier.and_then(|artifact| format_of(artifact.kind)) {
                     self.renewed.push((id.clone(), format));
+                }
+                if !self.written.iter().any(|(other, _)| *other == id) {
+                    self.written.push((id.clone(), earlier.cloned()));
                 }
                 let artifact = Artifact {
                     id,
@@ -525,7 +549,7 @@ pub async fn reply(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    let kept = if status == AgentStatus::Cancelled { writer.stopped(closing.is_some()) } else { Ok(()) };
     if let Err(error) = kept.and_then(|()| writer.finish(error)) {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
         return AgentStatus::Failed;
