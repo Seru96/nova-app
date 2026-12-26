@@ -104,14 +104,22 @@ static BORROWED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+static INSIDE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^([ \t]*)expect\((.+?)((?:\.not)?\.to[A-Z]\w*)\((.*)\)\);?[ \t]*$").unwrap());
+
 /// Quita de `pruebas.js` lo que sobra siempre: traer las ayudas de Nova, que ya están,
-/// y el «function» delante de cada prueba. Corregirlo el modelo le cuesta minutos.
+/// y el «function» delante de cada prueba. También cierra bien `expect(x.toBe(y))`. Corregirlo el modelo le cuesta minutos.
 pub fn tidy(root: &Path, name: &str, text: String) -> String {
     if name != TESTS || root.join("package.json").exists() {
         return text;
     }
     let text = BORROWED.replace_all(&text, "");
-    OWN_TEST.replace_all(&text, "test($1").into_owned()
+    let text = OWN_TEST.replace_all(&text, "test($1");
+    INSIDE.replace_all(&text, |found: &regex::Captures| {
+        let even = found[2].matches('(').count() == found[2].matches(')').count();
+        if even { format!("{}expect({}){}({});", &found[1], &found[2], &found[3], &found[4]) } else { found[0].to_string() }
+    })
+    .into_owned()
 }
 
 /// Lo que ya se sabe que no va a funcionar al leer un archivo, sin ejecutarlo.
@@ -347,6 +355,10 @@ mod tests {
         let tidied = tidy(folder.path(), TESTS, own.into());
         assert_eq!(tidied, "test('a', async () => {\n  const n = count(\"li\");\n});");
         assert_eq!(tidy(folder.path(), "app.js", own.into()), own);
+        let same = "  expect(text(\"#a\")).toBe(suma(1));\n  expect(count(\"li\")).toBe(1);";
+        assert_eq!(tidy(folder.path(), TESTS, same.into()), same);
+        let closed = tidy(folder.path(), TESTS, "  expect(text(\"#a li\").toContain(\"pan (1)\"));".into());
+        assert_eq!(closed, "  expect(text(\"#a li\")).toContain(\"pan (1)\");");
         assert!(wrong_tests("app.js", "function reload() {}").is_none());
     }
 

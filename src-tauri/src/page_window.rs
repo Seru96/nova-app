@@ -166,7 +166,9 @@ mod tests {
         with_windows(|pages| async move {
             let mut found = HashMap::new();
             let wide = PAGE.replace("<ul", "<div style='width:900px'>ancho</div><ul");
+            let launched = format!("{TESTS}\nconst todas = [test(\"sin código\")];\nfor (const test of todas) {{\n  test();\n}}\n");
             for (name, page, code) in [
+                ("lanzadas", PAGE, GOOD),
                 ("bien", PAGE, GOOD),
                 ("rota", PAGE, "nada();"),
                 ("bucle", PAGE, "while (true) {}"),
@@ -174,7 +176,8 @@ mod tests {
                 ("ancha", &wide, GOOD),
             ] {
                 let folder = tempfile::tempdir().unwrap();
-                for (file, text) in [("index.html", page), ("app.js", code), ("pruebas.js", TESTS)] {
+                let tests = if name == "lanzadas" { &launched } else { TESTS };
+                for (file, text) in [("index.html", page), ("app.js", code), ("pruebas.js", tests)] {
                     std::fs::write(folder.path().join(file), text).unwrap();
                 }
                 let start = std::time::Instant::now();
@@ -185,6 +188,9 @@ mod tests {
             let errors = |name: &str| found[name].errors.join("\n");
             let good: Vec<bool> = found["bien"].tests.iter().map(|test| test.error.is_none()).collect();
             assert_eq!(good, [true, true, false], "{:?}", found["bien"]);
+            let launched: Vec<bool> = found["lanzadas"].tests.iter().map(|test| test.error.is_none()).collect();
+            assert_eq!(launched, [true, true, false, false], "{:?}", found["lanzadas"]);
+            assert!(errors("lanzadas").is_empty(), "{}", errors("lanzadas"));
             assert!(found["bien"].warnings.is_empty() && !found["ancha"].warnings.is_empty());
             let wrong = found["bien"].tests[2].error.as_deref().unwrap();
             assert!(wrong.contains("no hay #no-existe") && wrong.contains("#texto, #mas, #lista"), "{wrong}");

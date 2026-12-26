@@ -28,7 +28,9 @@ Reglas:
 
 Una prueba corta por cada cosa que puede hacer el usuario, seis como mucho. No mires colores ni estilos. El texto de un `li` incluye el de sus botones: compáralo con `toContain`.
 
-Ejemplo:
+Usa los `id` y las clases que hay de verdad en tu página. Lo de dentro de una lista se busca por su clase. No hace falta lanzar las pruebas: Nova las ejecuta todas.
+
+Ejemplo de `pruebas.js` entero, para una página con `#texto`, `#guardar` y `#lista`:
 ```js
 test("una nota nueva sigue ahí al recargar", async () => {
   await type("#texto", "Comprar pan");
@@ -36,5 +38,12 @@ test("una nota nueva sigue ahí al recargar", async () => {
   expect(count("#lista li")).toBe(1);
   await reload();
   expect(text("#lista")).toContain("Comprar pan");
+});
+
+test("se borra una nota", async () => {
+  await type("#texto", "Comprar pan");
+  await click("#guardar");
+  await click("#lista li .borrar");
+  expect(count("#lista li")).toBe(0);
 });
 ```

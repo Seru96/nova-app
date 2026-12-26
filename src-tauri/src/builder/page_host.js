@@ -131,7 +131,13 @@
 
   const register = () => {
     const tests = [];
-    const test = (name, run) => { tests.push({ name: String(name), run }); };
+    const test = (name, run) => {
+      if (typeof run === "function") tests.push({ name: String(name), run });
+      // Nombrarla otra vez para «lanzarla» no hace falta ni estorba.
+      else if (!tests.some((known) => known.name === String(name))) {
+        tests.push({ name: String(name), run: () => { throw new Error("La prueba no tiene código: test(\"nombre\", async () => { … })."); } });
+      }
+    };
     const scope = new Proxy({ ...helpers, test, it: test, describe: (_, run) => run() }, {
       has: (own, key) => key !== Symbol.unscopables && (key in own || key === "window" || key === "document" || key in app() || declared(key)),
       get: (own, key) => {
@@ -151,7 +157,12 @@
         return true;
       },
     });
-    new Function("__scope", `with (__scope) {\n${window.__novaTests}\n}`)(scope);
+    const run = new Function("__scope", `with (__scope) {\n${window.__novaTests}\n}`);
+    try { run(scope); } catch (error) {
+      // Lo que falla detrás de la última prueba, como un bucle para lanzarlas, da igual.
+      const written = window.__novaTests.match(/^[ \t]*(?:test|it)\([^\n]*(?:=>|function)/gm)?.length ?? 0;
+      if (!tests.length || tests.length < written) throw error;
+    }
     return tests;
   };
 

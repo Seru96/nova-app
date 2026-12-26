@@ -75,10 +75,13 @@ fn files(app: &App, wanted: &[String], mut room: usize) -> String {
     let (own, rest): (Vec<_>, Vec<_>) = all.iter().partition(|(name, _)| wanted.contains(name));
     let (mut shown, mut left) = (String::new(), Vec::new());
     for (name, path) in own.into_iter().chain(rest) {
+        // La guía ya cuenta qué trae el estilo de partida.
+        if name == BASE_STYLE && !wanted.contains(name) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let size = estimate_tokens(&text) + 20;
-        // La guía ya cuenta qué trae.
-        if size > room || name == BASE_STYLE && !wanted.contains(name) {
+        if size > room {
             left.push(name.as_str());
             continue;
         }
