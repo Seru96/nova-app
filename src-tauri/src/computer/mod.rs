@@ -948,6 +948,8 @@ impl ComputerControl {
                 "Estás en la página donde se paga. Si el encargo era llegar hasta aquí, termina ya con finish y di al \
                  usuario que siga él. No pidas ni escribas datos de tarjetas.\n{text}"
             )
+        } else if let Some(note) = page.before_paying() {
+            format!("{note}\n{text}")
         } else {
             text
         };
