@@ -310,6 +310,12 @@ impl GitHub {
         }
     }
 
+    /// Si lo que se escriba ahí lo puede leer cualquiera.
+    pub async fn is_public(&self, repo: &str) -> Result<bool> {
+        let repo = self.full_name(repo).await?;
+        Ok(self.get(&format!("/repos/{repo}")).await?["private"].as_bool() != Some(true))
+    }
+
     /// Hace una acción de solo lectura o una que ya se ha aprobado.
     pub async fn run(&self, name: &str, args: &Value, cancel: &CancellationToken) -> Result<String> {
         if name == "github_repos" {

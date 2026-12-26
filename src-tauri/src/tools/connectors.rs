@@ -26,7 +26,9 @@ impl ToolContext<'_> {
                 "github_download" => self.bring_repo(tool, args).await,
                 _ => {
                     let question = format!("¿Dejo que Nova use «{}» en {}?", tool.info.title, tool.label);
-                    self.permit(tool, &question, &readable(args), false).await?;
+                    let public = self.is_public(tool, args).await?;
+                    let detail = if public { format!("{}\n\nLo podrá leer cualquiera: el repositorio es público.", readable(args)) } else { readable(args) };
+                    self.permit(tool, &question, &detail, public).await?;
                     // Desde aquí hay textos de otros y datos del usuario.
                     self.mark_private();
                     self.taint();
@@ -44,6 +46,18 @@ impl ToolContext<'_> {
             outcome = work => outcome,
             () = self.cancel.cancelled() => bail!(CANCELLED),
         }
+    }
+
+    /// Escribir en un repositorio público no se puede recoger, y un texto ajeno podría
+    /// pedir que se cuente ahí algo del usuario: se pregunta siempre.
+    async fn is_public(&self, tool: &ConnectorTool, args: &Value) -> Result<bool> {
+        if tool.connector != GITHUB || tool.info.kind != Kind::Write || self.brain.connectors.permission(tool) == Permission::Block {
+            return Ok(false);
+        }
+        let repo = text_arg(args, "repo")?;
+        let outcome = async { self.brain.connectors.github().await?.is_public(&repo).await }.await;
+        self.brain.connectors.note_problem(GITHUB, &outcome);
+        outcome
     }
 
     /// Error si el usuario dice que no. Con `always_ask`, da igual lo que haya permitido antes.

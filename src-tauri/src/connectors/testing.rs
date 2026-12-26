@@ -190,6 +190,9 @@ impl FakeGitHub {
                         repo.refs.insert("main".into(), sha);
                         json_reply(200, json!({ "merged": true }))
                     }
+                    ("POST", ["issues", number, "comments"]) => {
+                        json_reply(201, json!({ "html_url": format!("https://github.com/{full}/issues/{number}") }))
+                    }
                     ("GET", ["commits", _, "check-runs"]) => json_reply(200, json!({ "check_runs": repo.checks })),
                     ("GET", ["commits", _, "status"]) => json_reply(200, json!({ "statuses": [] })),
                     ("GET", ["commits", name]) => {

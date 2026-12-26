@@ -226,6 +226,24 @@ async fn keys_never_leave_and_public_always_asks() {
 }
 
 #[tokio::test]
+async fn writing_in_a_public_repository_always_asks() {
+    let comment = |repo: &str| call("github_comment", json!({ "repo": repo, "number": 1, "body": "hola" }));
+    let (own, open) = (comment("sergio/privado"), comment("otro/abierto"));
+    let (test, fake) = with_github(&[&own, END, OK, &own, &open, &open, END, OK]).await;
+    for (name, private) in [("sergio/privado", true), ("otro/abierto", false)] {
+        fake.repos.lock().unwrap().entry(name.to_string()).or_default().private = private;
+    }
+    run(&test, None, "Comenta en GitHub", &["Permitir siempre"]).await;
+
+    // Lo permitido siempre vale para los privados. En uno público lo ve antes el usuario.
+    let (steps, asked) = run(&test, None, "Comenta en GitHub", &["no", "sí"]).await;
+    assert_eq!(steps.iter().take(3).map(|step| step.ok).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)], "{steps:?}");
+    assert!(asked.iter().all(|(_, text)| text.contains("otro/abierto") && text.contains("público")), "{asked:?}");
+    let sent = fake.calls.lock().unwrap().iter().filter(|call| call.ends_with("/issues/1/comments")).count();
+    assert_eq!(sent, 3);
+}
+
+#[tokio::test]
 async fn a_repository_comes_down_and_its_links_are_not_followed_nor_deleted() {
     let download = call("github_download", json!({ "repo": "web" }));
     let publish = call("github_publish", json!({ "path": "web" }));
