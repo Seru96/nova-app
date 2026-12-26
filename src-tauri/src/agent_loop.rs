@@ -631,7 +631,7 @@ impl Executor {
         let screen = self.brain.screen_request(&self.run_id) != crate::brain::ScreenRequest::Normal;
         let mut system = self.system_prompt(goal.depth, if screen { 0 } else { settings.max_depth });
         if screen {
-            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza siempre por look, para saber qué tiene delante el usuario. Usa open solo si lo que hace falta no está ahí. Lo que se ve lo miras tú: no se lo preguntes al usuario. Solo dispones de las herramientas de la lista, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
+            system.push_str("\nHaz este encargo en la pantalla con computer. Empieza siempre por look, para saber qué tiene delante el usuario. Si lo que hace falta está en otra aplicación, ponla delante con look y app. Usa open solo para ir a otra página. Lo que se ve lo miras tú: no se lo preguntes al usuario. Solo dispones de las herramientas de la lista, ask_user y finish. En simulación solo señala, sin ejecutar ni buscar otra vía.");
         }
         let can_delegate = goal.depth < settings.max_depth && !screen;
         let mut on_screen = screen;
@@ -1435,7 +1435,7 @@ enum Pace {
 
 /// Lo que se puede hacer en una web leída, sin los datos que Nova ya sabe.
 const PAGE_ACTIONS: &str = r#"
-computer ::= "{\"action\":\"" ( press "\",\"element\":" index | "type_text\",\"element\":" index ",\"text\":" string | "find\",\"text\":" string | "key_combo\",\"keys\":" string ",\"target\":" string | "wait\",\"seconds\":" [1-9] | ( "look" | "more" ) "\"" ) "}"
+computer ::= "{\"action\":\"" ( press "\",\"element\":" index | "type_text\",\"element\":" index ",\"text\":" string | "find\",\"text\":" string | "key_combo\",\"keys\":" string ",\"target\":" string | "wait\",\"seconds\":" [1-9] | "look\",\"app\":" string | ( "look" | "more" ) "\"" ) "}"
 press ::= "click" | "double_click" | "right_click"
 index ::= [1-9] [0-9]{0,4}"#;
 

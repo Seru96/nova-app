@@ -2,7 +2,11 @@
 use super::*;
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
-    System::{Com::*, Variant::VT_BOOL},
+    System::{
+        Com::*,
+        Threading::{AttachThreadInput, GetCurrentThreadId},
+        Variant::VT_BOOL,
+    },
     UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 
@@ -19,10 +23,51 @@ pub(super) fn foreground() -> Result<Id> {
 }
 pub(super) fn activate(id: Id) -> Result<()> {
     let hwnd = HWND(id.1 as *mut _);
-    if identity(hwnd)? != id || !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+    if identity(hwnd)? != id {
         bail!(AGAIN)
     }
+    // Windows solo deja cambiar de ventana a quien atiende al teclado: si se niega,
+    // Nova se une un momento al hilo de la que está delante.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        if SetForegroundWindow(hwnd).as_bool() {
+            return Ok(());
+        }
+        let (own, front) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let joined = front != 0 && front != own && AttachThreadInput(own, front, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let raised = SetForegroundWindow(hwnd).as_bool();
+        if joined {
+            let _ = AttachThreadInput(own, front, false);
+        }
+        if !raised {
+            bail!(AGAIN)
+        }
+    }
     Ok(())
+}
+
+pub(super) fn apps() -> Vec<App> {
+    let mut apps: Vec<App> = Vec::new();
+    for w in xcap::Window::all().unwrap_or_default() {
+        let (Ok(pid), Ok(id), Ok(name), Ok(title)) = (w.pid(), w.id(), w.app_name(), w.title()) else { continue };
+        if title.trim().is_empty() || title == "Program Manager" {
+            continue;
+        }
+        // Las aplicaciones de la Tienda comparten un mismo programa: las distingue el título.
+        let store = name.eq_ignore_ascii_case("Application Frame Host");
+        if !store && apps.iter().any(|app| app.id.0 == pid) {
+            continue;
+        }
+        let shown = !w.is_minimized().unwrap_or(false);
+        let name = if store || name.trim().is_empty() { title.clone() } else { name };
+        apps.push(App { id: (pid, id as usize), name, alias: title, shown });
+    }
+    // Las minimizadas, al final.
+    apps.sort_by_key(|app| !app.shown);
+    apps
 }
 
 /// La ventana que recibiría el clic, sin contar la flecha de Nova, que lo deja pasar.

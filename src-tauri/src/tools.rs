@@ -200,7 +200,8 @@ const MAIL: &[Spec] = &[
 
 const COMPUTER_USAGE: &str = "controla la pantalla. Las coordenadas no son píxeles: van de 0 a 1000 en \
 cada eje, de borde a borde de la captura; (0,0) es la esquina superior izquierda y (1000,1000) la inferior derecha. \
-Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre por {\"action\":\"look\"}. Después: {\"action\":\"click|double_click|right_click\",\
+Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre por {\"action\":\"look\"}. Si lo que necesitas está en otra \
+aplicación, {\"action\":\"look\",\"app\":\"Safari\"} la pone delante, y la abre si está cerrada: no se lo pidas al usuario. Después: {\"action\":\"click|double_click|right_click\",\
 \"target\":\"qué buscas\",\"x\":0,\"y\":0}, {\"action\":\"type_text\",\"text\":\"…\",\"target\":\"dónde\",\"x\":0,\"y\":0}, {\"action\":\"key_combo\",\
 \"keys\":\"ctrl+s\",\"target\":\"\"}, {\"action\":\"scroll\",\"x\":0,\"y\":0,\"direction\":\"up|down|left|right\",\"amount\":5}, \
 {\"action\":\"drag\",\"x\":0,\"y\":0,\"to_x\":0,\"to_y\":0,\"target\":\"qué\"}, {\"action\":\"move\",\"x\":0,\"y\":0}, \
@@ -1050,6 +1051,7 @@ impl ToolContext<'_> {
             }
         }
         self.brain.launcher.launch(&Launch { app: app.clone(), target }).await?;
+        self.brain.computer.opened(self.run_id, app.as_deref()).await;
         let opened = match (app, shown.is_empty()) {
             (Some(app), true) => format!("Abierto {app}."),
             (Some(app), false) => format!("Abierto {shown} en {app}."),
@@ -1510,6 +1512,18 @@ impl ToolContext<'_> {
 
 #[async_trait]
 impl Supervisor for ToolContext<'_> {
+    fn task(&self) -> Option<&str> {
+        Some(self.task)
+    }
+
+    async fn launch(&self, app: &str) -> Result<()> {
+        // En simulación, un encargo de pantalla no abre nada.
+        if self.toolbox.screen_only && !self.toolbox.on_screen("open", &Value::Null) {
+            bail!("«{app}» no está abierta.");
+        }
+        self.brain.launcher.launch(&Launch { app: Some(app.into()), target: None }).await
+    }
+
     async fn approve(&self, question: &str, detail: &str) -> Result<()> {
         ToolContext::approve(self, question, detail).await
     }

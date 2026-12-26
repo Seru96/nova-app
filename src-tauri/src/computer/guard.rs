@@ -8,11 +8,14 @@ pub struct Request {
     pub(super) field: Option<(i32, i32)>,
     pub vision: bool,
     pub window: usize,
+    /// Con «look», la aplicación que tiene que quedar delante.
+    pub app: Option<String>,
 }
 impl Request {
     pub fn parse(args: &Value, vision: bool, window: usize) -> Result<Self> {
         let mut args = args.clone();
         let kind = args["action"].as_str().unwrap_or_default();
+        let args_app = args["app"].as_str().filter(|app| kind == "look" && !app.trim().is_empty()).map(str::to_string);
         let mut field = None;
         let number = if let Some(n) = args.get("element") {
             if !matches!(kind, "click" | "double_click" | "right_click" | "scroll" | "type_text")
@@ -55,7 +58,8 @@ impl Request {
         };
         let action =
             serde_json::from_value(args).context("Acción de pantalla no válida. Comprueba también «target».")?;
-        Ok(Self { action, number, field, vision, window })
+        let app = args_app.map(|app| crate::launcher::app_name(&app)).transpose()?;
+        Ok(Self { action, number, field, vision, window, app })
     }
 }
 

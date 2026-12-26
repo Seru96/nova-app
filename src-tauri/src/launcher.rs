@@ -65,7 +65,7 @@ pub fn app_name(name: &str) -> Result<String> {
 }
 
 /// `open` solo conoce las aplicaciones de Apple por su nombre en inglés.
-fn mac_name(name: &str) -> &str {
+pub(crate) fn mac_name(name: &str) -> &str {
     const NAMES: &[(&str, &str)] = &[
         ("notas", "Notes"),
         ("calculadora", "Calculator"),

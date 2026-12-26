@@ -86,7 +86,27 @@ pub struct Elements {
     pub page: Option<PageInfo>,
 }
 
+/// Una aplicación abierta.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct App {
+    /// Su ventana de más adelante. En el Mac puede no conocerse y es 0.
+    pub id: (u32, usize),
+    pub name: String,
+    /// Otro nombre por el que se la conoce.
+    pub alias: String,
+    /// Tiene alguna ventana a la vista.
+    pub shown: bool,
+}
+
 pub trait ElementSource: Send + Sync {
+    /// De delante atrás, sin Nova ni los gestores de contraseñas.
+    fn apps(&self) -> Vec<App> {
+        Vec::new()
+    }
+    /// Pide que pase delante, también si está escondida o minimizada.
+    fn activate(&self, _: (u32, usize)) -> Result<()> {
+        bail!(AGAIN)
+    }
     fn list(&self, hide_password_managers: bool) -> Result<Elements>;
     fn at(&self, x: i32, y: i32) -> Result<Option<Element>>;
     fn focused(&self) -> Result<Option<Element>>;

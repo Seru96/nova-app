@@ -6,6 +6,7 @@
 
 pub mod aim;
 mod control;
+mod front;
 pub mod elements;
 mod guard;
 mod screen_model;
@@ -227,6 +228,14 @@ pub trait Supervisor: Send + Sync {
         Sighting::Unchecked
     }
     fn frame(&self, frame: &Frame, action: &Action, dry_run: bool);
+    /// Lo que ha pedido el usuario.
+    fn task(&self) -> Option<&str> {
+        None
+    }
+    /// Abre una aplicación que está cerrada.
+    async fn launch(&self, app: &str) -> Result<()> {
+        bail!("«{app}» no está abierta.")
+    }
 }
 
 #[derive(Debug)]
@@ -257,6 +266,10 @@ struct Session {
     /// Ya se ha comprobado que puede usar el ratón y el teclado.
     live: bool,
     actions: u32,
+    /// La aplicación que se está usando.
+    working: Option<front::Working>,
+    /// Ya se ha decidido qué poner delante la primera vez.
+    faced: bool,
     monitor: Option<usize>,
     area: Option<Area>,
     seen: Option<GrayImage>,
@@ -346,6 +359,7 @@ impl ComputerControl {
             session.watch.cancel();
         }
         self.come_back();
+        self.visibility.chosen.store(false, Ordering::SeqCst);
         *self.stopper.lock().unwrap() = None;
         self.overlay.close();
     }
@@ -373,6 +387,8 @@ impl ComputerControl {
             watched,
             live,
             actions: 0,
+            working: None,
+            faced: false,
             monitor: None,
             area: None,
             seen: None,
@@ -415,7 +431,7 @@ impl ComputerControl {
         supervisor: &dyn Supervisor,
     ) -> Result<Observation> {
         self.run_request(
-            Request { action, number: None, field: None, vision: true, window: usize::MAX },
+            Request { action, number: None, field: None, vision: true, window: usize::MAX, app: None },
             settings,
             run_id,
             run,
@@ -458,10 +474,18 @@ impl ComputerControl {
             }
             session.live = true;
         }
+        session.vision = request.vision;
+        let work = async {
+            let before = self.face(session, &request, supervisor).await?;
+            let mut seen = self.perform(session, &request, settings, supervisor).await?;
+            let after = self.note_front(session).await;
+            seen.text = format!("{before}{after}{}", seen.text);
+            Ok(seen)
+        };
         let outcome = tokio::select! {
             biased;
-            _ = session.run.clone().cancelled_owned() => Err(anyhow::anyhow!(crate::model_engine::CANCELLED)),
-            outcome = self.perform(session, &request, settings, supervisor) => outcome,
+            _ = run.cancelled() => Err(anyhow::anyhow!(crate::model_engine::CANCELLED)),
+            outcome = work => outcome,
         };
         if run.is_cancelled() {
             // La acción pudo quedar a medias con una tecla pulsada.
@@ -485,7 +509,6 @@ impl ComputerControl {
         supervisor: &dyn Supervisor,
     ) -> Result<Observation> {
         let action = &request.action;
-        session.vision = request.vision;
         session.window = request.window;
         let dry_run = settings.mode != ComputerMode::Live;
         if action.touches() {
@@ -1005,6 +1028,10 @@ pub mod testing {
         /// Como si macOS no diera permiso para ver la pantalla.
         pub denied: AtomicBool,
         pub(super) shade: Mutex<u8>,
+        /// Aplicaciones abiertas. Al activar una, pasa a ser lo que hay delante.
+        pub apps: Mutex<Vec<elements::App>>,
+        /// Nova se ha apartado y el sistema no ha puesto nada en su lugar.
+        pub nothing: AtomicBool,
     }
 
     impl FakeDesktop {
@@ -1053,7 +1080,21 @@ pub mod testing {
             drop(list);
             Ok(self.controls.lock().unwrap().items.first().cloned())
         }
+        fn apps(&self) -> Vec<elements::App> {
+            self.apps.lock().unwrap().clone()
+        }
+        fn activate(&self, id: (u32, usize)) -> Result<()> {
+            if !self.apps.lock().unwrap().iter().any(|app| app.id == id) {
+                bail!(elements::AGAIN);
+            }
+            self.nothing.store(false, Ordering::SeqCst);
+            self.controls.lock().unwrap().id = id;
+            self.note(format!("activate {}", id.0))
+        }
         fn foreground(&self) -> Result<(u32, usize)> {
+            if self.nothing.load(Ordering::SeqCst) {
+                bail!(elements::AGAIN);
+            }
             Ok(self.controls.lock().unwrap().id)
         }
         fn focused(&self) -> Result<Option<elements::Element>> {
@@ -1134,6 +1175,9 @@ mod tests {
         sees: Sighting,
         calls: std::sync::atomic::AtomicUsize,
         asked: Mutex<Vec<String>>,
+        task: String,
+        /// Lo que se abre al pedirlo, si se puede.
+        closed: Option<(Arc<FakeDesktop>, elements::App)>,
     }
 
     #[async_trait]
@@ -1151,13 +1195,22 @@ mod tests {
             self.sees.clone()
         }
         fn frame(&self, _: &Frame, _: &Action, _: bool) {}
+        fn task(&self) -> Option<&str> {
+            Some(&self.task)
+        }
+        async fn launch(&self, name: &str) -> Result<()> {
+            let (desktop, app) = self.closed.as_ref().filter(|(_, app)| app.name == name).context("No existe.")?;
+            desktop.apps.lock().unwrap().push(app.clone());
+            Ok(())
+        }
     }
 
     mod controls;
+    mod front;
     mod web;
 
     fn judge(yes: bool) -> Judge {
-        Judge { yes, sees: Sighting::Unchecked, calls: Default::default(), asked: Mutex::default() }
+        Judge { yes, sees: Sighting::Unchecked, calls: Default::default(), asked: Mutex::default(), task: String::new(), closed: None }
     }
 
     fn settings(mode: ComputerMode) -> ComputerSettings {
