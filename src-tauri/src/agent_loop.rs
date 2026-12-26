@@ -499,6 +499,23 @@ impl Executor {
         } else {
             ""
         };
+        // En la pantalla cada palabra de más se paga en todos los pasos.
+        let elsewhere = if self.toolbox.screen_only() {
+            ""
+        } else {
+            "- Para hacer algo dentro de una web o de una aplicación (elegir, configurar, rellenar, llenar una cesta), \
+             ábrela con open y sigue con computer hasta conseguirlo. http_get solo lee textos.\n\
+             - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
+             {\"app\":\"Safari\",\"search\":\"Mac mini\"}.\n\
+             - Al editar una foto del chat usa create_image con from o inventarás otra. Para «otra versión» usa la \
+             original con otra propuesta. Para «en esa, cambia…» usa la última creada. En prompt especifica los cambios \
+             y lo que conservas. En interiores respeta encuadre, perspectiva, paredes, techo, ventanas, puertas y \
+             proporciones. Cambia muebles, textiles, colores, luz y decoración. Si falta estilo, elige uno y dilo sin \
+             preguntar.\n\
+             - Para inventar una imagen, un logo, un icono o un dibujo usa create_image, nunca un SVG, salvo que pida un \
+             SVG o un vector. Si no se puede crear, di por qué y termina. Para enseñar una foto existente usa show_image. Las imágenes \
+             escritas en Markdown no se ven.\n"
+        };
         format!(
             "Eres el agente autónomo de Nova y trabajas en el equipo del usuario ({os}). Cumples el objetivo dando un \
              paso cada vez.\n\n\
@@ -521,19 +538,7 @@ impl Executor {
              - Estás en el equipo del usuario y estas herramientas funcionan de verdad. Nunca digas que no puedes abrir \
              aplicaciones, navegar, enseñar imágenes o leer sus archivos sin haberlo probado: usa la herramienta y, si \
              falla, cuenta el error.\n\
-             - Para hacer algo dentro de una web o de una aplicación (elegir, configurar, rellenar, llenar una cesta), \
-             ábrela con open y sigue con computer hasta conseguirlo. http_get solo lee textos.\n\
-             - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
-             {{\"app\":\"Safari\",\"search\":\"Mac mini\"}}.\n\
-             - Al editar una foto del chat usa create_image con from o inventarás otra. Para «otra versión» usa la \
-             original con otra propuesta. Para «en esa, cambia…» usa la última creada. En prompt especifica los cambios \
-             y lo que conservas. En interiores respeta encuadre, perspectiva, paredes, techo, ventanas, puertas y \
-             proporciones. Cambia muebles, textiles, colores, luz y decoración. Si falta estilo, elige uno y dilo sin \
-             preguntar.\n\
-             - Para inventar una imagen, un logo, un icono o un dibujo usa create_image, nunca un SVG, salvo que pida un \
-             SVG o un vector. Si no se puede crear, di por qué y termina. Para enseñar una foto existente usa show_image. Las imágenes \
-             escritas en Markdown no se ven.\n\
-             - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
+             {elsewhere}- No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
              la página o abre su portada.\n\
              - Si el usuario rechaza una acción, no busques otra forma de hacerla.\n\
              - {places}{auto}\n\n{note}{rules}",

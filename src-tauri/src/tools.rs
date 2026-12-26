@@ -249,6 +249,10 @@ impl Toolbox {
         name == "computer" || name == "open" && self.computer == ComputerMode::Live && args["path"].is_null()
     }
 
+    pub(crate) fn screen_only(&self) -> bool {
+        self.screen_only
+    }
+
     pub(crate) fn for_screen(&mut self, simulation: bool) -> Result<()> {
         if self.computer == ComputerMode::Off {
             bail!("Activa el control de pantalla en Ajustes › Control de pantalla.");
