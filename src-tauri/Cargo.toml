@@ -1,6 +1,6 @@
 [package]
 name = "nova"
-version = "0.2.8"
+version = "0.2.9"
 description = "Sistema de agentes autónomos: Nodo Cerebro de escritorio y cliente ligero para iOS"
 authors = ["Nova"]
 edition = "2021"
