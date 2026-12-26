@@ -63,6 +63,23 @@ fn similar(text: &str, old: &str) -> Option<std::ops::Range<usize>> {
     Some(starts[first]..end)
 }
 
+/// Como `similar`, cuando ha juntado varias líneas en una o al revés: compara todo menos
+/// los espacios. Pide un fragmento largo para no confundirse de sitio.
+fn squeezed(text: &str, old: &str) -> Option<std::ops::Range<usize>> {
+    let letters = |text: &str| -> Vec<(usize, char)> { text.char_indices().filter(|(_, letter)| !letter.is_whitespace()).collect() };
+    let (all, wanted) = (letters(text), letters(old));
+    if wanted.len() < 20 {
+        return None;
+    }
+    let mut places = all.windows(wanted.len()).filter(|part| part.iter().zip(&wanted).all(|(a, b)| a.1 == b.1));
+    let first = places.next()?;
+    if places.next().is_some() {
+        return None;
+    }
+    let (end, letter) = *first.last()?;
+    Some(first[0].0..end + letter.len_utf8())
+}
+
 /// Un modelo pequeño escapa a veces dos veces el código, y todo el archivo llega
 /// en una línea con `\n` escritos. Con más de uno y ningún salto de verdad, es eso.
 fn with_real_lines(args: &Value) -> Value {
@@ -137,7 +154,7 @@ impl ToolContext<'_> {
                 let text = read_text(&path).await?;
                 let place = match text.matches(old).count() {
                     1 => text.find(old).map(|at| at..at + old.len()),
-                    0 => similar(&text, old),
+                    0 => similar(&text, old).or_else(|| squeezed(&text, old)),
                     times => bail!("El texto de «old» aparece {times} veces. Añade contexto para que sea único."),
                 };
                 let Some(place) = place else {
@@ -238,5 +255,10 @@ mod tests {
         assert!(similar(text, "}").is_none(), "aparece dos veces");
         assert!(similar(text, "return 3;").is_none() && similar(text, "\n").is_none());
         assert_eq!(similar("a\nb", "b"), Some(2..3));
+
+        let style = "p { color: red; }\n#vacío {\n  display: none;\n  margin: 0;\n}\n";
+        let place = squeezed(style, "#vacío { display: none; margin: 0; }").unwrap();
+        assert_eq!(&style[place], "#vacío {\n  display: none;\n  margin: 0;\n}");
+        assert!(squeezed(&style.repeat(2), "#vacío { display: none; margin: 0; }").is_none() && squeezed(style, "p {color: red;}").is_none());
     }
 }

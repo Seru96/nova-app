@@ -1,7 +1,7 @@
 //! Quien programa: hace una tarea, la prueba y la corrige. Empieza siempre de
 //! cero, con la memoria de la app y los archivos de su tarea.
 
-use super::app::App;
+use super::app::{App, TaskState};
 use super::checks::{self, Checked};
 use super::{versions, BASE_STYLE};
 use crate::agent_loop::{actions_grammar, append_user, compact, one_line, parse_decision, text_arg, Decision, NodeHandle, MAX_STEP_TOKENS};
@@ -112,6 +112,9 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
     let window = engine.context_window();
     let brief = app.brief(Some(index), window);
     let mut opening = format!("{brief}\nTU TAREA: {}\n{}", job.title, job.detail);
+    if app.jobs.iter().any(|job| job.state == TaskState::Done) {
+        opening.push_str("\nPuede que ya esté hecho en una tarea anterior. Si el código ya lo hace y tiene su prueba, usa finish sin cambiar nada.");
+    }
     if !lessons.is_empty() {
         opening.push_str("\n\nYA SE HA INTENTADO Y NO HA SALIDO. Todo se ha dejado como estaba. Hazlo de otra forma:\n");
         opening.push_str(&lessons.join("\n"));
