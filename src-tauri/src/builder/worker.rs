@@ -18,7 +18,9 @@ const MAX_STEPS: usize = 40;
 const LOCAL_STEP_TOKENS: u32 = 3_500;
 const MAX_FAILED_CHECKS: usize = 8;
 /// Veces que se admite el mismo fallo exacto antes de volver a empezar.
-const SAME_FAILURE: usize = 3;
+const SAME_FAILURE: usize = 4;
+/// Las acciones que cambian un archivo.
+const CHANGES: [&str; 3] = ["write_file", "append_file", "edit_file"];
 const MAX_ERRORS: usize = 6;
 const TOOLS: &[&str] = &["read_file", "write_file", "append_file", "edit_file", "delete_file", "search_files", "run_command"];
 
@@ -176,8 +178,28 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
         node.add_step(&decision, one_line(&decision.args));
 
         let finishing = decision.action == "finish";
-        let outcome = match decision.action.as_str() {
-            "finish" | "check" => {
+        let call = (decision.action.clone(), decision.args.clone());
+        let mut before = String::new();
+        let mut outcome = match decision.action.as_str() {
+            "finish" | "check" => None,
+            "note" => Some(text_arg(&decision.args, "text").and_then(|text| app.decide(&text)).map(|()| "Apuntado.".to_string())),
+            name if TOOLS.contains(&name) => {
+                Some(context.toolbox.run(name, &decision.args, context).await.map(|output| output.text))
+            }
+            name => Some(Err(anyhow::anyhow!("No existe la acción «{name}».")),),
+        };
+        // Pedir la prueba es otra respuesta entera del modelo: si toca, se hace ya.
+        if let Some(Ok(text)) = &outcome {
+            let path = text_arg(&decision.args, "path").unwrap_or_default().to_lowercase();
+            let ready = !failures.is_empty() || path.contains("prueba") || path.contains("test") || calls.contains(&call);
+            if CHANGES.contains(&decision.action.as_str()) && ready && !cut {
+                before = format!("{text}\n\nNova ha probado la app:\n");
+                outcome = None;
+            }
+        }
+        let outcome = match outcome {
+            Some(outcome) => outcome,
+            None => {
                 node.doing("Probando la app");
                 let mut checked = checks::run(&app.root, context).await?;
                 // Una prueba que ya pasaba no se quita para que todo salga bien.
@@ -199,7 +221,7 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
                         let learned = failures.first().map(|failure| format!("{} Se arregló así: {}", clip(failure, 250), clip(&result, 250)));
                         return Ok(Attempt::Done { result, checked, learned });
                     }
-                    Ok(format!("{text}\nSi la tarea está completa, usa finish."))
+                    Ok(format!("{before}{text}\nSi la tarea está completa, usa finish."))
                 } else {
                     failed_checks += 1;
                     let failure = checked.problems.join("\n");
@@ -210,12 +232,9 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
                         return Ok(Attempt::Failed(format!("Último intento: {}\nFallaba: {}", clip(&decision.thought, 300), clip(&failure, 900))));
                     }
                     let hint = if same > 1 { "\nEs el mismo fallo que antes: tu cambio no ha tocado la causa. Busca otra." } else { "" };
-                    Err(anyhow::anyhow!("{text}{hint}"))
+                    Err(anyhow::anyhow!("{before}{text}{hint}"))
                 }
             }
-            "note" => text_arg(&decision.args, "text").and_then(|text| app.decide(&text)).map(|()| "Apuntado.".to_string()),
-            name if TOOLS.contains(&name) => context.toolbox.run(name, &decision.args, context).await.map(|output| output.text),
-            name => Err(anyhow::anyhow!("No existe la acción «{name}».")),
         };
         if context.cancel.is_cancelled() {
             bail!(CANCELLED);
@@ -240,7 +259,6 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
                 last.into_iter().rev().collect::<Vec<_>>().join("\n")
             ));
         }
-        let call = (decision.action.clone(), decision.args.clone());
         if !finishing && decision.action != "check" && calls.iter().filter(|earlier| **earlier == call).count() >= 2 {
             observation.push_str("\nYa has hecho exactamente esto varias veces. Cambia de enfoque o usa finish.");
         }

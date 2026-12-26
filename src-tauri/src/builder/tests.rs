@@ -76,7 +76,7 @@ async fn a_failure_is_seen_fixed_and_remembered() {
 
 #[tokio::test]
 async fn what_never_works_is_undone_split_and_told() {
-    // Tres veces el mismo fallo acaban un intento.
+    // Cuatro veces el mismo fallo acaban un intento. La primera la prueba Nova sola.
     let mut stuck = whole("ROTO");
     stuck.extend([finish(), finish()]);
     let split = r#"{"tasks":[{"title":"Página","detail":"Solo la página","files":[]},{"title":"Guardar","detail":"Guardar","files":[]}]}"#;
@@ -85,9 +85,9 @@ async fn what_never_works_is_undone_split_and_told() {
         stuck.clone(), stuck.clone(), stuck.clone(),
         one(split),
         whole("const a = 1;"),
-        vec![write("app.js", "ROTO"), finish(), finish(), finish()],
-        vec![write("app.js", "ROTO"), finish(), finish(), finish()],
-        vec![write("app.js", "ROTO"), finish(), finish(), finish()],
+        vec![write("app.js", "ROTO"), finish(), finish(), finish(), finish()],
+        vec![write("app.js", "ROTO"), finish(), finish(), finish(), finish()],
+        vec![write("app.js", "ROTO"), finish(), finish(), finish(), finish()],
     ]);
     let (id, status, reply) = say(&test, None, "Crea una app de tareas").await;
     assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
@@ -97,6 +97,7 @@ async fn what_never_works_is_undone_split_and_told() {
     // Queda lo último que funcionaba.
     assert_eq!(std::fs::read_to_string(app.root.join("app.js")).unwrap().trim(), "const a = 1;");
     assert!(sent(&test).iter().any(|text| text.contains("YA SE HA INTENTADO") && text.contains("ROTO")));
+    assert!(sent(&test).iter().any(|text| text.contains("Nova ha probado la app")));
 
     // «Sigue» retoma lo pendiente sin planificar otra vez.
     let more = [write("app.js", "const a = 2;"), finish(), NOTHING_MISSING.to_string()];
