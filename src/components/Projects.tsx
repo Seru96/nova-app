@@ -1,3 +1,4 @@
+import { ProjectConnectors } from "./ConnectorsSection";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { MAX_FILES_BYTES, prepareFile, sizeText } from "../lib/attachments";
@@ -310,6 +311,13 @@ function Shared({ project, revision }: { project: Project; revision: number }) {
   const [detail, setDetail] = useState<ProjectDetail>();
   const [text, setText] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [hasConnectors, setHasConnectors] = useState(false);
+  useEffect(() => {
+    let current = true;
+    // Un ordenador con una versión anterior no los tiene.
+    api.connectors().then(() => current && setHasConnectors(true), () => {});
+    return () => { current = false; };
+  }, []);
   const picker = useRef<HTMLInputElement>(null);
   const attempt = useStore((s) => s.attempt);
   useEffect(() => {
@@ -340,6 +348,7 @@ function Shared({ project, revision }: { project: Project; revision: number }) {
       {detail.apps.map((app) => <AppProgress key={app.folder} app={app} />)}
     </section>}
     {detail?.apps && <Panel title="Modelos"><Models project={project} /></Panel>}
+    {hasConnectors && <Panel title="Conectores"><ProjectConnectors id={id} /></Panel>}
     <Panel title="Instrucciones"><Editable project={project} field="instructions" /></Panel>
     <Panel title={`Apuntes · ${detail?.notes.length ?? 0}`}>
       <textarea className={inputClass} aria-label="Nuevo apunte" maxLength={1000} placeholder="¿Qué deben recordar todos?"

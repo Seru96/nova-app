@@ -36,6 +36,7 @@ import { saveTheme, savedTheme, type Theme } from "../lib/theme";
 import { errorText, useStore } from "../store";
 import { DeviceModelSection } from "./DeviceModel";
 import { ImagesSection } from "./ImagesSection";
+import { ConnectorsSection } from "./ConnectorsSection";
 import { SkillsSection } from "./SkillsSection";
 import { ModelSearch } from "./ModelSearch";
 import { OwnModels } from "./OwnModels";
@@ -876,7 +877,7 @@ function McpEditor({
   return (
     <div className={dividerClass}>
       <div className={rowClass}>
-        <h3 className={headingClass}>Servidores MCP</h3>
+        <h3 className={headingClass}>Servidores MCP de este ordenador</h3>
 
         <Button
           type="button"
@@ -889,8 +890,8 @@ function McpEditor({
       </div>
 
       <p className={hintClass}>
-        Conecta herramientas externas. Añade solo servidores cuyo
-        funcionamiento conozcas.
+        Programas que Nova arranca aquí para tener más herramientas. Añade
+        solo los que conozcas. Los de internet van en Conectores.
       </p>
 
       {servers.length === 0 ? (
@@ -2227,6 +2228,8 @@ export function SettingsView() {
                 />
               </div>
             </Section>
+
+            <ConnectorsSection />
 
             <Section title="Control de pantalla">
               <div className="min-w-0 space-y-5">

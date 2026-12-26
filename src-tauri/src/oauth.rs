@@ -34,10 +34,19 @@ pub struct OAuthConfig {
     pub client_id: String,
     /// Google lo exige también en apps de escritorio. No es confidencial.
     pub client_secret: Option<String>,
-    pub scopes: &'static str,
-    pub extra: &'static [(&'static str, &'static str)],
+    pub scopes: String,
+    pub extra: Vec<(&'static str, String)>,
     /// Google admite `127.0.0.1`; Microsoft registra `localhost`.
     pub redirect_host: &'static str,
+    /// Quien da el permiso, si hay que comprobar que la respuesta es suya (RFC 9207).
+    pub issuer: Option<Issuer>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Issuer {
+    pub name: String,
+    /// Ha prometido identificarse siempre.
+    pub always: bool,
 }
 
 impl OAuthConfig {
@@ -60,9 +69,10 @@ impl OAuthConfig {
                 token_url: "https://oauth2.googleapis.com/token".into(),
                 client_id,
                 client_secret: google_secret.filter(|secret| !secret.is_empty()),
-                scopes: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose",
-                extra: &[("access_type", "offline"), ("prompt", "consent select_account")],
+                scopes: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose".into(),
+                extra: vec![("access_type", "offline".into()), ("prompt", "consent select_account".into())],
                 redirect_host: "127.0.0.1",
+                issuer: None,
             },
             EmailProviderKind::Outlook => {
                 let tenant = settings.outlook_tenant.trim();
@@ -75,9 +85,10 @@ impl OAuthConfig {
                     token_url: format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
                     client_id,
                     client_secret: None,
-                    scopes: "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send",
-                    extra: &[("prompt", "select_account")],
+                    scopes: "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send".into(),
+                    extra: vec![("prompt", "select_account".into())],
                     redirect_host: "localhost",
+                    issuer: None,
                 }
             }
         })
@@ -91,10 +102,31 @@ pub struct Tokens {
     pub refresh_token: Option<String>,
     #[serde(default = "default_expiry")]
     pub expires_in: u64,
+    /// Los permisos que ha dado de verdad, si lo dice.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 fn default_expiry() -> u64 {
     3000
+}
+
+/// Donde vuelve el navegador al terminar. Se abre antes de registrarse, porque
+/// algunos proveedores piden la dirección exacta.
+pub struct Callback {
+    listener: TcpListener,
+    pub address: String,
+}
+
+impl Callback {
+    /// Con el puerto a cero, elige uno libre.
+    pub async fn open(host: &str, port: u16, path: &str) -> Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .await
+            .with_context(|| format!("el puerto {port} de este equipo está ocupado"))?;
+        let port = listener.local_addr()?.port();
+        Ok(Self { listener, address: format!("http://{host}:{port}{path}") })
+    }
 }
 
 /// Un inicio de sesión en marcha: hay que abrir `url` y esperar a `finish`.
@@ -107,7 +139,7 @@ pub struct Login {
     state: String,
 }
 
-fn random_token() -> String {
+pub fn random_token() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
@@ -117,43 +149,50 @@ pub fn challenge(verifier: &str) -> String {
 
 impl Login {
     pub async fn start(config: OAuthConfig) -> Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let port = listener.local_addr()?.port();
-        let redirect = format!("http://{}:{port}", config.redirect_host);
+        let callback = Callback::open(config.redirect_host, 0, "").await?;
+        Self::with(callback, config)
+    }
+
+    pub fn with(callback: Callback, config: OAuthConfig) -> Result<Self> {
+        let Callback { listener, address: redirect } = callback;
         let (verifier, state) = (random_token(), random_token());
         let mut url = Url::parse(&config.auth_url)?;
         url.query_pairs_mut()
             .append_pair("client_id", &config.client_id)
             .append_pair("response_type", "code")
             .append_pair("redirect_uri", &redirect)
-            .append_pair("scope", config.scopes)
             .append_pair("state", &state)
             .append_pair("code_challenge", &challenge(&verifier))
             .append_pair("code_challenge_method", "S256")
-            .extend_pairs(config.extra);
+            .extend_pairs(&config.extra);
+        if !config.scopes.is_empty() {
+            url.query_pairs_mut().append_pair("scope", &config.scopes);
+        }
         Ok(Self { url, config, listener, redirect, verifier, state })
     }
 
     /// Espera la vuelta del navegador y canjea el código.
     pub async fn finish(self, http: &reqwest::Client) -> Result<Tokens> {
-        let code = tokio::time::timeout(LOGIN_TIMEOUT, self.wait_for_code())
-            .await
-            .context("Nadie completó el inicio de sesión en 10 minutos.")??;
-        let tokens = exchange(
-            http,
-            &self.config,
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", &self.redirect),
-                ("code_verifier", &self.verifier),
-            ],
-        )
-        .await?;
+        let tokens = self.redeem(http, &[]).await?;
         if tokens.refresh_token.is_none() {
             bail!("El proveedor no ha dado permiso permanente. Vuelve a conectar la cuenta.");
         }
         Ok(tokens)
+    }
+
+    /// Como `finish`, sin exigir un permiso permanente. `extra` va también al canjear.
+    pub async fn redeem(self, http: &reqwest::Client, extra: &[(&str, &str)]) -> Result<Tokens> {
+        let code = tokio::time::timeout(LOGIN_TIMEOUT, self.wait_for_code())
+            .await
+            .context("Nadie completó el inicio de sesión en 10 minutos.")??;
+        let mut fields = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", &self.redirect),
+            ("code_verifier", &self.verifier),
+        ];
+        fields.extend_from_slice(extra);
+        exchange(http, &self.config, &fields).await
     }
 
     async fn wait_for_code(&self) -> Result<String> {
@@ -172,6 +211,14 @@ impl Login {
             if param("state").as_deref() != Some(self.state.as_str()) {
                 respond(&mut stream, "404 Not Found", "Nada que ver aquí.").await;
                 continue;
+            }
+            // Otro proveedor no puede colar aquí su respuesta.
+            if let Some(issuer) = &self.config.issuer {
+                let given = param("iss");
+                if given.as_ref().map_or(issuer.always, |given| *given != issuer.name) {
+                    respond(&mut stream, "400 Bad Request", "No se ha conectado la cuenta. Vuelve a Nova.").await;
+                    bail!("La respuesta no viene de {}.", issuer.name);
+                }
             }
             if let Some(code) = param("code") {
                 respond(&mut stream, "200 OK", "Cuenta conectada. Ya puedes volver a Nova.").await;
@@ -217,7 +264,12 @@ async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
     let _ = stream.shutdown().await;
 }
 
-async fn exchange(
+/// Hay que volver a entrar: renovar ya no sirve.
+#[derive(Debug, thiserror::Error)]
+#[error("El permiso ha caducado o se ha retirado. Vuelve a conectar la cuenta.")]
+pub struct Expired;
+
+pub async fn exchange(
     http: &reqwest::Client,
     config: &OAuthConfig,
     fields: &[(&str, &str)],
@@ -233,7 +285,7 @@ async fn exchange(
     if !status.is_success() {
         let code = body["error"].as_str().unwrap_or("error desconocido");
         if code == "invalid_grant" {
-            bail!("El permiso ha caducado o se ha retirado. Vuelve a conectar la cuenta.");
+            return Err(Expired.into());
         }
         let detail = body["error_description"].as_str().unwrap_or(code);
         bail!("El proveedor ha rechazado las credenciales ({status}): {detail}");
@@ -349,9 +401,10 @@ mod tests {
             token_url: token_server().await,
             client_id: "cliente".into(),
             client_secret: None,
-            scopes: "correo",
-            extra: &[],
+            scopes: "correo".into(),
+            extra: Vec::new(),
             redirect_host: "127.0.0.1",
+            issuer: None,
         }
     }
 

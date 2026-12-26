@@ -655,8 +655,12 @@ async fn generate(
         writer.push("Aquí lo tienes.")?;
         return writer.deliver(&cancel).await;
     }
+    let services = match closing {
+        Some(_) => String::new(),
+        None => brain.connectors.chat_note(&brain.store.connectors_off(conversation_id)?, &question),
+    };
     let request = GenerateRequest {
-        system: format!("{PROMPT}\n\n{}\n\n{done}{note}{}{action}{}", context_note(&memories), project.rules, project.shared),
+        system: format!("{PROMPT}\n\n{}\n\n{done}{note}{services}{}{action}{}", context_note(&memories), project.rules, project.shared),
         messages,
         max_tokens,
         format: OutputFormat::Text,

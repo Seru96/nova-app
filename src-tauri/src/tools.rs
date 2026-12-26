@@ -3,6 +3,7 @@
 use crate::agent_loop::{links, text_arg, NodeHandle, RunState};
 use crate::autonomy::{self, Everyday};
 use crate::brain::Brain;
+use crate::connectors::{self as services, ConnectorTool};
 use crate::computer::{aim, capture::Frame, Action, Sighting, Supervisor};
 use crate::email::{EmailMessage, OutgoingEmail};
 use crate::launcher::{self, Launch, Target};
@@ -28,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
 mod app;
+mod connectors;
 mod project;
 mod screen_cloud;
 mod office_files;
@@ -242,6 +244,9 @@ pub struct Toolbox {
     control: tokio::sync::Mutex<Option<bool>>,
     pub(crate) screen: std::sync::OnceLock<crate::computer::ScreenModel>,
     mcp: Vec<McpTool>,
+    /// Acciones de los servicios conectados, y cómo se le cuentan al modelo.
+    connectors: Vec<ConnectorTool>,
+    connector_lines: Vec<String>,
 }
 
 impl Toolbox {
@@ -274,6 +279,8 @@ impl Toolbox {
             control: Default::default(),
             screen: Default::default(),
             mcp,
+            connectors: Vec::new(),
+            connector_lines: Vec::new(),
         };
         Ok((toolbox, problems))
     }
@@ -299,6 +306,12 @@ impl Toolbox {
         Ok(())
     }
 
+    /// Lo que puede hacer con los servicios conectados. `room` son los tokens que caben.
+    pub fn connect(&mut self, tools: Vec<ConnectorTool>, goal: &str, room: usize) {
+        self.connector_lines = services::describe(&tools, goal, room);
+        self.connectors = tools;
+    }
+
     fn specs(&self, depth: u32) -> impl Iterator<Item = &'static Spec> + '_ {
         FILES_AND_SHELL.iter().chain(if self.mail { MAIL } else { &[] })
             .chain(self.project_specs(depth))
@@ -313,6 +326,8 @@ impl Toolbox {
             .map(|spec| spec.name.to_string())
             .chain((self.computer != ComputerMode::Off).then(|| "computer".to_string()))
             .chain(self.mcp.iter().map(|tool| tool.name.clone()))
+            .chain((!self.connectors.is_empty()).then(|| services::FIND.to_string()))
+            .chain(self.connectors.iter().map(|tool| tool.visible.clone()))
             .collect()
     }
 
@@ -329,6 +344,7 @@ impl Toolbox {
         for tool in &self.mcp {
             lines.push(format!("- {} {{{}}}: {}", tool.name, tool.arguments, tool.description));
         }
+        lines.extend(self.connector_lines.iter().cloned());
         lines.join("\n")
     }
 
@@ -441,6 +457,11 @@ impl Toolbox {
             "draft_email" if self.mail => context.write_email(args, false).await?,
             "send_email" if self.mail => context.write_email(args, true).await?,
             "computer" if self.computer != ComputerMode::Off => return context.computer(args).await,
+            services::FIND if !self.connectors.is_empty() => services::search(&self.connectors, args)?,
+            _ if self.connectors.iter().any(|tool| tool.visible == name) => {
+                let tool = self.connectors.iter().find(|tool| tool.visible == name).context("ya no está")?;
+                context.use_connector(tool, args).await?
+            }
             _ => match self.mcp.iter().find(|tool| tool.name == name) {
                 Some(tool) => context.call_mcp(tool, args).await?,
                 None => bail!("No existe la herramienta «{name}». Disponibles: {}.", self.names(context.node.get().depth).join(", ")),
@@ -2511,6 +2532,8 @@ mod tests {
             control: Default::default(),
             screen: Default::default(),
             mcp: Vec::new(),
+            connectors: Vec::new(),
+            connector_lines: Vec::new(),
         };
         let (free, closed) = (Path::new("/casa/docs/a.md"), Path::new("/casa/docs/legal/a.md"));
         assert!(toolbox.may_change(free) && !toolbox.asks_first(free));
