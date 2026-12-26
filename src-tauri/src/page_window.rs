@@ -186,6 +186,8 @@ mod tests {
             let good: Vec<bool> = found["bien"].tests.iter().map(|test| test.error.is_none()).collect();
             assert_eq!(good, [true, true, false], "{:?}", found["bien"]);
             assert!(found["bien"].warnings.is_empty() && !found["ancha"].warnings.is_empty());
+            let wrong = found["bien"].tests[2].error.as_deref().unwrap();
+            assert!(wrong.contains("no hay #no-existe") && wrong.contains("#texto, #mas, #lista"), "{wrong}");
             assert!(errors("rota").contains("nada") && errors("rota").contains("app.js, línea 1"), "{}", errors("rota"));
             assert!(errors("rota").contains("index.html, línea 2"), "{}", errors("rota"));
             assert!(errors("bucle").contains("bucle"), "{}", errors("bucle"));

@@ -27,12 +27,30 @@
   });
   const clean = () => { answers = { confirm: true, prompt: "" }; localStorage.clear(); sessionStorage.clear(); };
 
+  // Lo que más confunde a quien escribe la prueba: un id que la página no tiene.
+  let strange;
+  const look = (selector, all = false) => {
+    const page = app().document;
+    try {
+      const found = all ? page.querySelectorAll(selector) : page.querySelector(selector);
+      for (const [, id] of selector.matchAll(/#([\p{L}\p{N}_-]+)/gu)) if (!page.getElementById(id)) strange.add(id);
+      return found;
+    } catch {
+      throw new Error(`«${selector}» no es un selector de CSS. El primero de una lista es «#lista li:nth-child(1)».`);
+    }
+  };
+  const hint = () => {
+    if (!strange.size) return "";
+    const ids = [...app().document.querySelectorAll("[id]")].slice(0, 25).map((item) => `#${item.id}`).join(", ");
+    return `. En la página no hay ${[...strange].map((id) => `#${id}`).join(" ni ")}. Los id que hay son: ${ids || "ninguno"}`;
+  };
+
   const find = (target) => {
     if (typeof target !== "string") {
       if (!target) throw new Error("El elemento no existe.");
       return target;
     }
-    const found = app().document.querySelector(target);
+    const found = look(target);
     if (!found) throw new Error(`No hay ningún elemento «${target}» en la página.`);
     return found;
   };
@@ -66,8 +84,8 @@
       await settle();
     },
     text: (target) => { const found = find(target); return (found.innerText ?? found.textContent ?? "").trim(); },
-    count: (selector) => app().document.querySelectorAll(selector).length,
-    visible: (selector) => { const found = app().document.querySelector(selector); return !!found && found.getClientRects().length > 0; },
+    count: (selector) => look(selector, true).length,
+    visible: (selector) => { const found = look(selector); return !!found && found.getClientRects().length > 0; },
     wait: pause,
     reload: () => load(),
     answer: (kind, value) => { answers[kind] = value; },
@@ -162,6 +180,7 @@
     for (const { name, run } of tests) {
       const before = report.errors.length;
       const result = { name, error: null };
+      strange = new Set();
       try {
         clean();
         await load();
@@ -169,7 +188,9 @@
         await pause(20);
         if (report.errors.length > before) result.error = `La página da un error durante la prueba: ${report.errors[before]}`;
       } catch (error) {
-        result.error = error?.message ?? String(error);
+        const more = hint();
+        const said = error?.message ?? String(error);
+        result.error = more ? said.replace(/\.$/, "") + more : said;
       }
       report.tests.push(result);
     }
