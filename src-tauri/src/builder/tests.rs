@@ -280,3 +280,23 @@ async fn outside_projects_nothing_changes() {
     assert!(reply.content.starts_with("Aquí la tienes") && reply.content.contains("dentro de un proyecto"), "{}", reply.content);
     assert!(App::all(&place(&test.brain, None)).is_empty());
 }
+
+#[tokio::test]
+async fn an_app_asked_for_github_is_uploaded_after_it_is_made() {
+    let goal = "Hazme una app de tareas y súbela a GitHub";
+    let test = brain(&[one(PLAN), whole("const a = 1;"), one(NOTHING_MISSING)]);
+    let (_, _, reply) = say(&test, None, goal).await;
+    assert!(reply.content.contains("conéctalo en Ajustes"), "{}", reply.content);
+
+    let test = brain(&[one(PLAN), whole("const a = 1;"), one(NOTHING_MISSING)]);
+    let (test, _github) = crate::connectors::tests::connect_github(test).await;
+    test.brain.connectors.allow("github", &["github_publish".into()], crate::connectors::Permission::Allow).unwrap();
+    let folder = crate::projects::folder(&test.brain, &test.project()).join("mis-tareas");
+    let publish = step("github_publish", json!({ "path": folder }));
+    test.engine.replies.lock().unwrap().extend([publish, finish(), r#"{"ok":true,"problem":""}"#.to_string()]);
+    let (_, status, reply) = say(&test, None, goal).await;
+    assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
+    assert!(reply.content.contains("está hecha"), "{}", reply.content);
+    assert!(test.brain.connectors.link(&folder.canonicalize().unwrap()).is_some_and(|link| link.repo == "sergio/mis-tareas"));
+    assert!(sent(&test).iter().any(|text| text.contains("ya está hecha y probada en")));
+}

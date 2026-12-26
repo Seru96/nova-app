@@ -23,7 +23,11 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
           id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
           request TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('working','closing','closed')),
           created_at INTEGER NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS connector_off (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          connector TEXT NOT NULL, PRIMARY KEY (project_id, connector)
+        ) WITHOUT ROWID;",
     )?;
     for (column, definition) in [
         ("project_id", "TEXT REFERENCES projects(id) ON DELETE SET NULL"),
@@ -249,6 +253,34 @@ impl Store {
             )?;
         }
         ensure!(tx.execute("DELETE FROM projects WHERE id=?1", [id])? == 1, "Ese proyecto ya no existe.");
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Conectores apagados en un proyecto.
+    pub fn connectors_off_in(&self, project: &str) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT connector FROM connector_off WHERE project_id=?1 ORDER BY connector")?;
+        let found = query.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    }
+
+    /// Los que no se pueden usar en una conversación, por el proyecto en el que está.
+    pub fn connectors_off(&self, conversation: &str) -> Result<Vec<String>> {
+        match self.conversation(conversation)?.and_then(|conversation| conversation.project_id) {
+            Some(project) => self.connectors_off_in(&project),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn set_connectors_off(&self, project: &str, off: &[String]) -> Result<()> {
+        self.project(project)?;
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
+        tx.execute("DELETE FROM connector_off WHERE project_id=?1", [project])?;
+        for connector in off {
+            tx.execute("INSERT OR IGNORE INTO connector_off(project_id, connector) VALUES(?1,?2)", [project, connector])?;
+        }
         tx.commit()?;
         Ok(())
     }

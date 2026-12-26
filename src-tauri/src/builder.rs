@@ -148,6 +148,11 @@ pub fn takes(brain: &Brain, conversation: Option<&str>, project: Option<&str>, t
             && conversation.is_some_and(|conversation| talked_about(&place(brain, Some(project)), conversation).is_some())
 }
 
+/// La carpeta de la app de esta conversación.
+pub fn made_in(brain: &Brain, project: Option<&str>, conversation: &str) -> Option<PathBuf> {
+    talked_about(&place(brain, project), conversation).map(|app| app.root)
+}
+
 fn talked_about(place: &Path, conversation: &str) -> Option<App> {
     App::all(place).into_iter().find(|app| app.conversations.iter().any(|known| known == conversation))
 }

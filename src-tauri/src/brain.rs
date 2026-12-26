@@ -6,6 +6,7 @@ use crate::computer::ComputerControl;
 use crate::email::EmailProvider;
 use crate::builder::page::PageRunner;
 use crate::launcher::Launcher;
+use crate::connectors::Connectors;
 use crate::mcp::McpHub;
 use crate::model_engine::{EngineRouter, LocalModel, CANCELLED, ModelEngine};
 use crate::oauth::{secret_name, AccountTokens, FixedToken, Login, OAuthConfig};
@@ -67,6 +68,8 @@ pub struct Brain {
     /// Donde se prueban las apps que hace Nova.
     pub pages: Arc<dyn PageRunner>,
     pub mcp: McpHub,
+    /// Servicios de internet que el usuario ha conectado.
+    pub connectors: Arc<Connectors>,
     pub http: reqwest::Client,
     /// Cambia de valor cada vez que se guardan ajustes, claves o cuentas.
     pub config_version: watch::Sender<u64>,
@@ -102,6 +105,7 @@ impl Brain {
             .build()?;
         let engines =
             EngineRouter::new(parts.local, Arc::clone(&parts.settings), Arc::clone(&parts.secrets));
+        let connectors = Arc::new(Connectors::open(&parts.data_dir, Arc::clone(&parts.secrets))?);
         Ok(Arc::new(Self {
             data_dir: parts.data_dir,
             settings: parts.settings,
@@ -113,6 +117,7 @@ impl Brain {
             launcher: parts.launcher,
             pages: parts.pages,
             mcp: McpHub::default(),
+            connectors,
             http,
             config_version: watch::Sender::new(0),
             check_mail: tokio::sync::Notify::new(),
@@ -319,6 +324,7 @@ impl Brain {
             || attachments.is_empty() && crate::intent::has_parts(text) && self.is_main(conversation_id.as_deref())?
             || crate::builder::takes(self, conversation_id.as_deref(), project_id.as_deref(), text)
             || crate::intent::is_order(text, !attachments.is_empty())
+            || self.connectors.is_order(text)
             || !chat::fits(self, conversation_id.as_deref(), project_id.as_deref(), text, &attachments)?;
         let named = chat::text_or_note(text, &attachments.images_info(), &attachments.files_info());
         let now = Utc::now();
