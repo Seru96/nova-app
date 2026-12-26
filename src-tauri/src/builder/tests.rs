@@ -229,10 +229,12 @@ async fn a_file_cut_in_half_is_kept_and_continued() {
     let long = write("app.js", &format!("{lines}const b = \"esto no llega"));
     let cut = format!("{TOO_LONG}{}", long.split(" no llega").next().unwrap());
     let rest = step("append_file", json!({ "path": "app.js", "content": "const b = 1;" }));
-    let steps = vec![write("index.html", PAGE), cut, rest, write("pruebas.js", "test(\"añade\", () => {});"), finish()];
+    let steps = vec![write("index.html", PAGE), write("base.css", "p {}"), cut, rest, write("pruebas.js", "test(\"añade\", () => {});"), finish()];
     let test = brain(&[one(PLAN), steps, one(NOTHING_MISSING)]);
     let (_, status, reply) = say(&test, None, "Hazme una app de tareas").await;
     assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
+    // El estilo de partida no se pisa.
+    assert!(std::fs::read_to_string(only_app(&test).root.join("base.css")).unwrap().contains("--acento"));
     let code = std::fs::read_to_string(only_app(&test).root.join("app.js")).unwrap();
     assert_eq!(code, format!("{lines}const b = 1;"));
     assert!(sent(&test).iter().any(|text| text.contains("a medias") && text.contains("const a19 = 19;\nSigue con append_file")));

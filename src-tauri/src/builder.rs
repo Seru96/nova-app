@@ -37,7 +37,7 @@ const MAX_ATTEMPTS: usize = 3;
 const MAX_REVIEWS: usize = 2;
 const MAX_SKILLS: usize = 3;
 /// El estilo con el que empieza cada página. Un modelo local tarda minutos en escribir uno.
-const BASE_STYLE: &str = "base.css";
+pub(crate) const BASE_STYLE: &str = "base.css";
 const REQUESTS_KEPT: usize = 30;
 
 /// Dónde y para quién se hace la app.

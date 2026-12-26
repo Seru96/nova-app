@@ -4,7 +4,7 @@ use super::{autonomy, clean_path, clip, read_text, write_text, McpTool, ToolCont
 use crate::agent_loop::text_arg;
 use crate::autonomy::Everyday;
 use crate::brain::Brain;
-use crate::builder::{app::STATE, checks::{known_mistake, tidy, unfinished}};
+use crate::builder::{BASE_STYLE, app::STATE, checks::{known_mistake, tidy, unfinished}};
 use crate::settings::ComputerMode;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -97,6 +97,12 @@ impl ToolContext<'_> {
                 let content = args["content"].as_str().context("falta el argumento «content»")?;
                 self.refuse_gaps(content)?;
                 let path = self.app_file(args, content).await?;
+                if self.inside(&path) == BASE_STYLE && path.exists() {
+                    bail!(
+                        "{BASE_STYLE} ya está hecho y no se reescribe. Lo que le falte a esta app va en estilo.css, corto y \
+                         cargado después. Para cambiar un color usa edit_file."
+                    );
+                }
                 let before = read_text(&path).await.map(|text| text.lines().count()).unwrap_or_default();
                 let now = content.lines().count();
                 if before >= LONG_FILE && now * 2 < before {
