@@ -314,10 +314,11 @@ fn read_tool(tool: &Value) -> Option<ToolInfo> {
     let notes = &tool["annotations"];
     let kind = if notes["readOnlyHint"].as_bool() == Some(true) {
         Kind::Read
-    } else if notes["destructiveHint"].as_bool() == Some(true) {
-        Kind::Danger
-    } else {
+    } else if notes["destructiveHint"].as_bool() == Some(false) {
         Kind::Write
+    } else {
+        // Si no lo dice, la norma manda suponer que no se puede deshacer.
+        Kind::Danger
     };
     let description: String = tool["description"].as_str().unwrap_or_default().chars().take(1_500).collect();
     let title = tool["title"].as_str().or(notes["title"].as_str()).unwrap_or(name);

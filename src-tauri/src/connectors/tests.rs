@@ -394,8 +394,9 @@ async fn service(Shared(service): Shared<Arc<Service>>, uri: Uri, headers: Heade
                 "tools/list" => json!({ "resultType": "complete", "tools": [
                     { "name": "buscar-notas", "title": "Buscar notas", "description": "Busca notas", "annotations": { "readOnlyHint": true },
                       "inputSchema": { "type": "object", "properties": { "texto": { "type": "string" } } } },
-                    { "name": "crear", "description": "Crea una nota", "inputSchema": { "type": "object" } },
-                    { "name": "borrar", "description": "Borra una nota", "annotations": { "destructiveHint": true }, "inputSchema": { "type": "object" } }
+                    { "name": "crear", "description": "Crea una nota", "annotations": { "destructiveHint": false },
+                      "inputSchema": { "type": "object" } },
+                    { "name": "borrar", "description": "Borra una nota", "inputSchema": { "type": "object" } }
                 ] }),
                 "tools/call" => {
                     service.calls.lock().unwrap().push(request["params"].clone());
