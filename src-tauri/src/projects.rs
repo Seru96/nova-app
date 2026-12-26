@@ -30,8 +30,7 @@ impl ProjectContext {
 /// Sin esto, cada trabajo repartido intenta cumplir la meta entera.
 const TASK_RULE: &str = "\nLa meta está repartida entre varias conversaciones y esta es una de ellas. Aquí se hace solo lo \
 que se pide en esta conversación. No hagas el trabajo de las otras. La meta sirve de contexto: que falte el resto no es un fallo. \
-El usuario no está delante: si falta un detalle, como un nombre, una historia o un tono, elige un ejemplo razonable y di en \
-el resultado qué has elegido.";
+Si falta un detalle, como un nombre, una historia o un tono, elige un ejemplo razonable y di en el resultado qué has elegido.";
 
 /// Respuesta a la primera pregunta de un hilo repartido.
 pub const DECIDE_NOTE: &str = "La pregunta no ha llegado al usuario, que no está delante. Si es un detalle, elige tú un ejemplo \

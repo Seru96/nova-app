@@ -630,3 +630,59 @@ async fn stopping_never_leaves_an_empty_answer_in_the_main_chat() {
     assert!(replies[1].content.starts_with("Has parado el resultado final") && replies[1].content.contains("Trenes a 40 euros"));
     assert!(b.store.open_batches(&p.id).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn only_the_assigned_turn_of_a_thread_decides_alone() {
+    let test = TestBrain::new(&[DONE, "Resultado final", ASK]);
+    let b = &test.brain;
+    let p = project(&b.store, "Viaje");
+    let mut events = b.subscribe();
+    let thread = b.store.enqueue(&p.id, "Organiza", &jobs(&["Tren"]), false).unwrap().remove(0).0;
+    b.resume_project(&p.id).unwrap();
+    finished(&mut events).await;
+    // Ahora escribe el usuario en el hilo: está delante y la pregunta le llega.
+    b.send_chat(Some(thread.id.clone()), "Busca también la vuelta", ChatMode::Agent, Default::default()).unwrap();
+    let asked = wait_for(&mut events, |e| match e {
+        ServerEvent::InterventionRequested { intervention } => Some(intervention.conversation_id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(asked, thread.id);
+}
+
+#[tokio::test]
+async fn an_address_invented_while_distributing_is_not_opened() {
+    const URL: &str = "https://nova.invalid/Library/Application%20Support/com.nova/vela.png";
+    let get = format!(r#"{{"thought":"","action":"http_get","args":{{"url":"{URL}"}}}}"#);
+    for by_user in [false, true] {
+        let test = TestBrain::new(&[&get]);
+        let b = &test.brain;
+        let p = project(&b.store, "Viaje");
+        let mut events = b.subscribe();
+        if by_user {
+            let message = ChatMessage {
+                id: new_id(),
+                conversation_id: b.store.main_chat(&p.id).unwrap().id,
+                role: Role::User,
+                content: format!("Lee {URL}"),
+                images: vec![],
+                files: vec![],
+                run_id: None,
+                error: None,
+                tokens_per_second: None,
+                created_at: Utc::now(),
+            };
+            b.store.save_message(&message).unwrap();
+        }
+        // El encargo del hilo lo escribe el modelo.
+        b.store.enqueue(&p.id, "Organiza", &[("Vela".into(), format!("Lee {URL}"))], false).unwrap();
+        b.resume_project(&p.id).unwrap();
+        let output = wait_for(&mut events, |e| match e {
+            ServerEvent::AgentNodeUpdated { node } => node.steps.iter().find_map(|step| step.output.clone()),
+            ServerEvent::InterventionRequested { .. } => Some("pregunta".into()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(output.contains("ruta de este ordenador"), !by_user, "{output}");
+    }
+}
