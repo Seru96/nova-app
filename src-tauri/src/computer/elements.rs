@@ -63,6 +63,8 @@ pub struct Element {
     pub heading: u8,
     /// Está marcado o elegido.
     pub chosen: bool,
+    /// Si despliega algo, si está abierto.
+    pub open: Option<bool>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]

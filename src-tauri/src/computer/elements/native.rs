@@ -85,6 +85,8 @@ pub struct Native;
 /// Un punto o el foco que no se dejan leer salen vacíos: decide lo que ya decidía antes.
 /// Lo que sí se sabe, que la ventana es de Nova o está protegida, se respeta igual.
 fn query(query: Query) -> Result<Elements> {
+    #[cfg(target_os = "macos")]
+    super::super::permissions::accessible()?;
     static LIST: AtomicBool = AtomicBool::new(false);
     static POINT: AtomicBool = AtomicBool::new(false);
     let list = matches!(query, Query::List);

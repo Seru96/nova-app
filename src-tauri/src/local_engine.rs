@@ -701,7 +701,7 @@ mod worker {
         };
         let result = write(chat, &mut kept, request, sink, cancel, sent);
         // Tras un fallo al calcular no se sabe qué ha quedado dentro.
-        if !result.as_ref().is_err_and(may_be_gpu) {
+        if !result.as_ref().is_err_and(|error| may_be_gpu(error) || error.is::<DecodeError>()) {
             chat.kept = Some(kept);
         }
         result

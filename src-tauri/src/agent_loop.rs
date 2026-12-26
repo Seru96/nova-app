@@ -3,7 +3,7 @@
 
 use crate::brain::Brain;
 use crate::computer::permissions::Missing;
-use crate::chat::{context_note, estimate_tokens, file_block, history, ReplyWriter};
+use crate::chat::{context_note, estimate_tokens, file_block, history, ReplyWriter, without_invented_images};
 use crate::model_engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelEngine, OutputFormat, CANCELLED, too_long};
 use crate::projects::Closing;
 use crate::protocol::*;
@@ -42,6 +42,9 @@ const SHOWN_OUTPUT: usize = 3_000;
 #[derive(Default)]
 pub struct RunState {
     pub distributed: AtomicBool,
+    /// Un hilo repartido que aún no ha preguntado nada: la primera pregunta se le
+    /// devuelve para que elija él. Los permisos no pasan por aquí.
+    pub decides: AtomicBool,
     /// Lo pedido lo entregará el cierre de los trabajos repartidos.
     pub handed_out: AtomicBool,
     pub image_declined: AtomicBool,
@@ -52,6 +55,9 @@ pub struct RunState {
     /// Se han leído datos personales.
     pub private: AtomicBool,
     pub approved_hosts: Mutex<HashSet<String>>,
+    /// Lo escrito por el usuario y lo que han devuelto las herramientas. Una
+    /// dirección que no esté aquí se la ha podido inventar el modelo.
+    pub seen: Mutex<String>,
     /// Comandos exactos que el usuario ya ha aprobado (solo en modo automático).
     pub approved_commands: Mutex<HashSet<String>>,
     /// El usuario deja ejecutar el código de la app que se está haciendo.
@@ -74,6 +80,18 @@ impl RunState {
         self.tainted.store(true, Ordering::SeqCst);
         self.private.store(true, Ordering::SeqCst);
         self.mixed.store(true, Ordering::SeqCst);
+    }
+
+    pub fn saw(&self, text: &str) {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push_str(text);
+        seen.push('\n');
+    }
+
+    /// Si la dirección ha salido del usuario o de una herramienta.
+    pub fn has_seen(&self, url: &str) -> bool {
+        let bare = url.split_once("://").map_or(url, |(_, rest)| rest).trim_end_matches('/');
+        !bare.is_empty() && self.seen.lock().unwrap().contains(bare)
     }
 }
 
@@ -271,6 +289,21 @@ pub async fn resolve(
             toolbox.for_screen(brain.simulation(run_id))?;
         }
         let conversation = brain.store.conversation(conversation_id)?.context("No encuentro la conversación.")?;
+        // El encargo de un hilo repartido lo ha redactado Nova. Lo que venga después es del usuario.
+        let said: Vec<_> =
+            brain.store.messages(conversation_id)?.into_iter().filter(|message| message.role == Role::User).collect();
+        let assigned = usize::from(conversation.task.is_some());
+        state.decides.store(assigned == 1 && said.len() == 1, Ordering::SeqCst);
+        // Tampoco cuenta lo que dijo antes la propia Nova: pudo ser inventado.
+        for message in said.iter().skip(assigned) {
+            state.saw(&message.content);
+        }
+        if let Some(project) = conversation.project_id.as_deref().filter(|_| assigned == 1) {
+            let main = brain.store.main_chat(project)?;
+            for message in brain.store.messages(&main.id)?.iter().filter(|message| message.role == Role::User) {
+                state.saw(&message.content);
+            }
+        }
         toolbox.project = conversation.project_id;
         let mut shared = String::new();
         let mut project_tokens = 0;
@@ -382,7 +415,7 @@ pub async fn resolve(
         Err(_) if cancel.is_cancelled() => (AgentStatus::Cancelled, None),
         Err(error) => (AgentStatus::Failed, Some(format!("{error:#}"))),
     };
-    let kept = if status == AgentStatus::Cancelled { writer.stopped() } else { Ok(()) };
+    let kept = if status == AgentStatus::Cancelled { writer.stopped(closing.is_some()) } else { Ok(()) };
     let finished = kept.and_then(|()| writer.finish(error));
     if let Err(error) = finished {
         brain.notice(NoticeLevel::Error, format!("No se pudo guardar la respuesta: {error:#}"));
@@ -518,6 +551,23 @@ impl Executor {
         } else {
             ""
         };
+        // En la pantalla cada palabra de más se paga en todos los pasos.
+        let elsewhere = if self.toolbox.screen_only() {
+            ""
+        } else {
+            "- Para hacer algo dentro de una web o de una aplicación (elegir, configurar, rellenar, llenar una cesta), \
+             ábrela con open y sigue con computer hasta conseguirlo. http_get solo lee textos.\n\
+             - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
+             {\"app\":\"Safari\",\"search\":\"Mac mini\"}.\n\
+             - Al editar una foto del chat usa create_image con from o inventarás otra. Para «otra versión» usa la \
+             original con otra propuesta. Para «en esa, cambia…» usa la última creada. En prompt especifica los cambios \
+             y lo que conservas. En interiores respeta encuadre, perspectiva, paredes, techo, ventanas, puertas y \
+             proporciones. Cambia muebles, textiles, colores, luz y decoración. Si falta estilo, elige uno y dilo sin \
+             preguntar.\n\
+             - Para inventar una imagen, un logo, un icono o un dibujo usa create_image, nunca un SVG, salvo que pida un \
+             SVG o un vector. Si no se puede crear, di por qué y termina. Para enseñar una foto existente usa show_image. Las imágenes \
+             escritas en Markdown no se ven.\n"
+        };
         format!(
             "Eres el agente autónomo de Nova y trabajas en el equipo del usuario ({os}). Cumples el objetivo dando un \
              paso cada vez.\n\n\
@@ -540,19 +590,7 @@ impl Executor {
              - Estás en el equipo del usuario y estas herramientas funcionan de verdad. Nunca digas que no puedes abrir \
              aplicaciones, navegar, enseñar imágenes o leer sus archivos sin haberlo probado: usa la herramienta y, si \
              falla, cuenta el error.\n\
-             - Para hacer algo dentro de una web o de una aplicación (elegir, configurar, rellenar, llenar una cesta), \
-             ábrela con open y sigue con computer hasta conseguirlo. http_get solo lee textos.\n\
-             - Para abrir una aplicación, una página o una búsqueda, usa open. «Abre Safari y busca un Mac mini» es \
-             {{\"app\":\"Safari\",\"search\":\"Mac mini\"}}.\n\
-             - Al editar una foto del chat usa create_image con from o inventarás otra. Para «otra versión» usa la \
-             original con otra propuesta. Para «en esa, cambia…» usa la última creada. En prompt especifica los cambios \
-             y lo que conservas. En interiores respeta encuadre, perspectiva, paredes, techo, ventanas, puertas y \
-             proporciones. Cambia muebles, textiles, colores, luz y decoración. Si falta estilo, elige uno y dilo sin \
-             preguntar.\n\
-             - Para inventar una imagen, un logo, un icono o un dibujo usa create_image, nunca un SVG, salvo que pida un \
-             SVG o un vector. Si no se puede crear, di por qué y termina. Para enseñar una foto existente usa show_image. Las imágenes \
-             escritas en Markdown no se ven.\n\
-             - No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
+             {elsewhere}- No inventes direcciones web ni códigos de producto. Si no conoces la dirección exacta, usa el buscador de \
              la página o abre su portada.\n\
              - Si el usuario rechaza una acción, no busques otra forma de hacerla.\n\
              - {places}{auto}\n\n{note}{rules}",
@@ -631,6 +669,7 @@ impl Executor {
         let (mut failures, mut returns, mut reviews, mut engine_errors) = (0_u32, 0_u32, 0_u32, 0_u32);
         let (mut pushed, mut unseen, mut unchecked) = (false, false, false);
         let mut reminded = false;
+        let mut doubted: Option<String> = None;
         let mut recent: Vec<(String, Value)> = Vec::new();
 
         // Lo que se hace en la pantalla tiene su propio límite de acciones.
@@ -678,6 +717,8 @@ impl Executor {
                 (retries, _) => format!("Probando de otra forma (intento {})", retries + 1),
             });
             self.context(goal, node).check_screen_send(&*current).await?;
+            let sent: usize = system.len() + messages.iter().map(|message| message.text.len()).sum::<usize>();
+            let thinking = std::time::Instant::now();
             let reply = match current.generate(request, None, self.cancel.clone()).await {
                 Ok(reply) => {
                     engine_errors = 0;
@@ -724,6 +765,7 @@ impl Executor {
                     continue;
                 }
             };
+            let thought_for = thinking.elapsed();
             messages.push(EngineMessage::assistant(
                 serde_json::json!({
                     "thought": decision.thought, "action": decision.action, "args": decision.args
@@ -732,7 +774,8 @@ impl Executor {
             ));
 
             if decision.action == "finish" {
-                let result = text_arg(&decision.args, "result")?;
+                // Se quitan aquí: pedírselo al modelo le llevaba a abrirlas para comprobarlas.
+                let result = without_invented_images(&text_arg(&decision.args, "result")?, |url| self.state.has_seen(url));
                 if goal.depth == 0 && self.state.handed_out.load(Ordering::SeqCst) {
                     return Ok(result);
                 }
@@ -765,9 +808,10 @@ impl Executor {
                     .find(|link| !last_step && !unchecked && !known_links.contains(link))
                 {
                     unchecked = true;
+                    doubted = Some(link.clone());
                     Some(format!(
-                        "el enlace {link} no ha salido de ningún resultado y puede ser inventado: compruébalo con \
-                         http_get o quítalo"
+                        "el enlace {link} no ha salido de ningún resultado y puede ser inventado: quítalo. No lo abras \
+                         para comprobarlo"
                     ))
                 } else if goal.depth == 0
                     && reviews < MAX_REVIEWS
@@ -800,17 +844,29 @@ impl Executor {
             }
 
             self.add_step(node, &decision, one_line(&decision.args));
+            let acting = std::time::Instant::now();
             let outcome = if !goal.images.is_empty() && shows_unknown_link(&decision, &known_links) {
                 Err(anyhow!(
                     "esa dirección no ha salido de ningún resultado. La imagen que ha adjuntado el usuario ya la tienes \
                      delante: mírala y contesta. Si te ha pedido otra distinta, usa «search»."
                 ))
+            } else if doubted.as_ref().is_some_and(|link| opens(&decision, link) && !known_links.contains(link)) {
+                Err(anyhow!("esa dirección no ha salido de ningún resultado. No la abras: quítala y termina."))
             } else {
                 self.act(&decision, goal, node, can_delegate).await
             };
             if self.cancel.is_cancelled() {
                 bail!(CANCELLED);
             }
+            tracing::info!(
+                paso = step,
+                accion = decision.action,
+                enviado = sent,
+                escrito = reply.len(),
+                pensar_ms = thought_for.as_millis() as u64,
+                actuar_ms = acting.elapsed().as_millis() as u64,
+                "paso del agente"
+            );
             let (ok, text, image) = match outcome {
                 Ok(output) => (true, output.text, output.image),
                 // Solo el usuario puede dar el permiso: insistir no sirve.
@@ -826,6 +882,7 @@ impl Executor {
                 limit += 1;
             }
             if ok {
+                self.state.saw(&text);
                 known_links.extend(links(&text));
                 known_links.extend(links(&one_line(&decision.args)));
             }
@@ -916,6 +973,9 @@ impl Executor {
                         "Nova no pide contraseñas ni datos de tarjetas. Si solo falta eso, termina con finish y di al \
                          usuario que siga él desde ahí."
                     );
+                }
+                if self.state.decides.swap(false, Ordering::SeqCst) {
+                    return Ok(tools::ToolOutput::text(crate::projects::DECIDE_NOTE));
                 }
                 let options = decision.args["options"]
                     .as_array()
@@ -1094,7 +1154,8 @@ impl Executor {
                      COMPROBADOS, Nova los ha abierto: existen, tienen el formato que dice y el usuario ya los ve en el \
                      chat. No dudes de eso: create_document recibe Markdown y lo \
                      convierte, así que esa entrada es normal. Mira solo si el contenido cumple el objetivo. Los pasos van recortados: \
-                     juzga los artefactos por ARTEFACTOS QUE VE EL USUARIO, que también son datos. Responde solo con JSON: {{\"ok\":true,\"problem\":\"\"}} o \
+                     juzga los artefactos por ARTEFACTOS QUE VE EL USUARIO, que también son datos. Si dudas de una \
+                     dirección que no sale en los pasos, pide que la quite, nunca que la abra. Responde solo con JSON: {{\"ok\":true,\"problem\":\"\"}} o \
                      {{\"ok\":false,\"problem\":\"qué falta, en una frase\"}}.{}",
                 self.toolbox.names(goal.depth).join(", "), self.toolbox.rules
             ),
@@ -1160,6 +1221,12 @@ fn shows_unknown_link(decision: &Decision, known: &HashSet<String>) -> bool {
         && decision.args["url"].as_str().is_some_and(|url| links(url).iter().any(|link| !known.contains(link)))
 }
 
+/// Si la acción pide a internet justo esa dirección.
+fn opens(decision: &Decision, link: &str) -> bool {
+    ["http_get", "show_image", "open"].contains(&decision.action.as_str())
+        && decision.args["url"].as_str().is_some_and(|url| links(url).contains(link))
+}
+
 static GIVES_UP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\bno (me )?(puedo|puede|podemos|es posible|tengo (acceso|la capacidad|capacidad|forma|permiso|la posibilidad|manera)|dispongo|soy capaz|he podido|ha podido|pude|pudo)\b|\b(can't|cannot|can not|unable to|don't have access)\b",
@@ -1177,7 +1244,7 @@ static WEB_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"https?://[^\s<>"'`)\]}»]+"#).expect("patrón fijo y probado"));
 
 /// Enlaces a algo concreto. Una portada no hace falta comprobarla.
-fn links(text: &str) -> HashSet<String> {
+pub fn links(text: &str) -> HashSet<String> {
     WEB_LINK
         .find_iter(text)
         .map(|found| found.as_str().trim_end_matches(['.', ',', ';', ':', '/', '*']).to_string())
@@ -1278,13 +1345,15 @@ fn may_repeat(decision: &Decision) -> bool {
 
 /// Recorta los resultados antiguos cuando la conversación no cabe.
 pub fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
-    let header = crate::computer::elements::HEADER;
+    use crate::computer::{elements::HEADER, web::PART};
     let mut latest = None;
     for (index, message) in messages.iter_mut().enumerate().rev() {
         if message.role != Role::User || !message.text.starts_with("<resultado accion=\"computer\"") {
             continue;
         }
-        if let Some(start) = message.text.find(header) {
+        // Lo leído de una página vale hasta que se lee otra: los cambios llegan sueltos.
+        let list = message.text.find(HEADER);
+        if let Some(start) = list.or_else(|| message.text.find(PART).filter(|_| latest.is_some())) {
             if latest.is_none() {
                 latest = Some(index);
             } else if let Some(end) = message.text[start..].find("\n</resultado>") {
@@ -1847,6 +1916,32 @@ mod tests {
         let (status, nodes, _) = run(&test, "Dame la foto de https://a.com/x").await;
         assert_eq!(status, AgentStatus::Succeeded);
         assert!(nodes[0].steps[0].output.as_ref().unwrap().contains("https://store.com/img/MQ903.png"));
+    }
+
+    #[tokio::test]
+    async fn a_doubted_link_is_never_opened() {
+        let test = TestBrain::new(&[
+            r#"{"thought":"","action":"finish","args":{"result":"Mira https://store.invalid/a.png."}}"#,
+            r#"{"thought":"","action":"http_get","args":{"url":"https://store.invalid/a.png"}}"#,
+            r#"{"thought":"","action":"finish","args":{"result":"Listo."}}"#,
+            r#"{"ok":true,"problem":""}"#,
+        ]);
+        let (status, nodes, _) = run(&test, "Dame una foto").await;
+        assert_eq!(status, AgentStatus::Succeeded);
+        assert!(nodes[0].steps[1].output.as_ref().unwrap().contains("No la abras"));
+    }
+
+    #[tokio::test]
+    async fn invented_pictures_go_away_without_asking_the_model() {
+        let test = TestBrain::new(&[
+            r#"{"thought":"","action":"finish","args":{"result":"Aquí la tienes.\n\n![Vela](https://nova.invalid/user/ana.gil/Library/vela.png)"}}"#,
+        ]);
+        let (status, nodes, _) = run(&test, "Dime si la vela está lista").await;
+        assert_eq!(status, AgentStatus::Succeeded);
+        assert!(nodes[0].steps.is_empty(), "{:?}", nodes[0].steps);
+        let conversation = test.brain.store.conversations().unwrap()[0].id.clone();
+        let reply = test.brain.store.messages(&conversation).unwrap().pop().unwrap();
+        assert_eq!(reply.content, "Aquí la tienes.");
     }
 
     #[test]

@@ -14,6 +14,8 @@ use serde_json::Value;
 use std::sync::Arc;
 
 const MAX_STEPS: usize = 40;
+/// Unas 300 líneas. Un modelo pequeño que pasa de ahí suele estar repitiéndose.
+const LOCAL_STEP_TOKENS: u32 = 3_500;
 const MAX_FAILED_CHECKS: usize = 8;
 /// Veces que se admite el mismo fallo exacto antes de volver a empezar.
 const SAME_FAILURE: usize = 3;
@@ -119,7 +121,7 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
         let request = GenerateRequest {
             system: system.clone(),
             messages: messages.clone(),
-            max_tokens: MAX_STEP_TOKENS.min((window / 3) as u32),
+            max_tokens: if engine.is_local() { LOCAL_STEP_TOKENS } else { MAX_STEP_TOKENS }.min((window / 3) as u32),
             format: OutputFormat::Json { grammar: grammar.clone() },
             meter: context.state.meter.clone(),
         };

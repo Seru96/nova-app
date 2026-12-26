@@ -310,6 +310,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_artifact(&self, id: &str) -> Result<()> {
+        self.db().execute("DELETE FROM artifacts WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn artifacts(&self, conversation_id: &str) -> Result<Vec<Artifact>> {
         self.all(
             "SELECT json FROM artifacts WHERE conversation_id = ?1 ORDER BY updated_at, rowid",

@@ -126,6 +126,13 @@ export const useStore = create<Store>((set, get) => {
       get().notify(event.level, event.message);
       return;
     }
+    if (event.type === "message_completed") {
+      // Al parar un resultado a medias, su documento cortado desaparece del mensaje.
+      const mark = `[[artifact:${get().artifactId}]]`;
+      const { id, conversation_id, content } = event.message;
+      const before = get().brain.messages[conversation_id]?.find((message) => message.id === id);
+      if (before?.content.includes(mark) && !content.includes(mark)) set({ artifactId: null });
+    }
     queue.push(event);
     if (event.type === "conversation_deleted" && event.conversation_id === get().conversationId && get().view === "chat") {
       get().openConversation(null);

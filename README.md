@@ -258,7 +258,7 @@ cd src-tauri && cargo test
 
 ### Saber qué compilación es
 
-Ajustes muestra la versión y el commit, como `Nova 0.2.6 (fab77ff)`. Un `+` detrás
+Ajustes muestra la versión y el commit, como `Nova 0.2.7 (fab77ff)`. Un `+` detrás
 indica que había cambios sin guardar en Git. Al compilar sin la carpeta `.git`, pásalo así:
 
 ```bash
@@ -270,8 +270,8 @@ NOVA_COMMIT=fab77ff npm run tauri build
 Cambia `version` en `package.json` y sube la etiqueta correspondiente:
 
 ```bash
-git tag v0.2.6
-git push origin v0.2.6
+git tag v0.2.7
+git push origin v0.2.7
 ```
 
 GitHub Actions compila Windows y macOS a la vez, comprueba el cliente de iOS y

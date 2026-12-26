@@ -52,6 +52,7 @@ desktop_modules!(
     email,
     images,
     launcher,
+    local_paths,
     local_engine,
     mcp,
     mobile_bridge,

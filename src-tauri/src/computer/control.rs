@@ -57,6 +57,12 @@ fn spot(source: &dyn ElementSource, e: &Element, screen: Area) -> Result<Option<
 /// Las reglas de siempre, más lo que se sabe por ser una web.
 fn judge(action: &Action, e: &Element, caution: Option<&'static str>) -> Verdict {
     let verdict = guard::judge(action, Some(e));
+    // Desplegar «Envío a 28005» solo enseña lo que hay dentro. «Enviar» pregunta siempre:
+    // que se despliegue lo dice la página.
+    let verdict = match verdict {
+        Verdict::Confirm(safety::SENDS) if e.open == Some(false) && safety::is_delivery(&e.name) && matches!(action, Action::Click { .. }) => Verdict::Allow,
+        verdict => verdict,
+    };
     if !matches!(verdict, Verdict::Allow) || !matches!(action, Action::Click { .. } | Action::DoubleClick { .. }) {
         return verdict;
     }
@@ -66,6 +72,22 @@ fn judge(action: &Action, e: &Element, caution: Option<&'static str>) -> Verdict
         (Role::Button | Role::Other, None) if e.name.is_empty() => Verdict::Confirm("Ese botón no dice para qué sirve"),
         _ => Verdict::Allow,
     }
+}
+
+/// Por qué volver a pulsar esto no llevaría a ninguna parte.
+fn repeats(used: &[(u64, u64)], e: &Element, state: u64, idle: Option<u64>) -> Option<&'static str> {
+    let times = used.iter().filter(|(key, _)| *key == e.key).count();
+    let alike = used.iter().filter(|(key, then)| *key == e.key && *then == state).count();
+    if times > 0 && e.open == Some(true) {
+        return Some("ya está abierto y lo de dentro está en la página; pulsarlo lo cerraría.");
+    }
+    // Si el primer clic no hizo nada, el segundo lo acciona el sistema.
+    if alike > usize::from(idle == Some(e.key)) {
+        return Some("ya lo has pulsado con la página igual que ahora y volvería a pasar lo mismo.");
+    }
+    // «+» o «Siguiente» sí se pulsan muchas veces.
+    (times > 2 && !matches!(e.role, Role::Radio | Role::Check) && !safety::advances(&e.name))
+        .then_some("ya lo has pulsado varias veces sin avanzar.")
 }
 
 impl ComputerControl {
@@ -106,10 +128,21 @@ impl ComputerControl {
         let now = known.clone();
         let e = self.reading(move |source| fresh(source, &now)).await?;
         if !e.enabled {
-            bail!("[{n}] {label} está desactivado. Suele faltar elegir algo antes.");
+            let missing = page.missing().map(|missing| format!(" {missing}")).unwrap_or_default();
+            bail!("[{n}] {label} está desactivado. Suele faltar elegir algo antes.{missing}");
         }
         if matches!(action, Action::TypeText { .. }) && !e.role.writable() {
             bail!("[{n}] {label} no es un campo de texto.");
+        }
+        let state = page.state();
+        if matches!(action, Action::Click { .. } | Action::DoubleClick { .. }) {
+            if s.refused.contains(&known.key) {
+                bail!("El usuario ya ha dicho que no a [{n}] {label}. No insistas: sigue con otra cosa o termina.");
+            }
+            let missing = page.missing().map(|missing| format!(" {missing}")).unwrap_or_default();
+            if let Some(reason) = repeats(&s.used_before, &e, state, idle) {
+                bail!("No he pulsado [{n}] {label}: {reason} Elige otra cosa o termina.{missing}");
+            }
         }
         let verdict = judge(&action, &e, caution);
         if let Verdict::Deny(reason) = verdict {
@@ -138,7 +171,10 @@ impl ComputerControl {
         self.check_user_is_away(s, supervisor).await?;
         if let Verdict::Confirm(reason) = verdict {
             let detail = action.describe();
-            supervisor.approve(&format!("{detail}. {reason}."), &detail).await?;
+            if let Err(error) = supervisor.approve(&format!("{detail}. {reason}."), &detail).await {
+                s.refused.insert(known.key);
+                return Err(error);
+            }
             // Mientras contestaba, la página o la ventana pueden haber cambiado.
             (self.hide)()?;
             let now = known.clone();
@@ -209,6 +245,9 @@ impl ComputerControl {
         }
         tokio::time::sleep(linger).await;
         s.used = Some(known.key);
+        if matches!(action, Action::Click { .. }) {
+            s.used_before.push((known.key, state));
+        }
         s.mouse = Some(self.blocking(|input| input.position()).await?);
         Ok(action)
     }
