@@ -18,6 +18,7 @@ import { answerer, isDeviceImage, isDeviceRun, neverSent, onlyDevice } from "./l
 import { askedHere, hasPhotos, keepOwnPhoto, keepPhoto, settlePhotos, settleRun } from "./lib/photos";
 import { viewerOf } from "./lib/preview";
 import { mainChat } from "./lib/projects";
+import { remember, remembered } from "./lib/remember";
 import { type BrainState, byDate, byId, emptyBrain, reduce, segments } from "./lib/state";
 
 export type View = "chat" | "projects" | "proactive" | "settings";
@@ -30,6 +31,11 @@ export interface Toast {
 
 export function mayEdit(protocol: number, deviceOnly: boolean) {
   return protocol >= 5 && !deviceOnly;
+}
+
+/** Los textos y programas se editan aparte de los Word, desde un ordenador más nuevo. */
+export function mayEditText(protocol: number, deviceOnly: boolean) {
+  return protocol >= 8 && !deviceOnly;
 }
 
 interface Store {
@@ -46,9 +52,12 @@ interface Store {
   brain: BrainState;
   view: View;
   projectId: string | null;
-  /** En pantallas estrechas, el panel del proyecto tapa su chat general. */
+  /** En pantallas estrechas, los hilos del proyecto suben en una hoja. */
   projectPanel: boolean;
   showProjectPanel: (projectPanel: boolean) => void;
+  /** En pantallas anchas, el panel derecho: los hilos o lo que haya abierto. */
+  rightPanel: boolean;
+  showRightPanel: (rightPanel: boolean) => void;
   openProject: (id: string) => void;
   createProject: (name: string, goal: string) => Promise<void>;
   conversationId: string | null;
@@ -259,6 +268,11 @@ export const useStore = create<Store>((set, get) => {
     projectId: null,
     projectPanel: false,
     showProjectPanel: (projectPanel) => set({ projectPanel }),
+    rightPanel: remembered("nova-right-panel", true),
+    showRightPanel: (rightPanel) => {
+      remember("nova-right-panel", rightPanel);
+      set({ rightPanel });
+    },
     view: "chat",
     conversationId: null,
     artifactId: null,
@@ -336,7 +350,7 @@ export const useStore = create<Store>((set, get) => {
     },
 
     setView: (view) => get().navigate(() => set({ view })),
-    openArtifact: (artifactId) => get().navigate(() => set({ artifactId })),
+    openArtifact: (artifactId) => get().navigate(() => set(artifactId ? { artifactId, rightPanel: true } : { artifactId })),
     createProject: async (name, goal) => {
       const started = generation;
       const project = await get().attempt(() => api.createProject(name, goal));

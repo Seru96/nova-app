@@ -74,22 +74,22 @@ export function ScreenButton({ onReady }: { onReady: () => void }) {
   );
 
   return (
-    <div ref={area} className="relative mr-auto">
+    <div ref={area} className="relative">
       <IconButton
         label="Usar la pantalla"
         aria-pressed={on}
         aria-expanded={open}
-        className={on ? "!bg-fill !text-fill-ink" : ""}
+        className={`size-11 rounded-full ${on ? "!bg-fill !text-fill-ink" : ""}`}
         onClick={() => {
           if (!on) return light();
           useStore.setState({ screen: false });
           setOpen(false);
         }}
       >
-        <ScreenPointer size={20} aria-hidden />
+        <ScreenPointer size={22} aria-hidden />
       </IconButton>
       {open && (
-        <div role="group" aria-label="Usar la pantalla" className="absolute bottom-full -left-11 z-20 mb-2 w-80 max-w-[85vw] rounded-xl border border-line bg-card p-1.5 shadow-lg">
+        <div role="group" aria-label="Usar la pantalla" className="absolute -right-12 bottom-full z-20 mb-3 w-80 max-w-[85vw] rounded-xl border border-line bg-card p-1.5 shadow-lift">
           {option("Solo señalar", "Nova enseña dónde pulsaría, sin tocar nada.", "dry_run")}
           {option("Permitir que controle", "Usa el ratón y el teclado. Esc dos veces la para.", "live")}
         </div>

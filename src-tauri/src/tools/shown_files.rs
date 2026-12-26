@@ -104,9 +104,7 @@ impl ToolContext<'_> {
     }
 
     fn bundled(&self, page: &Path, html: &str) -> Option<String> {
-        let workspace = &self.toolbox.workspace;
-        let root = if page.starts_with(workspace) { workspace } else { page.parent()? };
-        previews::bundle(page, html, root, &|part| !is_sensitive(part) && !self.is_own_data(&super::clean_path(part)))
+        previews::own_bundle(page, html, &self.toolbox.workspace, &self.brain.data_dir)
     }
 
     fn show_path(

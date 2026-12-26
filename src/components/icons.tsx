@@ -5,8 +5,8 @@ export interface IconProps extends SVGProps<SVGSVGElement> {
 }
 
 /**
- * Los iconos de Nova, con el mismo dibujo que el pájaro: una línea fina, sin
- * extremos redondeados y con las esquinas en punta. Rejilla de 24.
+ * Los iconos de Nova, con el mismo dibujo que el pájaro: una línea fina de
+ * puntas redondas. Rejilla de 24.
  */
 function icon(d: string) {
   return function Icon({ size = 24, ...rest }: IconProps) {
@@ -18,7 +18,8 @@ function icon(d: string) {
         fill="none"
         stroke="currentColor"
         strokeWidth={size < 18 ? 1.8 : 1.5}
-        strokeMiterlimit={10}
+        strokeLinecap="round"
+        strokeLinejoin="round"
         {...rest}
       >
         <path d={d} />
@@ -40,7 +41,15 @@ export const Torch = icon("M12 1.5c3.2 2.8 4.5 4.7 4.5 6.8a4.5 4.5 0 0 1-9 0c0-1
 /** Un compás de arquitecto: ajustes. */
 export const Compass = icon("M12 1.5v3M12 4.5a2.3 2.3 0 1 1 0 4.6a2.3 2.3 0 0 1 0-4.6zM11 8.9L5 22M13 8.9L19 22M5.5 15.5c4 2.7 9 2.7 13 0");
 
+// Los paneles.
+export const Chats = icon("M12 4c5 0 9 3.3 9 7.5S17 19 12 19c-1 0-2-.1-2.9-.4L4.5 20.5l1-3.6C4 15.5 3 13.6 3 11.5C3 7.3 7 4 12 4z");
+export const PanelLeft = icon("M3.5 5h17v14h-17zM9 5v14");
+export const PanelRight = icon("M3.5 5h17v14h-17zM15 5v14");
+export const Maximize = icon("M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7");
+export const Minimize = icon("M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7");
+
 // Acciones.
+export const ArrowDown = icon("M12 3v17M5 13l7 7l7-7");
 export const ArrowUp = icon("M12 21V4M5 11l7-7l7 7");
 export const Check = icon("M4 12.5l5.5 6L20 5.5");
 export const ChevronDown = icon("M5 9l7 7l7-7");

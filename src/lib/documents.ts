@@ -22,6 +22,10 @@ export interface SaveOption {
 /** Documentos que existen como archivo en el Nodo Cerebro. */
 export const isFile = (kind: ArtifactKind) => kind === "word" || kind === "pdf" || kind === "sheet";
 
+/** Se edita tal como está escrito. Un documento sin archivo se edita como Word. */
+export const isPlainText = ({ kind, path }: Pick<Artifact, "kind" | "path">) =>
+  !isFile(kind) && kind !== "image" && (kind !== "document" || path !== undefined);
+
 export function sheetPages(content: string): SheetPage[] {
   try {
     return (JSON.parse(content) as { sheets?: SheetPage[] }).sheets ?? [];

@@ -100,6 +100,12 @@ export interface Artifact {
   updated_at: string;
 }
 
+/** Cómo estaba un texto antes de cambiarlo. */
+export interface ArtifactVersion {
+  saved_at: string;
+  content: string;
+}
+
 export interface AgentStep {
   thought: string;
   tool: string;

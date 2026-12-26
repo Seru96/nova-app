@@ -1293,6 +1293,9 @@ impl ToolContext<'_> {
     fn show(&self, artifact: Artifact, file: Option<(&Path, &[u8])>) -> Result<()> {
         let store = &self.brain.store;
         let id = artifact.id.clone();
+        if let Some(earlier) = store.artifact(&id)?.filter(|earlier| earlier.content != artifact.content) {
+            store.keep_version(&earlier)?;
+        }
         store.save_artifact(&artifact)?;
         if let Some((path, bytes)) = file {
             store.save_file(&id, path, bytes)?;
@@ -1651,7 +1654,7 @@ pub fn clean_path(path: &Path) -> PathBuf {
     }
 }
 
-fn is_sensitive(path: &Path) -> bool {
+pub(crate) fn is_sensitive(path: &Path) -> bool {
     const NAMES: &[&str] = &[
         ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
         "keychains", "credentials", "login data", "cookies", "key4.db", "logins.json", "wallet.dat",

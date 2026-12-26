@@ -23,3 +23,8 @@ export function fileName({ title, kind, language, content = "" }: Pick<Artifact,
 export function originalImage({ kind, path }: Pick<Artifact, "kind" | "path">): string | undefined {
   return kind === "image" ? path?.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase() : undefined;
 }
+
+const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Si un título contiene lo buscado, sin mirar tildes ni mayúsculas. */
+export const matches = (title: string, search: string) => plain(title).includes(plain(search.trim()));

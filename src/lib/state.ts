@@ -248,6 +248,11 @@ export function segments(content: string): Segment[] {
     .filter((segment) => segment.kind === "artifact" || segment.text.trim() !== "");
 }
 
+/** La respuesta tal como la escribió el modelo, para copiarla: sin las marcas de los archivos. */
+export function answerText(content: string): string {
+  return segments(content).flatMap((part) => (part.kind === "text" ? [part.text.trim()] : [])).join("\n\n");
+}
+
 export type MessagePart = { kind: "text"; text: string } | { kind: "artifacts"; ids: string[] };
 
 /** Junta los artefactos que van seguidos. */

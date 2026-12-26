@@ -262,7 +262,7 @@ type Api<T> = std::result::Result<T, ApiError>;
 type App = State<Arc<Server>>;
 
 pub fn router(server: Arc<Server>) -> Router {
-    let api = Router::new().merge(project_api::routes())
+    let api = Router::new().merge(project_api::routes()).merge(text_api::routes())
         .route("/status", get(status))
         .route("/snapshot", get(snapshot))
         .route("/ws", get(websocket))
@@ -812,6 +812,7 @@ fn full_state(brain: &Brain) -> ServerEvent {
 }
 
 mod project_api;
+mod text_api;
 
 #[derive(Deserialize)]
 struct Subscription {

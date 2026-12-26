@@ -1,4 +1,4 @@
-import { LoaderCircle, RotateCw } from "./icons";
+import { Check, Copy, LoaderCircle, RotateCw } from "./icons";
 import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../store";
@@ -51,6 +51,36 @@ export function IconButton({ label, children, className = "", ...rest }: ButtonH
       {...rest}
     >
       {children}
+    </button>
+  );
+}
+
+/** El asa de una hoja: solo existe donde se puede arrastrar. */
+export const Grabber = () => <span aria-hidden className="absolute top-1.5 left-1/2 h-1 w-9 -translate-x-1/2 rounded-full bg-line lg:hidden" />;
+
+/** Copia `text`, o lo que devuelva. Con `children`, el botón lleva también texto. */
+export function CopyButton({ label, text, children, className = "" }: {
+  label: string;
+  text: string | (() => string);
+  children?: ReactNode;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const Icon = copied ? Check : Copy;
+  return (
+    <button
+      type="button"
+      aria-label={copied ? "Copiado" : label}
+      title={label}
+      onClick={() => void useStore.getState().attempt(async () => {
+        await navigator.clipboard.writeText(typeof text === "string" ? text : text());
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })}
+      className={`inline-flex size-11 shrink-0 items-center justify-center gap-2 rounded-lg text-sm text-soft hover:bg-hover hover:text-ink ${children ? "w-auto px-3.5" : ""} ${className}`}
+    >
+      <Icon size={17} aria-hidden />
+      {children && (copied ? "Copiado" : children)}
     </button>
   );
 }
