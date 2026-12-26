@@ -15,25 +15,30 @@ pub use crate::engine::{EngineMessage, GenerateRequest, ImageData, Meter, ModelE
 
 /// La respuesta no terminaba: ha llegado al tope o se repetía.
 pub fn too_long(error: &anyhow::Error) -> bool {
-    let text = format!("{error:#}");
-    text.contains("límite de longitud") || text.contains(LOOPING)
+    format!("{error:#}").contains("límite de longitud")
 }
 
-/// Lo escrito hasta el tope, por si se puede aprovechar.
+/// Lo escrito hasta el tope o hasta empezar a repetirse, por si se puede aprovechar.
 #[derive(Debug, thiserror::Error)]
 #[error("La respuesta del modelo local ha llegado al límite de longitud.")]
 pub struct CutShort(pub String);
 
-pub const LOOPING: &str = "El modelo local se repetía sin terminar la respuesta.";
-
-/// El final de `text` es el mismo fragmento una y otra vez. Exige bastante
-/// texto para no confundirlo con una tabla o una lista con filas iguales.
-pub fn is_looping(text: &str) -> bool {
+/// Si el final de `text` es el mismo fragmento una y otra vez, lo escrito con el
+/// fragmento una sola vez. Exige bastante texto para no confundirlo con una tabla o
+/// una lista con filas iguales.
+pub fn without_loop(text: &str) -> Option<&str> {
     const TAIL: usize = 2_000;
     const MAX_PERIOD: usize = 400;
-    let Some(start) = text.len().checked_sub(TAIL) else { return false };
-    let tail = &text.as_bytes()[start..];
-    (1..=MAX_PERIOD).any(|period| tail[period..] == tail[..TAIL - period])
+    let start = text.len().checked_sub(TAIL)?;
+    let bytes = text.as_bytes();
+    let tail = &bytes[start..];
+    let period = (1..=MAX_PERIOD).find(|&period| tail[period..] == tail[..TAIL - period])?;
+    let mut end = text.len();
+    while end >= 2 * period && bytes[end - period..end] == bytes[end - 2 * period..end - period] {
+        end -= period;
+    }
+    // Todos los cortes caen en el mismo sitio del fragmento, y el último es un límite.
+    text.get(..end)
 }
 
 /// Elige motor según la política y la tarea.
@@ -343,8 +348,9 @@ mod tests {
     #[test]
     fn a_loop_is_told_apart_from_long_content() {
         let long: String = (0..400).map(|n| format!("| fila {n} | dato |\\n")).collect();
-        assert!(!is_looping(&long));
-        assert!(!is_looping(&"| | | |\\n".repeat(60)));
-        assert!(is_looping(&format!("{long}{}", "y así sucesivamente, ".repeat(120))));
+        assert!(without_loop(&long).is_none());
+        assert!(without_loop(&"| | | |\\n".repeat(60)).is_none());
+        let looped = format!("{long}{}", "y así sucesivamente, ".repeat(120));
+        assert_eq!(without_loop(&looped), Some(format!("{long}y así sucesivamente, ").as_str()));
     }
 }

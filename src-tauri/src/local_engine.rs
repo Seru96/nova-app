@@ -255,7 +255,7 @@ mod worker {
     use super::*;
     use crate::kept_context::{marks, Kept};
     use crate::llama_text::{build_prompt, context_params, take_utf8, threads, BATCH};
-    use crate::model_engine::{is_looping, CutShort, OutputFormat, CANCELLED, LOOPING};
+    use crate::model_engine::{without_loop, CutShort, OutputFormat, CANCELLED};
     use crate::placement::GPU_MARGIN;
     use anyhow::{bail, Context};
     use base64::Engine;
@@ -786,8 +786,10 @@ mod worker {
                 }
             }
             written += 1;
-            if json && written.is_multiple_of(64) && is_looping(&text) {
-                bail!(LOOPING);
+            let due = json && written.is_multiple_of(64);
+            if let Some(good) = due.then(|| without_loop(&text)).flatten() {
+                tracing::debug!(escritos = written, "el modelo local se repetía sin terminar");
+                return Err(CutShort(good.into()).into());
             }
             if position >= limit {
                 if json {
@@ -911,7 +913,7 @@ mod worker {
 
             assert!(may_be_gpu(&DecodeError::Unknown(-3).into()));
             assert!(may_be_gpu(&anyhow!("null").context(NoContext)));
-            for other in [anyhow!(CANCELLED), anyhow!(LOOPING), DecodeError::NoKvCacheSlot.into()] {
+            for other in [anyhow!(CANCELLED), CutShort(String::new()).into(), DecodeError::NoKvCacheSlot.into()] {
                 assert!(!may_be_gpu(&other), "{other}");
             }
         }

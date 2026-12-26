@@ -276,7 +276,8 @@ impl Builder<'_> {
             "La app ya existe. Planifica solo lo que pide ahora el usuario, sin rehacer lo que funciona. En «features» y \
              «decisions» pon solo lo nuevo. Un cambio pequeño es una sola tarea."
         } else {
-            "La app se hace desde cero. La primera tarea crea una versión mínima que ya se puede usar, con todos sus archivos."
+            "La app se hace desde cero. La primera tarea crea una versión mínima que ya se puede usar, con todos sus \
+             archivos. Una app sencilla, de una sola pantalla y pocas acciones, es una única tarea que lo hace todo."
         };
         let system = format!(
             "Eres quien coordina en Nova. Conviertes lo que pide el usuario en un plan. Lo hará alguien que programa tarea a \
@@ -286,7 +287,7 @@ impl Builder<'_> {
              - name: nombre corto de la app, que diga para qué sirve y sin la palabra Nova. summary: qué es, en una frase.\n\
              - skills: las guías que hacen falta, de esta lista:\n{}\
              - features: lo que tiene que poder hacer el usuario, en frases que se puedan comprobar. Incluye todo lo que ha \
-             pedido y lo imprescindible para que sirva, nada más.\n\
+             pedido y lo imprescindible para que sirva, sin campos ni opciones de más.\n\
              - decisions: lo que todas las tareas comparten: qué datos se guardan y con qué forma exacta, los nombres de las \
              funciones y los id de los elementos principales.\n\
              - tasks: en orden, y entre todas hacen todo lo de «features». Cada una es pequeña, deja la app funcionando e incluye sus pruebas. En «detail» di qué se \
@@ -304,7 +305,7 @@ impl Builder<'_> {
             question.push_str(&format!("\n\nCÓMO ESTÁ LA APP:\n{}", app.brief(None, window)));
         }
         let mut plan: Plan = self.ask(system, question, &shape).await?;
-        plan.features = plan.features.iter().map(|feature| clip(feature.trim(), 240)).filter(|feature| !feature.is_empty()).collect();
+        plan.features = plan.features.iter().map(|feature| clip(feature.trim(), 240)).filter(|feature| !feature.is_empty() && !feature.ends_with(['[', '{', ':'])).collect();
         if plan.tasks.iter().all(|task| task.title.trim().is_empty()) {
             bail!("El modelo no ha sabido preparar un plan. Cuéntame con más detalle qué tiene que hacer la app.");
         }
