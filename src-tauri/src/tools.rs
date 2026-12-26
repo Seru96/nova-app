@@ -181,7 +181,7 @@ Escríbelas directamente, sin calcularlas a partir de píxeles. Empieza siempre 
 entera como texto, también lo que no cabe en la pantalla, con un número en cada cosa que se puede usar: [12] botón «Continuar». \
 Usa siempre ese número, sin coordenadas: {\"action\":\"click\",\"element\":12}, {\"action\":\"type_text\",\"element\":7,\"text\":\"Madrid\"}. Tras cada acción \
 recibes solo lo que cambia: lo demás de la última lista sigue valiendo. No hace falta desplazarse: {\"action\":\"find\",\"text\":\"32 GB\"} \
-busca en toda la página y {\"action\":\"more\"} sigue leyendo. Lo marcado como (elegido) ya está hecho; si algo está \
+busca en toda la página y {\"action\":\"more\"} sigue leyendo. En «thought» escribe una sola frase muy corta: qué eliges y por qué. Lo marcado como (elegido) ya está hecho; si algo está \
 (desactivado), falta elegir otra cosa antes. Una tienda suele pedir primero el producto y, en las páginas siguientes, la memoria, \
 el color y lo demás: sigue adelante antes de decir que algo no existe. Si te obliga a elegir algo que el usuario no ha dicho, \
 marca lo incluido o lo más barato y cuéntaselo al terminar. Rechaza las cookies. No compres ni pagues: llega como \
