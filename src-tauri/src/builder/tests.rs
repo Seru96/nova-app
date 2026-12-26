@@ -239,3 +239,17 @@ async fn a_file_cut_in_half_is_kept_and_continued() {
     assert_eq!(code, format!("{lines}const b = 1;"));
     assert!(sent(&test).iter().any(|text| text.contains("a medias") && text.contains("const a19 = 19;\nSigue con append_file")));
 }
+
+#[tokio::test]
+async fn a_change_that_breaks_the_file_is_undone() {
+    let edit = |new: &str| step("edit_file", json!({ "path": "app.js", "old": "ROTO", "new": new }));
+    let mut steps = whole("ROTO");
+    steps.pop();
+    // El segundo cambio solo encuentra «ROTO» si el primero se ha deshecho.
+    steps.extend([edit("ILEGIBLE"), edit("const a = 1;"), finish()]);
+    let test = brain(&[one(PLAN), steps, one(NOTHING_MISSING)]);
+    let (_, status, reply) = say(&test, None, "Hazme una app de tareas").await;
+    assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
+    assert_eq!(std::fs::read_to_string(only_app(&test).root.join("app.js")).unwrap(), "const a = 1;");
+    assert!(sent(&test).iter().any(|text| text.contains("se ha deshecho") && text.contains("sigue igual:\nPágina: ReferenceError")));
+}

@@ -2,7 +2,7 @@
 //! cero, con la memoria de la app y los archivos de su tarea.
 
 use super::app::{App, TaskState};
-use super::checks::{self, Checked};
+use super::checks::{self, Checked, UNREADABLE};
 use super::{versions, BASE_STYLE};
 use crate::agent_loop::{actions_grammar, append_user, compact, one_line, parse_decision, text_arg, Decision, NodeHandle, MAX_STEP_TOKENS};
 use crate::chat::estimate_tokens;
@@ -188,6 +188,9 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
         let finishing = decision.action == "finish";
         let call = (decision.action.clone(), decision.args.clone());
         let mut before = String::new();
+        // Lo que había, por si el cambio lo deja sin poder leerse.
+        let file = text_arg(&decision.args, "path").ok().map(|path| app.root.join(path));
+        let earlier = file.filter(|_| decision.action == "edit_file").and_then(|path| Some((std::fs::read_to_string(&path).ok()?, path)));
         let mut outcome = match decision.action.as_str() {
             "finish" | "check" => None,
             "note" => Some(text_arg(&decision.args, "text").and_then(|text| app.decide(&text)).map(|()| "Apuntado.".to_string())),
@@ -233,14 +236,29 @@ pub async fn attempt(task: Task<'_>, context: &ToolContext<'_>, node: &NodeHandl
                 } else {
                     failed_checks += 1;
                     let failure = checked.problems.join("\n");
+                    let broken = failure.contains(UNREADABLE) && !failures.last().is_some_and(|last| last.contains(UNREADABLE));
+                    let undone = match &earlier {
+                        Some((text, path)) if broken => std::fs::write(path, text).is_ok(),
+                        _ => false,
+                    };
                     let same = failures.iter().filter(|earlier| **earlier == failure).count() + 1;
-                    failures.push(failure.clone());
+                    if !undone {
+                        failures.push(failure.clone());
+                    }
                     if same >= SAME_FAILURE || failed_checks >= MAX_FAILED_CHECKS {
                         node.close_step(false, &text);
                         return Ok(Attempt::Failed(format!("Último intento: {}\nFallaba: {}", clip(&decision.thought, 300), clip(&failure, 900))));
                     }
                     let hint = if same > 1 { "\nEs el mismo fallo que antes: tu cambio no ha tocado la causa. Busca otra." } else { "" };
-                    Err(anyhow::anyhow!("{before}{text}{hint}"))
+                    if undone {
+                        let last = failures.last().map(String::as_str).unwrap_or_default();
+                        Err(anyhow::anyhow!(
+                            "Ese cambio dejaba el archivo sin poder leerse, y se ha deshecho: está como antes de hacerlo.\n{text}\n\
+                             Hazlo de otra forma, con «old» y «new» completos. Lo que había que arreglar sigue igual:\n{last}"
+                        ))
+                    } else {
+                        Err(anyhow::anyhow!("{before}{text}{hint}"))
+                    }
                 }
             }
         };

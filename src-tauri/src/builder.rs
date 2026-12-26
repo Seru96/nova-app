@@ -625,7 +625,7 @@ pub mod testing {
     use std::path::Path;
     use tokio_util::sync::CancellationToken;
 
-    /// Hace de navegador: una página falla si su programa dice `ROTO`.
+    /// Hace de navegador: una página falla si su programa dice `ROTO` o `ILEGIBLE`.
     pub struct FakePages;
 
     #[async_trait]
@@ -636,7 +636,11 @@ pub mod testing {
             let names = tests.split("test(\"").skip(1).filter_map(|rest| rest.split('"').next());
             Ok(Some(PageReport {
                 done: true,
-                errors: if code.contains("ROTO") { vec!["ReferenceError: ROTO (app.js, línea 1)".into()] } else { vec![] },
+                errors: match () {
+                    () if code.contains("ILEGIBLE") => vec!["SyntaxError: ILEGIBLE (app.js, línea 1)".into()],
+                    () if code.contains("ROTO") => vec!["ReferenceError: ROTO (app.js, línea 1)".into()],
+                    () => vec![],
+                },
                 tests: names.map(|name| PageTest { name: name.into(), error: None }).collect(),
                 ..Default::default()
             }))

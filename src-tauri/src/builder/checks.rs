@@ -294,7 +294,7 @@ pub async fn run(root: &Path, context: &ToolContext<'_>) -> Result<Checked> {
         }
         match context.brain.pages.run(root, context.cancel).await? {
             Some(report) => {
-                checked.problems.extend(report.problems().iter().map(|problem| clip(problem, 400)));
+                checked.problems.extend(explained(root, report.problems()));
                 checked.warnings.extend(report.warnings.iter().map(|warning| clip(warning, 200)));
                 checked.passed.extend(report.tests.into_iter().filter(|test| test.error.is_none()).map(|test| test.name));
             }
@@ -302,6 +302,33 @@ pub async fn run(root: &Path, context: &ToolContext<'_>) -> Result<Checked> {
         }
     }
     Ok(checked)
+}
+
+/// El archivo no se puede leer, así que nada de él funciona.
+pub const UNREADABLE: &str = "SyntaxError";
+
+/// Los fallos de la página, los dos primeros con las líneas de las que hablan. Si un archivo
+/// no se puede leer, lo demás es consecuencia y solo distrae.
+fn explained(root: &Path, mut problems: Vec<String>) -> Vec<String> {
+    static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^()\s]+\.(?:js|html)), línea (\d+)\)").unwrap());
+    if problems.iter().any(|problem| problem.contains(UNREADABLE)) {
+        problems.retain(|problem| problem.contains(UNREADABLE));
+    }
+    let mut shown = 0;
+    for problem in &mut problems {
+        *problem = clip(problem, 400);
+        let lines = PLACE.captures(problem).filter(|_| shown < 2).and_then(|place| {
+            let text = std::fs::read_to_string(root.join(&place[1])).ok()?;
+            let at: usize = place[2].parse().ok()?;
+            let near = text.lines().enumerate().skip(at.saturating_sub(4)).take(7);
+            Some(near.map(|(n, line)| format!("\n    {}: {}", n + 1, clip(line, 160))).collect::<String>())
+        });
+        if let Some(lines) = lines {
+            problem.push_str(&lines);
+            shown += 1;
+        }
+    }
+    problems
 }
 
 /// Los nombres que escriben `unittest -v`, `node --test` y `cargo test`.
@@ -360,6 +387,16 @@ mod tests {
         let closed = tidy(folder.path(), TESTS, "  expect(text(\"#a li\").toContain(\"pan (1)\"));".into());
         assert_eq!(closed, "  expect(text(\"#a li\")).toContain(\"pan (1)\");");
         assert!(wrong_tests("app.js", "function reload() {}").is_none());
+    }
+
+    #[test]
+    fn failures_show_their_code() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("app.js"), "uno\ndos\ntres\ncuatro\ncinco\nseis\n").unwrap();
+        let failed = |error: &str| vec!["Prueba «a»: Se esperaba 1, y es 0".to_string(), format!("Página: {error} (app.js, línea 5)")];
+        let found = explained(folder.path(), failed("TypeError: x"));
+        assert_eq!(found[1], "Página: TypeError: x (app.js, línea 5)\n    2: dos\n    3: tres\n    4: cuatro\n    5: cinco\n    6: seis");
+        assert_eq!(explained(folder.path(), failed("SyntaxError: x")).len(), 1);
     }
 
     #[test]

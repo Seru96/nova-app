@@ -83,7 +83,12 @@
       given[0].dispatchEvent(event("keyup"));
       await settle();
     },
-    text: (target) => { const found = find(target); return (found.innerText ?? found.textContent ?? "").trim(); },
+    // Con un selector que cumplen varios, el texto de todos.
+    text: (target) => {
+      const first = find(target);
+      const all = typeof target === "string" ? [...look(target, true)] : [first];
+      return all.map((found) => (found.innerText ?? found.textContent ?? "").trim()).join("\n");
+    },
     count: (selector) => look(selector, true).length,
     visible: (selector) => { const found = look(selector); return !!found && found.getClientRects().length > 0; },
     wait: pause,
