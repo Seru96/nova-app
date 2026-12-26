@@ -4,7 +4,7 @@ use super::{autonomy, clean_path, clip, read_text, write_text, McpTool, ToolCont
 use crate::agent_loop::text_arg;
 use crate::autonomy::Everyday;
 use crate::brain::Brain;
-use crate::builder::{app::STATE, checks::{needs_modules, unfinished}};
+use crate::builder::{app::STATE, checks::{known_mistake, unfinished}};
 use crate::settings::ComputerMode;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -107,9 +107,7 @@ impl ToolContext<'_> {
                     );
                 }
                 write_text(&path, content).await?;
-                let name = self.inside(&path);
-                let warning = needs_modules(&self.toolbox.workspace, &name, content).map(|text| format!(" Pero no va a funcionar. {text}"));
-                format!("Guardado {name} ({now} líneas).{}", warning.unwrap_or_default())
+                format!("Guardado {} ({now} líneas).{}", self.inside(&path), self.warning(&path, content))
             }
             "append_file" => {
                 let content = args["content"].as_str().filter(|text| !text.is_empty()).context("falta el argumento «content»")?;
@@ -121,7 +119,7 @@ impl ToolContext<'_> {
                 }
                 text.push_str(content);
                 write_text(&path, &text).await?;
-                format!("Añadido a {}, que ya tiene {} líneas.", self.inside(&path), text.lines().count())
+                format!("Añadido a {}, que ya tiene {} líneas.{}", self.inside(&path), text.lines().count(), self.warning(&path, &text))
             }
             "edit_file" => {
                 let old = args["old"].as_str().filter(|old| !old.trim().is_empty()).context("falta el argumento «old»")?;
@@ -137,8 +135,9 @@ impl ToolContext<'_> {
                 let Some(place) = place else {
                     bail!("El texto de «old» no está en el archivo. Léelo de nuevo y copia el fragmento exacto, o reescribe el archivo entero con write_file.");
                 };
-                write_text(&path, &format!("{}{new}{}", &text[..place.start], &text[place.end..])).await?;
-                format!("Cambiado {}.", self.inside(&path))
+                let text = format!("{}{new}{}", &text[..place.start], &text[place.end..]);
+                write_text(&path, &text).await?;
+                format!("Cambiado {}.{}", self.inside(&path), self.warning(&path, &text))
             }
             "delete_file" => {
                 let path = self.app_file(args, "").await?;
@@ -155,6 +154,11 @@ impl ToolContext<'_> {
 
     fn inside(&self, path: &Path) -> String {
         path.strip_prefix(&self.toolbox.workspace).unwrap_or(path).display().to_string()
+    }
+
+    fn warning(&self, path: &Path, text: &str) -> String {
+        let found = known_mistake(&self.toolbox.workspace, &self.inside(path), text);
+        found.map(|text| format!(" Pero así no va a funcionar. {text}")).unwrap_or_default()
     }
 
     fn refuse_gaps(&self, content: &str) -> Result<()> {

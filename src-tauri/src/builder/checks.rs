@@ -75,8 +75,35 @@ static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?m)^\s*(?:import\s+(?:[\w{*][^;\n]*\sfrom\s+)?["']|export\s+(?:default|const|let|var|async|function|class|\{)|(?:const|let|var)\s[^=\n]+=\s*require\()"#).unwrap()
 });
 
+static OWN_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?m)^\s*(?:async\s+)?function\s+(?:test|it)\s*\(\s*["'`]"#).unwrap());
+static OWN_HELPER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*(?:(?:async\s+)?function\s+|(?:const|let|var)\s+)(test|click|type|press|text|count|visible|wait|reload|answer|expect)\s*[(=]").unwrap()
+});
+
+/// Los dos tropiezos de los modelos pequeños en `pruebas.js`: declarar cada prueba
+/// como una función y volver a escribir las ayudas de Nova.
+fn wrong_tests(name: &str, text: &str) -> Option<String> {
+    if name != TESTS {
+        return None;
+    }
+    let line = |end: usize| text[..end].lines().count();
+    if let Some(found) = OWN_TEST.find(text) {
+        return Some(format!(
+            "{name}, línea {}: sobra «function». Cada prueba es una llamada: test(\"nombre\", async () => {{ … }}); Corrígelo en todas.",
+            line(found.end())
+        ));
+    }
+    let found = OWN_HELPER.captures(text)?;
+    Some(format!("{name}, línea {}: no definas «{}», ya existe. Borra esa parte y úsala sin más.", line(found.get(1)?.end()), &found[1]))
+}
+
+/// Lo que ya se sabe que no va a funcionar al leer un archivo, sin ejecutarlo.
+pub fn known_mistake(root: &Path, name: &str, text: &str) -> Option<String> {
+    needs_modules(root, name, text).or_else(|| wrong_tests(name, text))
+}
+
 /// Un programa de una página que solo funcionaría con un servidor o con Node.
-pub fn needs_modules(root: &Path, name: &str, text: &str) -> Option<String> {
+fn needs_modules(root: &Path, name: &str, text: &str) -> Option<String> {
     let page = name.ends_with(".js") && root.join("index.html").exists() && !root.join("package.json").exists();
     let found = IMPORT.find(text).filter(|_| page)?;
     let line = text[..found.end()].lines().count();
@@ -125,7 +152,7 @@ async fn syntax(root: &Path, files: &[(String, std::path::PathBuf)], context: &T
         if let Some((line, code)) = unfinished(&text) {
             checked.problems.push(format!("{name}, línea {line}: está sin terminar («{code}»). Escribe el código completo."));
         }
-        checked.problems.extend(needs_modules(root, name, &text));
+        checked.problems.extend(known_mistake(root, name, &text));
         match extension {
             "json" => {
                 if let Err(error) = serde_json::from_str::<Value>(&text) {
@@ -286,6 +313,15 @@ mod tests {
         }
         std::fs::write(root.join("package.json"), "{}").unwrap();
         assert!(needs_modules(root, "app.js", code).is_none());
+    }
+
+    #[test]
+    fn the_usual_mistakes_in_tests_are_explained() {
+        let wrong = |text: &str| wrong_tests(TESTS, text).unwrap_or_default();
+        assert!(wrong("// a\nasync function test(\"añade\", async () => {").contains("línea 2: sobra"));
+        assert!(wrong("async function wait(ms) {").contains("«wait»") && wrong("const click = 1").contains("«click»"));
+        assert!(wrong("test(\"a\", async () => {\n  const texto = text(\"#a\");\n  await wait(5);\n});\nfunction preparar() {}").is_empty());
+        assert!(wrong_tests("app.js", "function reload() {}").is_none());
     }
 
     #[test]
