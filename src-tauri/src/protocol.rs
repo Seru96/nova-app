@@ -310,10 +310,12 @@ pub struct Artifact {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Cómo estaba un texto antes de cambiarlo.
+/// Cómo estaba un texto o un Word antes de cambiarlo.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactVersion {
+    pub id: i64,
     pub saved_at: DateTime<Utc>,
+    /// Vacío si es un Word.
     pub content: String,
 }
 

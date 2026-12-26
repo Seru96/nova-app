@@ -6,11 +6,18 @@ import { errorText, mayEdit, mayEditText, useStore } from "../store";
 import type { Serialize } from "./WordView";
 import { Button } from "./ui";
 
+const show = (saved: Artifact) =>
+  useStore.setState(({ brain }) => ({
+    brain: { ...brain, artifacts: { ...brain.artifacts, [saved.id]: saved } },
+    artifactId: saved.id,
+  }));
+
 export function useArtifactEdit(artifact: Artifact) {
   const text = isPlainText(artifact);
   const deviceOnly = useStore(({ brain }) =>
     brain.conversations.some((item) => item.id === artifact.conversation_id && item.on_device));
   const allowed = useStore(({ brain }) => (text ? mayEditText : mayEdit)(brain.protocol, deviceOnly));
+  const keepsVersions = useStore(({ brain }) => mayEditText(brain.protocol, deviceOnly));
   const [opened, setOpened] = useState<Artifact>();
   const [ready, setReady] = useState(false);
   const [generation, reset] = useState(0);
@@ -70,10 +77,7 @@ export function useArtifactEdit(artifact: Artifact) {
     ask(undefined);
     try {
       const saved = await send(opened.id, opened.updated_at, conflict);
-      useStore.setState(({ brain }) => ({
-        brain: { ...brain, artifacts: { ...brain.artifacts, [saved.id]: saved } },
-        artifactId: saved.id,
-      }));
+      show(saved);
       finish();
       return saved;
     } catch (error) {
@@ -86,6 +90,19 @@ export function useArtifactEdit(artifact: Artifact) {
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Vuelve a un Word anterior. Lo que se estuviera escribiendo se guarda antes, como una versión más. */
+  async function restore(version: number) {
+    const current = dirty.current ? await save() : opened;
+    if (!current) return;
+    setBusy(true);
+    const back = await useStore.getState().attempt(() => api.restoreVersion(current.id, version));
+    setBusy(false);
+    if (!back) return;
+    show(back);
+    finish();
+    useStore.getState().notify("info", "Versión recuperada. La de antes sigue en la lista.");
   }
 
   const conflict = dialog === "conflict";
@@ -101,6 +118,7 @@ export function useArtifactEdit(artifact: Artifact) {
     },
     /** Lo que hay escrito ahora, si se está cambiando. */
     draft: () => (text && editing && dirty.current ? draft.current : undefined),
+    restore: !text && editing && keepsVersions ? restore : undefined,
     beforeDownload: () => dirty.current ? save() : artifact,
     controls: opened ? (
       <>

@@ -1,11 +1,7 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { type KeyboardEvent, useRef } from "react";
 import { readableCode } from "../lib/preview";
-import type { Artifact, ArtifactVersion } from "../lib/protocol";
-import { useStore } from "../store";
-
-const when = (iso: string) =>
-  `La del ${new Date(iso).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`;
+import type { Artifact } from "../lib/protocol";
+import { VersionPicker } from "./VersionPicker";
 
 /** Escribe como si lo hiciera el usuario, para que deshacer también lo quite. */
 function type(box: HTMLTextAreaElement, text: string) {
@@ -25,16 +21,7 @@ export function TextEditor({ artifact, changed, save, prose, large }: {
   prose: boolean;
   large: boolean;
 }) {
-  const attempt = useStore((state) => state.attempt);
   const box = useRef<HTMLTextAreaElement>(null);
-  const [versions, setVersions] = useState<ArtifactVersion[]>([]);
-  useEffect(() => {
-    let current = true;
-    void attempt(() => api.textVersions(artifact.id)).then((list) => current && list && setVersions(list));
-    return () => {
-      current = false;
-    };
-  }, [artifact.id, attempt]);
 
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -52,26 +39,13 @@ export function TextEditor({ artifact, changed, save, prose, large }: {
 
   return (
     <div className="flex h-full flex-col">
-      {versions.length > 0 && (
-        <label className="flex items-center gap-2 border-b border-line px-4 py-1.5 text-sm text-soft">
-          Recuperar
-          <select
-            value=""
-            onChange={({ target }) => {
-              const version = versions[Number(target.value)];
-              if (!version || !box.current) return;
-              box.current.select();
-              type(box.current, version.content);
-            }}
-            className="min-h-10 min-w-0 rounded-lg bg-transparent px-1 text-ink hover:bg-hover"
-          >
-            <option value="">una versión anterior…</option>
-            {versions.map((version, index) => (
-              <option key={index} value={index}>{when(version.saved_at)}</option>
-            ))}
-          </select>
-        </label>
-      )}
+      <VersionPicker
+        id={artifact.id}
+        onPick={(version) => {
+          box.current?.select();
+          if (box.current) type(box.current, version.content);
+        }}
+      />
       <textarea
         ref={box}
         autoFocus
