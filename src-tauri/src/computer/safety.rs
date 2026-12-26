@@ -2,6 +2,8 @@
 //! no se hacen nunca. La idea de tres veredictos viene de Freefall (MIT).
 
 use super::Action;
+use regex::Regex;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -15,6 +17,8 @@ struct Rule {
     /// Raíces de palabra, sin tildes y en minúsculas.
     stems: &'static [&'static str],
 }
+
+pub(super) const SENDS: &str = "Parece un envío o una publicación";
 
 const RULES: &[Rule] = &[
     Rule {
@@ -36,7 +40,7 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
-        reason: "Parece un envío o una publicación",
+        reason: SENDS,
         stems: &[
             "enviar", "envia", "envio", "publicar", "publica", "postear", "tuitear", "responder", "send",
             "submit", "publish", "post", "tweet", "reply", "share", "compartir",
@@ -67,6 +71,15 @@ const CARD_TERMS: &[&str] = &[
     "numero de tarjeta", "numero de la tarjeta", "tarjeta de credito", "tarjeta de debito", "card number", "credit card",
     "debit card", "security code", "iban",
 ];
+
+/// Un control que se pulsa muchas veces seguidas para avanzar.
+pub(super) fn advances(name: &str) -> bool {
+    let name = fold(name);
+    name.chars().count() < 3
+        || ["siguiente", "anterior", "next", "previous", "mas", "menos", "more", "aumentar", "reducir", "increase", "decrease"]
+            .iter()
+            .any(|word| has_word(&name, word))
+}
 
 /// Lo que Nova no pregunta: ni el modelo ni el historial deben tener esos datos.
 pub fn asks_secret(question: &str) -> bool {
@@ -136,7 +149,12 @@ fn has_word(text: &str, word: &str) -> bool {
 
 pub(super) fn judge_target(target: &str) -> Verdict {
     // «Postal» no publica nada: es el código que piden las tiendas.
-    let target = fold(target).replace("postal", "");
+    // Y «Tipos de envío» habla de cómo llega un paquete.
+    static DELIVERY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:tipos?|opci(?:on|ones)|gastos?|costes?|metodos?|formas?|modos?|plazos?|fechas?|direccion|informacion|detalles) del? envios?\b|\benvios? (?:gratis|gratuitos?|estandar|urgente|a domicilio)\b|\benvios? y (?:entregas?|devoluciones)\b")
+            .expect("patrón fijo y probado")
+    });
+    let target = DELIVERY.replace_all(&fold(target).replace("postal", ""), "").into_owned();
     RULES
         .iter()
         .find(|rule| rule.stems.iter().any(|stem| has_stem(&target, stem)))
@@ -227,11 +245,11 @@ mod tests {
     fn sensitive_buttons_need_a_yes() {
         for target in [
             "botón Enviar", "Comprar ya", "Vaciar la papelera", "Pay now", "Delete file", "Sí, eliminar",
-            "Publicar entrada", "Realizar pedido", "Instalar", "Finalizar compra", "Iniciar sesión", "Continuar con Google",
+            "Publicar entrada", "Realizar pedido", "Instalar", "Finalizar compra", "Iniciar sesión", "Continuar con Google", "Confirmar dirección de envío", "botón de envío",
         ] {
             assert!(matches!(click(target), Verdict::Confirm(_)), "{target}");
         }
-        for target in ["menú Archivo", "campo de búsqueda", "pestaña Vista", "botón Copiar", "Repaying"] {
+        for target in ["Tipos de envío para 28005", "Opciones de envío", "Envío gratis", "menú Archivo", "campo de búsqueda", "pestaña Vista", "botón Copiar", "Repaying"] {
             assert_eq!(click(target), Verdict::Allow, "{target}");
         }
     }

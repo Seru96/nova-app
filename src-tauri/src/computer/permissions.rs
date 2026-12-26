@@ -51,7 +51,8 @@ fn running_app() -> String {
     bundle.unwrap_or(&program).display().to_string()
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 mod macos {
     use std::ffi::c_void;
 
@@ -116,6 +117,12 @@ mod macos {
             trusted
         }
     }
+}
+
+/// Sin Accesibilidad no se puede leer ningún control, y macOS no dice por qué.
+#[cfg(target_os = "macos")]
+pub fn accessible() -> Result<(), Missing> {
+    Permissions { screen: true, input: macos::input(false) }.require(true)
 }
 
 /// Comprueba los permisos; `input` indica si también hacen falta ratón y

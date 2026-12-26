@@ -21,6 +21,9 @@ static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?:[aá]bre(?:me|lo|la)?|abrir(?:me)?|abras|open|ci[eé]rra(?:me|lo|la)?|cerrar|cierres|launch|inicia|arranca)\s+(?:(?:el|la|los|las|un|una|mi|mis|the|my)\s+)?(?:\S+\s+){0,3}?(?:app|aplicaci[oó]n|programa|navegador|p[aá]gina|web|carpeta|archivo|documento|escritorio|calculadora|terminal|correo|ajustes|safari|chrome|firefox|edge|finder|explorador|word|excel|powerpoint|outlook|spotify|notas|xcode|youtube|google|gmail|https?://\S+|\S+\.(?:com|es|org|net|io))\b",
         r"(?:ejecuta(?:me)?|ejecutar|ejecutes|run|instala(?:me)?|instalar|instales|desinstala|install|desc[aá]rga(?:me|te)?|descargar|descargues|download)\s+\S",
         r"(?:haz(?:me)? (?:clic|click|una captura)|pulsa|pincha)\b",
+        // Un encargo dentro de una web: configurar un producto, llenar una cesta, reservar.
+        r"(?:configura(?:me)?|configurar|configures|compra(?:me)?|comprar|compres|reserva(?:me)?|reservar|reserves|rellena(?:me)?|rellenar|rellenes|a[nñ]ade(?:me)?|a[nñ]adir|a[nñ]adas|pide(?:me)?|pedir|pidas|elige(?:me)?|elegir|elijas)\b.{0,160}?\b(?:en (?:(?:la|el|una|un|mi)\s+)?(?:tienda|web|p[aá]gina|sitio|store|apple store|amazon|safari|chrome|carrito|cesta|bolsa|\S+\.(?:com|es|org|net))|al? (?:la\s+)?(?:carrito|cesta|bolsa|checkout)|checkout)\b",
+        r"(?:entra|entrar|entres|m[eé]tete|navega|navegar|navegues|ve(?:te)?|vayas)\s+(?:en|a|por)\s+(?:(?:la|el|una)\s+)?(?:tienda|web|p[aá]gina|sitio|apple store|amazon|https?://\S+|\S+\.(?:com|es|org|net|io))\b",
         // Archivos y carpetas, siempre que los nombre.
         r"(?:cr[eé]a(?:me)?|crear|crees|d[eé]ja(?:me|lo|la)?|dejar|dejes|pon(?:me|lo|la)?|poner|pongas|guarda(?:me|lo|la)?|guardar|guardes|borra(?:me)?|borrar|elimina|eliminar|mueve|mover|copia|copiar|renombra|renombrar|organiza(?:me)?|organizar|organices|ordena(?:me)?|ordenar|comprime|descomprime|lee(?:me)?|leer|busca(?:me)?|buscar|busques|encuentra|revisa|revisar|mira|resume(?:me)?|create|save|delete|move|find|read)\b.{0,80}?\b(?:(?:un|una|el|la|los|las|mi|mis|este|esta|a|my|the)\s+(?:nuev[oa]\s+)?(?:archivos?|ficheros?|carpetas?|subcarpetas?|escritorio|descargas|papelera|disco|desktop|folders?|files?|downloads))\b",
         // Internet, correo y pantalla.
@@ -34,6 +37,7 @@ static ORDERS: LazyLock<RegexSet> = LazyLock::new(|| {
     ];
     let anywhere = [
         r"(?iu)\b(?:usa|con|activa) el (?:modo )?agente\b|\bmodo agente\b",
+        r"(?iu)\b(?:usa|con|activa) (?:el )?(?:skydive|control de (?:la )?pantalla)\b",
         r"(?iu)\bqu[eé] (?:hay|ves|tengo|sale|pone)\b.{0,20}\ben (?:la|mi) pantalla\b",
     ];
     let patterns = after_opening.iter().map(|order| format!("{OPENING}{order}"));
@@ -229,6 +233,11 @@ mod tests {
             "¿Qué hay en mi pantalla?",
             "Ejecuta npm test",
             "Haz clic en Aceptar",
+            "Configura un Mac mini M6 con 32 GB de memoria en la tienda de Apple y llega hasta donde se paga, sin comprar",
+            "Entra en la web de Renfe y mira los trenes a Sevilla",
+            "Ve a apple.com/es y elige un iPad",
+            "Añade dos paquetes de café al carrito de Amazon",
+            "Usa Skydive para cambiar el fondo",
             "Usa el modo agente para esto",
         ] {
             assert!(is_order(text, false), "{text}");
@@ -241,6 +250,9 @@ mod tests {
             "Hola",
             "¿Cómo abro un Word en el Mac?",
             "¿Qué es un PDF?",
+            "¿Cómo configuro un Mac mini en la tienda de Apple?",
+            "Escribe la página web de una tienda",
+            "Elige un nombre para mi gato",
             "Explícame cómo borrar un archivo en Linux",
             "Escribe un poema sobre el mar",
             "Escribe un correo para mi jefe pidiendo vacaciones",

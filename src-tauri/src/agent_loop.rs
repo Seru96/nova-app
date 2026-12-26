@@ -626,6 +626,8 @@ impl Executor {
                 (retries, _) => format!("Probando de otra forma (intento {})", retries + 1),
             });
             self.context(goal, node).check_screen_send(&*current).await?;
+            let sent: usize = system.len() + messages.iter().map(|message| message.text.len()).sum::<usize>();
+            let thinking = std::time::Instant::now();
             let reply = match current.generate(request, None, self.cancel.clone()).await {
                 Ok(reply) => {
                     engine_errors = 0;
@@ -672,6 +674,7 @@ impl Executor {
                     continue;
                 }
             };
+            let thought_for = thinking.elapsed();
             messages.push(EngineMessage::assistant(
                 serde_json::json!({
                     "thought": decision.thought, "action": decision.action, "args": decision.args
@@ -747,6 +750,7 @@ impl Executor {
             }
 
             self.add_step(node, &decision, one_line(&decision.args));
+            let acting = std::time::Instant::now();
             let outcome = if !goal.images.is_empty() && shows_unknown_link(&decision, &known_links) {
                 Err(anyhow!(
                     "esa dirección no ha salido de ningún resultado. La imagen que ha adjuntado el usuario ya la tienes \
@@ -758,6 +762,15 @@ impl Executor {
             if self.cancel.is_cancelled() {
                 bail!(CANCELLED);
             }
+            tracing::info!(
+                paso = step,
+                accion = decision.action,
+                enviado = sent,
+                escrito = reply.len(),
+                pensar_ms = thought_for.as_millis() as u64,
+                actuar_ms = acting.elapsed().as_millis() as u64,
+                "paso del agente"
+            );
             let (ok, text, image) = match outcome {
                 Ok(output) => (true, output.text, output.image),
                 // Solo el usuario puede dar el permiso: insistir no sirve.
@@ -1206,13 +1219,15 @@ fn may_repeat(decision: &Decision) -> bool {
 
 /// Recorta los resultados antiguos cuando la conversación no cabe.
 fn compact(messages: &mut Vec<EngineMessage>, system: &str, window: usize) {
-    let header = crate::computer::elements::HEADER;
+    use crate::computer::{elements::HEADER, web::PART};
     let mut latest = None;
     for (index, message) in messages.iter_mut().enumerate().rev() {
         if message.role != Role::User || !message.text.starts_with("<resultado accion=\"computer\"") {
             continue;
         }
-        if let Some(start) = message.text.find(header) {
+        // Lo leído de una página vale hasta que se lee otra: los cambios llegan sueltos.
+        let list = message.text.find(HEADER);
+        if let Some(start) = list.or_else(|| message.text.find(PART).filter(|_| latest.is_some())) {
             if latest.is_none() {
                 latest = Some(index);
             } else if let Some(end) = message.text[start..].find("\n</resultado>") {
