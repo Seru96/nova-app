@@ -128,6 +128,14 @@ export interface Artifact {
   updated_at: string;
 }
 
+/** Cómo estaba un texto o un Word antes de cambiarlo. */
+export interface ArtifactVersion {
+  id: number;
+  saved_at: string;
+  /** Vacío si es un Word. */
+  content: string;
+}
+
 export interface AgentStep {
   thought: string;
   tool: string;

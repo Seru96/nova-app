@@ -1,4 +1,4 @@
-import { Check, Copy, Download, ExternalLink, X } from "./icons";
+import { Download, ExternalLink, Maximize, Minimize, X } from "./icons";
 import { Component, lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { isFile, previewText, saveOptions, type SaveOption, sheetPages, sheetText } from "../lib/documents";
@@ -6,11 +6,14 @@ import { fileName, originalImage } from "../lib/names";
 import { drawMermaid } from "../lib/mermaid";
 import { externalHosts, hasSource, pageDocument, readableCode, svgDocument, tablePage, type Viewer, viewerOf } from "../lib/preview";
 import type { Artifact } from "../lib/protocol";
+import { useSheetDrag } from "../lib/sheet";
 import { useStore } from "../store";
 import { SaveMenu, SheetView } from "./Documents";
 import { Markdown } from "./Markdown";
-import { IconButton } from "./ui";
-import { useWordEdit } from "./useWordEdit";
+import { CopyButton, Grabber, IconButton } from "./ui";
+import { TextEditor } from "./TextEditor";
+import { VersionPicker } from "./VersionPicker";
+import { useArtifactEdit } from "./useArtifactEdit";
 
 const WordView = lazy(() => import("./WordView"));
 const PdfView = lazy(() => import("./PdfView"));
@@ -108,7 +111,13 @@ const Code = ({ text }: { text: string }) => (
   </pre>
 );
 
-export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writing: boolean }) {
+export function ArtifactPanel({ artifact, writing, large, onLarge }: {
+  artifact: Artifact;
+  writing: boolean;
+  /** Ocupa toda la ventana. Solo hace falta donde el panel comparte sitio con el chat. */
+  large: boolean;
+  onLarge: (large: boolean) => void;
+}) {
   const openArtifact = useStore((state) => state.openArtifact);
   const attempt = useStore((state) => state.attempt);
   const notify = useStore((state) => state.notify);
@@ -116,11 +125,12 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
   const local = useStore((state) => state.connection?.state === "connected" && state.connection.mode === "local");
   const [sheet, setSheet] = useState(0);
   const [source, setSource] = useState(false);
-  const [copied, setCopied] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const edit = useWordEdit(artifact);
-  const viewer = edit.props.editing ? "docx" : viewerOf(artifact, writing);
+  const edit = useArtifactEdit(artifact);
+  const writingText = edit.text && edit.editing;
+  const drag = useSheetDrag(() => openArtifact(null));
+  const viewer = edit.editing && !edit.text ? "docx" : viewerOf(artifact, writing);
   const image = imageSource(artifact);
   const file = isFile(artifact.kind);
   const pages = useMemo(() => (artifact.kind === "sheet" ? sheetPages(artifact.content) : []), [artifact.kind, artifact.content]);
@@ -138,13 +148,6 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
       scroller.current.scrollTop = scroller.current.scrollHeight;
     }
   }, [writing, artifact.content]);
-
-  const copy = () =>
-    attempt(async () => {
-      await navigator.clipboard.writeText(pages[page] ? sheetText(pages[page]) : artifact.content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
 
   const download = (option?: SaveOption) =>
     attempt(async () => {
@@ -166,25 +169,24 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
 
   return (
     <section aria-label={artifact.title} className="flex h-full min-w-0 flex-col bg-card">
-      <header className="flex items-center justify-between gap-1 border-b border-line py-2 pr-2 pl-4">
-        <div className={edit.props.editing ? "mr-auto hidden min-w-0 sm:block" : "mr-auto min-w-0"}>
+      <header {...drag} className="relative flex touch-none items-center justify-between gap-1 border-b border-line px-2 pt-3 pb-2 lg:min-h-15 lg:touch-auto lg:py-2 lg:pl-5">
+        <Grabber />
+        <div className={edit.editing ? "mr-auto hidden min-w-0 sm:block" : "mr-auto min-w-0"}>
           <h2 title={artifact.path} className="truncate text-sm font-semibold">{artifact.title}</h2>
           <p className="text-xs text-soft">
             {writing ? "Escribiendo…" : kindName(artifact)}
           </p>
         </div>
-        {viewer === "docx" && !edit.broken && edit.controls}
-        {visual && !writing && (
+        {(edit.text ? !writing || edit.editing : viewer === "docx" && !edit.broken) && edit.controls}
+        {visual && !writing && !writingText && (
           <button type="button" onClick={() => setSource(!source)} className="min-h-10 rounded-lg px-3 text-sm text-soft hover:bg-hover hover:text-ink">
             {source ? "Ver resultado" : "Ver código"}
           </button>
         )}
         {artifact.kind !== "image" && (
-          <IconButton label={copied ? "Copiado" : "Copiar"} onClick={() => void copy()}>
-            {copied ? <Check size={18} /> : <Copy size={18} />}
-          </IconButton>
+          <CopyButton label="Copiar" text={() => edit.draft() ?? (pages[page] ? sheetText(pages[page]) : artifact.content)} />
         )}
-        {opens && local && !writing && !edit.props.editing && (
+        {opens && local && !writing && !edit.editing && (
           <IconButton label="Abrir en su aplicación" onClick={() => void attempt(() => api.openDocument(artifact.id))}>
             <ExternalLink size={18} />
           </IconButton>
@@ -196,11 +198,15 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
             <Download size={18} />
           </IconButton>
         )}
-        <IconButton label="Cerrar" onClick={() => openArtifact(null)}>
-          <X size={18} />
+        <IconButton label={large ? "Volver al tamaño normal" : "Ver en grande"} className="max-lg:hidden" onClick={() => onLarge(!large)}>
+          {large ? <Minimize size={18} /> : <Maximize size={18} />}
+        </IconButton>
+        <IconButton label="Cerrar" className="order-first lg:order-none" onClick={() => openArtifact(null)}>
+          <X size={20} />
         </IconButton>
       </header>
       {edit.notice}
+      {edit.restore && <VersionPicker id={artifact.id} onPick={({ id }) => void edit.restore?.(id)} />}
       {edit.dialog}
       <div
         inert={edit.busy}
@@ -210,7 +216,9 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
         }}
         className="min-h-0 flex-1 overflow-auto"
       >
-        {shown === "docx" || shown === "pdf" ? (
+        {writingText ? (
+          <TextEditor {...edit.textProps} prose={viewer === "text"} large={large} />
+        ) : shown === "docx" || shown === "pdf" ? (
           edit.broken ? (
             <div className="mx-auto max-w-2xl px-5 py-6">
               <p className="mb-4 text-sm text-soft">
@@ -235,13 +243,13 @@ export function ArtifactPanel({ artifact, writing }: { artifact: Artifact; writi
         ) : shown === "table" ? (
           <SheetView pages={table} active={0} onSelect={() => {}} />
         ) : shown === "image" ? (
-          <div className="grid min-h-full place-items-center p-5">
-            {image && <img src={image} alt={artifact.title} className="max-h-full max-w-full rounded-lg" />}
+          <div className="flex h-full items-center justify-center p-5">
+            {image && <img src={image} alt={artifact.title} className="max-h-full max-w-full rounded-lg object-contain" />}
           </div>
         ) : shown === "sheet" ? (
           !writing && <SheetView pages={pages} active={page} onSelect={setSheet} />
         ) : shown === "text" ? (
-          <div className="mx-auto max-w-2xl px-5 py-6">
+          <div className={`mx-auto px-5 py-6 ${large ? "max-w-3xl text-lg" : "max-w-2xl"}`}>
             <Markdown text={previewText(artifact.content)} />
           </div>
         ) : (

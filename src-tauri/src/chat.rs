@@ -256,6 +256,9 @@ files: Vec::new(),
                 if let Some(format) = earlier.and_then(|artifact| format_of(artifact.kind)) {
                     self.renewed.push((id.clone(), format));
                 }
+                if let Some(earlier) = self.brain.store.artifact(&id)? {
+                    self.brain.store.keep_version(&earlier)?;
+                }
                 if !self.written.iter().any(|(other, _)| *other == id) {
                     self.written.push((id.clone(), earlier.cloned()));
                 }

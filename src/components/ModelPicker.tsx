@@ -1,8 +1,8 @@
-import { Check, ChevronUp, LoaderCircle } from "./icons";
+import { Check, ChevronDown, LoaderCircle } from "./icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { modelMenu } from "../lib/choices";
-import { isDeviceRun } from "../lib/device";
+import { isCloud, isDeviceRun } from "../lib/device";
 import type { DeviceEngine, ModelChoice } from "../lib/protocol";
 import { useStore } from "../store";
 
@@ -21,6 +21,11 @@ export function ModelPicker() {
   const menu = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const { groups, label, loading, error, outdated, computer } = modelMenu(brain, connection, device, choices);
+  const chosen = groups.flatMap((group) => group.options).find((option) => option.checked);
+  // Dónde trabaja: en el ordenador, en este dispositivo o en la nube.
+  const place = !chosen ? "" :
+    chosen.model ? (chosen.model.place === "cloud" ? "en la nube" : `en ${brain.nodeName || "tu ordenador"}`) :
+    chosen.engine && isCloud(chosen.engine) ? "en la nube" : `en este ${device?.status.device ?? "dispositivo"}`;
   const busy = brain.activeRuns.some((id) => !isDeviceRun(id));
 
   function refresh() {
@@ -50,7 +55,7 @@ export function ModelPicker() {
       if (!button.current) return;
       const rect = button.current.getBoundingClientRect();
       panel.style.left = Math.min(0, window.innerWidth - rect.left - panel.offsetWidth - 12) + "px";
-      panel.style.maxHeight = Math.max(0, rect.top - 20) + "px";
+      panel.style.maxHeight = Math.max(0, window.innerHeight - rect.bottom - 20) + "px";
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
@@ -87,14 +92,14 @@ export function ModelPicker() {
   }
 
   return (
-    <div className="relative mr-auto min-w-0 text-sm">
+    <div className="relative max-w-full min-w-0 shrink-0 text-sm max-md:max-w-[55%]">
       <button
         ref={button}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-disabled={!!pending}
-        className={`flex min-h-11 max-w-full items-center gap-1 rounded-lg px-2 hover:bg-hover ${error && !pending ? "text-bad" : "text-soft"}`}
+        className={`flex min-h-11 max-w-full items-center gap-2 rounded-lg pr-2.5 pl-3 text-[17px] font-medium hover:bg-hover ${error && !pending ? "text-bad" : ""}`}
         onClick={() => {
           if (open) return close();
           if (pending) return;
@@ -112,7 +117,8 @@ export function ModelPicker() {
       >
         {loading && !pending && <LoaderCircle size={16} className="shrink-0 animate-spin" aria-hidden />}
         <span className="truncate">{pending?.name ?? label}</span>
-        <ChevronUp size={16} className="shrink-0" aria-hidden />
+        {place && !pending && <span className="hidden max-w-56 truncate font-normal text-soft md:block">{place}</span>}
+        <ChevronDown size={16} className="shrink-0" aria-hidden />
       </button>
       {open && (
         <div
@@ -120,7 +126,7 @@ export function ModelPicker() {
           role="menu"
           aria-label="Modelo"
           tabIndex={-1}
-          className="absolute bottom-full left-0 z-20 mb-2 w-80 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-card p-1.5 wrap-anywhere shadow-lg"
+          className="absolute top-full left-0 z-20 mt-1 w-84 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-card p-1.5 wrap-anywhere shadow-lift"
           onKeyDown={(event) => {
             const key = event.key;
             if (key === "Tab") return close();

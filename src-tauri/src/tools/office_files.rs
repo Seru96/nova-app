@@ -212,9 +212,13 @@ impl ToolContext<'_> {
             Format::Sheet => written.preview,
             _ => written.preview.chars().take(MAX_PREVIEW_CHARS).collect(),
         };
+        // El mismo archivo en la misma conversación es una versión nueva.
+        let (id, saved_at) = match self.known(&target)? {
+            Some(known) => (known.id, known.updated_at),
+            None => (new_id(), Utc::now()),
+        };
         let artifact = Artifact {
-            // El mismo archivo en la misma conversación es una versión nueva.
-            id: self.known(&target)?.map_or_else(new_id, |artifact| artifact.id),
+            id: id.clone(),
             conversation_id: self.conversation_id.into(),
             title,
             kind,
@@ -229,6 +233,9 @@ impl ToolContext<'_> {
             updated_at: Utc::now(),
         };
         self.show(artifact, Some((&target, &written.bytes)))?;
+        if let Some(before) = before.filter(|before| format == Format::Word && *before != written.bytes) {
+            self.brain.store.keep_file(&id, saved_at, &before)?;
+        }
         let mut lines = vec![format!(
             "{} {}. El usuario ya lo ve en el chat y desde ahí puede abrirlo o descargarlo, también en el móvil: no repitas \
              el contenido.",

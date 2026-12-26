@@ -790,6 +790,11 @@ async fn deliver(
         created_in: None,
         updated_at: Utc::now(),
     };
+    if let (Format::Word, Some((old, before))) = (format, brain.store.file(&artifact.id)?) {
+        if old.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("docx")) {
+            brain.store.keep_file(&artifact.id, Utc::now(), &before)?;
+        }
+    }
     brain.store.save_artifact(&artifact)?;
     brain.store.save_file(&artifact.id, &path, &bytes)?;
     brain.emit(ServerEvent::ArtifactStarted { artifact: Artifact { content: String::new(), ..artifact.clone() } });

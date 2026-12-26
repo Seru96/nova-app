@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mayEdit, useStore } from "../store";
+import { isPlainText } from "./documents";
+import { mayEdit, mayEditText, useStore } from "../store";
 
 describe("edición de Word", () => {
   afterEach(() => { useStore.setState(useStore.getInitialState(), true); });
@@ -8,6 +9,16 @@ describe("edición de Word", () => {
     expect(mayEdit(4, false)).toBe(false);
     expect(mayEdit(5, false)).toBe(true);
     expect(mayEdit(5, true)).toBe(false);
+  });
+
+  it("los textos piden un ordenador más nuevo y no pasan por Word", () => {
+    expect(mayEditText(7, false)).toBe(false);
+    expect(mayEditText(8, false)).toBe(true);
+    expect(mayEditText(8, true)).toBe(false);
+    expect(isPlainText({ kind: "code" })).toBe(true);
+    expect(isPlainText({ kind: "document" })).toBe(false);
+    expect(isPlainText({ kind: "document", path: "/a/notas.md" })).toBe(true);
+    expect(isPlainText({ kind: "image" })).toBe(false);
   });
 
   it("mantiene el documento con cambios hasta resolver el aviso", () => {
