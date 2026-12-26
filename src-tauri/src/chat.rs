@@ -11,7 +11,9 @@ use crate::stream_parser::{Piece, StreamParser};
 use anyhow::{bail, Result};
 use base64::Engine;
 use chrono::Utc;
-use std::sync::Arc;
+use regex::Regex;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -363,44 +365,82 @@ files: Vec::new(),
     }
 }
 
+/// Lo que parece una imagen aunque su ruta lleve espacios, que Markdown no admite.
+static LOOSE_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!\[([^\]\n]*)\]\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)").expect("patrón fijo y probado")
+});
+
 /// Quita las imágenes en Markdown que no llevan a ningún sitio, como
-/// `![Vela](bc8d8796)`: las de Nova se enseñan con su tarjeta. Respeta los
-/// enlaces, el código y las de internet que `real` reconozca.
+/// `![Vela](bc8d8796)`, o que enseñan una ruta del ordenador: las de Nova se ven
+/// en su tarjeta. Respeta los enlaces, el código y las de internet que `real`
+/// reconozca.
 pub fn without_invented_images(text: &str, real: impl Fn(&str) -> bool) -> String {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    let mut clean = String::new();
-    let mut from = 0;
+    let keeps = |url: &str| {
+        let start = url.trim_start().to_lowercase();
+        start.starts_with("data:image/")
+            || ["http://", "https://"].iter().any(|web| start.starts_with(web)) && real(url)
+    };
+    // Cada imagen que sobra: dónde está, su nombre y si va dentro de un enlace.
+    let mut found: Vec<(Range<usize>, &str, bool)> = Vec::new();
+    // El código y las imágenes ya vistas no se miran otra vez.
+    let mut done: Vec<Range<usize>> = Vec::new();
+    let mut links: Vec<Range<usize>> = Vec::new();
     let mut in_link = false;
-    // Si no había nada más, al menos queda lo que decía la imagen.
-    let mut name = String::new();
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
-            Event::Start(Tag::Link { .. }) => in_link = true,
+            Event::Start(Tag::Link { .. }) => {
+                in_link = true;
+                links.push(range);
+            }
             Event::End(TagEnd::Link) => in_link = false,
-            // Dentro de un enlace, quitarla lo dejaría sin nada que pulsar.
-            Event::Start(Tag::Image { dest_url, .. }) if !in_link && range.start >= from => {
-                let url = dest_url.to_lowercase();
-                let web = ["http://", "https://"].iter().any(|start| url.starts_with(start));
-                if url.starts_with("data:image/") || web && real(&dest_url) {
-                    continue;
+            Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => done.push(range),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if !keeps(&dest_url) {
+                    let name = text[range.start + 2..range.end].split(']').next().unwrap_or_default();
+                    found.push((range.clone(), name, in_link));
                 }
-                name = text[range.start + 2..range.end].split(']').next().unwrap_or_default().into();
-                clean.push_str(&text[from..range.start]);
-                from = range.end;
-                let rest = &text[from..];
-                // Ni líneas en blanco de más ni dos espacios seguidos.
-                if clean.is_empty() || clean.ends_with('\n') {
-                    from += rest.len() - rest.trim_start().len();
-                } else if clean.ends_with(' ') && rest.starts_with([' ', '\n']) {
-                    clean.pop();
-                }
+                done.push(range);
             }
             _ => {}
         }
     }
+    for image in LOOSE_IMAGE.captures_iter(text) {
+        let range = image.get(0).map(|all| all.range()).unwrap_or_default();
+        let overlaps = |other: &Range<usize>| other.start < range.end && range.start < other.end;
+        if !done.iter().any(overlaps) && !keeps(&image[2]) {
+            let name = image.get(1).map_or("", |name| name.as_str());
+            let in_link = links.iter().any(overlaps);
+            found.push((range, name, in_link));
+        }
+    }
+    found.sort_by_key(|(range, ..)| range.start);
+
+    let mut clean = String::new();
+    let mut from = 0;
+    // Si no había nada más, al menos queda lo que decía la imagen.
+    let mut last = "";
+    for (range, name, in_link) in found {
+        if range.start < from {
+            continue;
+        }
+        clean.push_str(&text[from..range.start]);
+        from = range.end;
+        last = name;
+        let rest = &text[from..];
+        if in_link {
+            // Sin nada dentro, el enlace no se podría pulsar.
+            clean.push_str(name);
+        } else if clean.is_empty() || clean.ends_with('\n') {
+            // Ni líneas en blanco de más ni dos espacios seguidos.
+            from += rest.len() - rest.trim_start().len();
+        } else if clean.ends_with(' ') && rest.starts_with([' ', '\n']) {
+            clean.pop();
+        }
+    }
     clean.push_str(&text[from..]);
     let clean = clean.trim();
-    if clean.is_empty() { name } else { clean.into() }
+    if clean.is_empty() { last.into() } else { clean.into() }
 }
 
 /// Historial listo para el modelo, con los artefactos en su sitio y recortado
@@ -682,6 +722,11 @@ mod tests {
             ("Aquí la tienes.\n\n![Vela](sandbox:/vela.png)", "Aquí la tienes."),
             ("Mira ![Vela](vela.png) qué bien.", "Mira qué bien."),
             ("![a](x)\n![b](y)\nListo", "Listo"),
+            ("Lista.\n\n![Vela](/Users/ana/com.nova/workspace/Imágenes/Vela al sol-1f (2).png)", "Lista."),
+            ("![Vela](</Users/ana/Vela al sol.png>)\n\nLista.", "Lista."),
+            ("![Vela](C:\\Users\\ana\\Mis imágenes\\vela.png) Lista.", "Lista."),
+            ("![Vela](file:///Users/ana/vela.png \"Vela\") Lista.", "Lista."),
+            ("[![Vela](/Users/ana/mi vela.png)](https://a.es)", "[Vela](https://a.es)"),
         ] {
             assert_eq!(without_invented_images(text, |_| true), expected);
         }
@@ -689,8 +734,9 @@ mod tests {
             "![Mac](https://x.com/a.png) y [web](https://a.es)",
             "[ver](bc8d8796)",
             "Se escribe `![Vela](vela.png)`.",
-            "```md\n![Vela](vela.png)\n```",
-            "[![Vela](vela.png)](https://a.es)",
+            "```md\n![Vela](mi vela.png)\n```",
+            "Se escribe `![Vela](mi vela.png)`.",
+            "Guardada en /Users/ana/Imágenes/mi vela.png",
         ] {
             assert_eq!(without_invented_images(same, |_| true), same);
         }
