@@ -86,7 +86,7 @@ li, .tarjeta {
   border-radius: var(--radio);
   background: var(--tarjeta);
 }
-.tarjeta { display: block; padding: 16px; }
+.tarjeta:not(li) { display: block; padding: 16px; }
 li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 li.hecha > span { color: var(--suave); text-decoration: line-through; }
 
