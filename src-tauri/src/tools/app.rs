@@ -4,7 +4,7 @@ use super::{autonomy, clean_path, clip, read_text, write_text, McpTool, ToolCont
 use crate::agent_loop::text_arg;
 use crate::autonomy::Everyday;
 use crate::brain::Brain;
-use crate::builder::{app::STATE, checks::{known_mistake, unfinished}};
+use crate::builder::{app::STATE, checks::{known_mistake, tidy, unfinished}};
 use crate::settings::ComputerMode;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -106,6 +106,7 @@ impl ToolContext<'_> {
                          delete_file."
                     );
                 }
+                let content = &self.tidy(&path, content.into());
                 write_text(&path, content).await?;
                 format!("Guardado {} ({now} líneas).{}", self.inside(&path), self.warning(&path, content))
             }
@@ -118,6 +119,7 @@ impl ToolContext<'_> {
                     text.push('\n');
                 }
                 text.push_str(content);
+                let text = self.tidy(&path, text);
                 write_text(&path, &text).await?;
                 format!("Añadido a {}, que ya tiene {} líneas.{}", self.inside(&path), text.lines().count(), self.warning(&path, &text))
             }
@@ -135,7 +137,7 @@ impl ToolContext<'_> {
                 let Some(place) = place else {
                     bail!("El texto de «old» no está en el archivo. Léelo de nuevo y copia el fragmento exacto, o reescribe el archivo entero con write_file.");
                 };
-                let text = format!("{}{new}{}", &text[..place.start], &text[place.end..]);
+                let text = self.tidy(&path, format!("{}{new}{}", &text[..place.start], &text[place.end..]));
                 write_text(&path, &text).await?;
                 format!("Cambiado {}.{}", self.inside(&path), self.warning(&path, &text))
             }
@@ -154,6 +156,10 @@ impl ToolContext<'_> {
 
     fn inside(&self, path: &Path) -> String {
         path.strip_prefix(&self.toolbox.workspace).unwrap_or(path).display().to_string()
+    }
+
+    fn tidy(&self, path: &Path, text: String) -> String {
+        tidy(&self.toolbox.workspace, &self.inside(path), text)
     }
 
     fn warning(&self, path: &Path, text: &str) -> String {

@@ -75,7 +75,7 @@ static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?m)^\s*(?:import\s+(?:[\w{*][^;\n]*\sfrom\s+)?["']|export\s+(?:default|const|let|var|async|function|class|\{)|(?:const|let|var)\s[^=\n]+=\s*require\()"#).unwrap()
 });
 
-static OWN_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?m)^\s*(?:async\s+)?function\s+(?:test|it)\s*\(\s*["'`]"#).unwrap());
+static OWN_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?m)^\s*(?:async\s+)?function\s+(?:test|it)\s*\(\s*(["'`])"#).unwrap());
 static OWN_HELPER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^\s*(?:(?:async\s+)?function\s+|(?:const|let|var)\s+)(test|click|type|press|text|count|visible|wait|reload|answer|expect)\s*[(=]").unwrap()
 });
@@ -95,6 +95,23 @@ fn wrong_tests(name: &str, text: &str) -> Option<String> {
     }
     let found = OWN_HELPER.captures(text)?;
     Some(format!("{name}, línea {}: no definas «{}», ya existe. Borra esa parte y úsala sin más.", line(found.get(1)?.end()), &found[1]))
+}
+
+static BORROWED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?m)^[ \t]*(?:import\s+(?:[\w{*][^;"'\n]*\sfrom\s+)?["'][^"'\n]+["']|(?:const|let|var)\s+(?:(?:\{[^}]*\}|\w+)\s*=\s*require\([^)\n]*\)|\{[^}]*\}\s*=\s*(?:window|globalThis)))[ \t]*;?[ \t]*(?:\n|$)"#,
+    )
+    .unwrap()
+});
+
+/// Quita de `pruebas.js` lo que sobra siempre: traer las ayudas de Nova, que ya están,
+/// y el «function» delante de cada prueba. Corregirlo el modelo le cuesta minutos.
+pub fn tidy(root: &Path, name: &str, text: String) -> String {
+    if name != TESTS || root.join("package.json").exists() {
+        return text;
+    }
+    let text = BORROWED.replace_all(&text, "");
+    OWN_TEST.replace_all(&text, "test($1").into_owned()
 }
 
 /// Lo que ya se sabe que no va a funcionar al leer un archivo, sin ejecutarlo.
@@ -325,6 +342,11 @@ mod tests {
         assert!(wrong("// a\nasync function test(\"añade\", async () => {").contains("línea 2: sobra"));
         assert!(wrong("async function wait(ms) {").contains("«wait»") && wrong("const click = 1").contains("«click»"));
         assert!(wrong("test(\"a\", async () => {\n  const texto = text(\"#a\");\n  await wait(5);\n});\nfunction preparar() {}").is_empty());
+        let folder = tempfile::tempdir().unwrap();
+        let own = "const { test, click } = require(\"nova\");\nimport { test } from './nova.js'\nconst {\n  wait\n} = window;\nasync function test('a', async () => {\n  const n = count(\"li\");\n});";
+        let tidied = tidy(folder.path(), TESTS, own.into());
+        assert_eq!(tidied, "test('a', async () => {\n  const n = count(\"li\");\n});");
+        assert_eq!(tidy(folder.path(), "app.js", own.into()), own);
         assert!(wrong_tests("app.js", "function reload() {}").is_none());
     }
 

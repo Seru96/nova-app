@@ -26,6 +26,8 @@ Reglas:
 - `await reload()` recarga la página con sus datos guardados. `answer("prompt", "texto")` y `answer("confirm", false)` deciden qué se contesta.
 - `expect(valor)` con `.toBe`, `.toEqual`, `.toContain`, `.toBeGreaterThan` y `.not`.
 
+Una prueba corta por cada cosa que puede hacer el usuario, seis como mucho. No mires colores ni estilos. El texto de un `li` incluye el de sus botones: compáralo con `toContain`.
+
 Ejemplo:
 ```js
 test("una nota nueva sigue ahí al recargar", async () => {
