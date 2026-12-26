@@ -12,6 +12,7 @@ import { SaveMenu, SheetView } from "./Documents";
 import { Markdown } from "./Markdown";
 import { CopyButton, Grabber, IconButton } from "./ui";
 import { TextEditor } from "./TextEditor";
+import { VersionPicker } from "./VersionPicker";
 import { useArtifactEdit } from "./useArtifactEdit";
 
 const WordView = lazy(() => import("./WordView"));
@@ -205,6 +206,7 @@ export function ArtifactPanel({ artifact, writing, large, onLarge }: {
         </IconButton>
       </header>
       {edit.notice}
+      {edit.restore && <VersionPicker id={artifact.id} onPick={({ id }) => void edit.restore?.(id)} />}
       {edit.dialog}
       <div
         inert={edit.busy}

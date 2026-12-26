@@ -1,13 +1,15 @@
-//! Lo que el usuario cambia a mano en un texto, un programa o una página.
+//! Lo que el usuario cambia a mano en un texto, un programa o una página, y
+//! las versiones anteriores, también de los Word.
 
-use super::{Api, ApiError, App, Server};
+use super::{Api, ApiError, App, Server, SAVING};
 use crate::documents::replace_file;
+use crate::office::{word, Format};
 use crate::previews::{self, MAX_TEXT_BYTES};
 use crate::protocol::{Artifact, ArtifactKind, ArtifactVersion, ServerEvent};
 use anyhow::Context;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -22,6 +24,7 @@ pub(super) fn routes() -> Router<Arc<Server>> {
     Router::new()
         .route("/artifacts/{id}/text", put(update).layer(DefaultBodyLimit::max(TEXT_BODY)))
         .route("/artifacts/{id}/versions", get(versions))
+        .route("/artifacts/{id}/versions/{version}", post(restore))
 }
 
 #[derive(Deserialize)]
@@ -41,8 +44,6 @@ fn gone() -> ApiError {
 async fn update(State(server): App, Path(id): Path<String>, Json(edit): Json<TextUpdate>) -> Api<Json<Artifact>> {
     let changed =
         || ApiError(StatusCode::CONFLICT, "El documento ha cambiado en el ordenador desde que lo abriste.".into());
-    // Dos dispositivos pueden intentar guardar a partir de la misma versión.
-    static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SAVING.lock().await;
     let brain = &server.brain;
     let store = &brain.store;
@@ -122,8 +123,55 @@ async fn versions(State(server): App, Path(id): Path<String>) -> Api<Json<Vec<Ar
     let store = &server.brain.store;
     let current = store.artifact(&id)?.ok_or_else(gone)?;
     let mut versions = store.versions(&id).context("No se han podido leer las versiones anteriores.")?;
-    versions.retain(|version| version.content != current.content);
+    versions.retain(|version| current.kind.is_file() || version.content != current.content);
     Ok(Json(versions))
+}
+
+/// Vuelve a una versión anterior de un documento. La de ahora queda guardada.
+async fn restore(State(server): App, Path((id, version)): Path<(String, i64)>) -> Api<Json<Artifact>> {
+    let _guard = SAVING.lock().await;
+    let brain = &server.brain;
+    let store = &brain.store;
+    let mut artifact = store.artifact(&id)?.ok_or_else(gone)?;
+    let (text, file) = store.version(&id, version)?.ok_or_else(gone)?;
+    match (artifact.kind, file) {
+        (ArtifactKind::Word, file) => {
+            let bytes = match file {
+                Some(bytes) => bytes,
+                // De antes de tener archivo solo está su texto.
+                None => {
+                    let title = artifact.title.trim_end_matches(".docx").to_string();
+                    let made = tokio::task::spawn_blocking(move || Format::Word.render(&text, &title, false)).await;
+                    made.map_err(|_| anyhow::anyhow!("No se ha podido convertir el documento."))??.bytes
+                }
+            };
+            let path = PathBuf::from(store.file_path(&id)?.or(artifact.path.take()).ok_or_else(gone)?);
+            match tokio::fs::read(&path).await {
+                Ok(current) => store.keep_file(&id, artifact.updated_at, &current)?,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    if let Some((_, saved)) = store.file(&id)? {
+                        store.keep_file(&id, artifact.updated_at, &saved)?;
+                    }
+                }
+                Err(error) => return Err(anyhow::Error::from(error).into()),
+            }
+            artifact.content = word::read(&bytes)?;
+            replace_file(&path, &bytes).await?;
+            artifact.path = Some(path.to_string_lossy().into_owned());
+            artifact.external = true;
+            store.forget_file(&id)?;
+        }
+        // Todavía es solo texto.
+        (ArtifactKind::Document, None) if artifact.path.is_none() => {
+            store.keep_version(&artifact)?;
+            artifact.content = text;
+        }
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "Esa versión se recupera desde el editor.".into())),
+    }
+    artifact.updated_at = Utc::now();
+    store.save_artifact(&artifact)?;
+    brain.emit(ServerEvent::ArtifactCompleted { artifact: artifact.clone() });
+    Ok(Json(artifact))
 }
 
 #[cfg(test)]

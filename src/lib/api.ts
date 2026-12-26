@@ -50,7 +50,9 @@ export const api = {
   /** `base` es el `updated_at` de lo que se abrió. Con `replace`, se guarda aunque haya cambiado. */
   updateText: (id: string, base: string, content: string, replace: boolean) =>
     request<Artifact>("PUT", `artifacts/${id}/text`, { base, content, replace }),
-  textVersions: (id: string) => request<ArtifactVersion[]>("GET", `artifacts/${id}/versions`),
+  versions: (id: string) => request<ArtifactVersion[]>("GET", `artifacts/${id}/versions`),
+  /** Solo documentos: un texto se recupera en su editor. */
+  restoreVersion: (id: string, version: number) => request<Artifact>("POST", `artifacts/${id}/versions/${version}`),
   // Este dispositivo
   appInfo: () => invoke<AppInfo>("app_info"),
   connectionState: () => invoke<ConnectionState>("connection_state"),

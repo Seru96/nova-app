@@ -445,6 +445,9 @@ fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Dos dispositivos pueden intentar guardar a partir de la misma versión.
+static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn update_word(State(server): App, Path(id): Path<String>, Json(edit): Json<WordUpdate>) -> Api<Json<Artifact>> {
     use crate::documents::{replace_file, MAX_DOCUMENT_BYTES};
     use base64::engine::general_purpose::STANDARD;
@@ -459,8 +462,6 @@ async fn update_word(State(server): App, Path(id): Path<String>, Json(edit): Jso
     }
     let content = crate::office::word::read(&bytes).map_err(|_| invalid())?;
 
-    // Dos dispositivos pueden intentar guardar a partir de la misma versión.
-    static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SAVING.lock().await;
     let brain = &server.brain;
     let store = &brain.store;
@@ -476,11 +477,10 @@ async fn update_word(State(server): App, Path(id): Path<String>, Json(edit): Jso
             } else {
                 match tokio::fs::read(&path).await {
                     Ok(current) if digest(&current) != edit.base => return Err(changed()),
-                    Ok(_) => {}
+                    Ok(current) => store.keep_file(&id, artifact.updated_at, &current)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        if store.file(&id)?.is_none_or(|(_, saved)| digest(&saved) != edit.base) {
-                            return Err(gone());
-                        }
+                        let (_, saved) = store.file(&id)?.filter(|(_, saved)| digest(saved) == edit.base).ok_or_else(gone)?;
+                        store.keep_file(&id, artifact.updated_at, &saved)?;
                     }
                     Err(error) => return Err(anyhow::Error::from(error).into()),
                 }
@@ -494,6 +494,8 @@ async fn update_word(State(server): App, Path(id): Path<String>, Json(edit): Jso
             }
             if edit.copy {
                 artifact.id = new_id();
+            } else {
+                store.keep_version(&artifact)?;
             }
             let folder = brain.settings().workspace(&brain.data_dir);
             let title = artifact.title.trim().trim_end_matches(".docx").trim_matches('.');
@@ -1018,6 +1020,12 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"externo");
         assert_eq!(save("a", b"externo", &data, false).await.unwrap().status(), 200);
         assert_eq!(std::fs::read(&path).unwrap(), data);
+        // Cada guardado deja lo que había, también lo escrito desde fuera de Nova.
+        let kept = |id: &str| {
+            let list = store.versions(id).unwrap();
+            list.iter().map(|v| store.version(id, v.id).unwrap().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(kept("a"), [(String::new(), Some(b"externo".to_vec())), (String::new(), Some(b"original".to_vec()))]);
         assert!(!store.wrote_file(&path, &data).unwrap());
         assert!(store.file("a").unwrap().is_none());
         let saved = store.artifact("a").unwrap().unwrap();
@@ -1027,7 +1035,23 @@ mod tests {
         assert_eq!(save("b", text.as_bytes(), &data, false).await.unwrap().status(), 200);
         let converted = store.artifact("b").unwrap().unwrap();
         assert!(converted.external && converted.kind == ArtifactKind::Word);
-        assert_eq!(std::fs::read(converted.path.unwrap()).unwrap(), data);
+        let made = PathBuf::from(converted.path.unwrap());
+        assert_eq!(std::fs::read(&made).unwrap(), data);
+        assert_eq!(kept("b"), [(text, None)]);
+
+        // Recuperar el texto del que salió lo vuelve a pasar a Word, y lo de ahora queda guardado.
+        let restore = |id: &str, version: i64| {
+            http.post(format!("{url}/api/v1/artifacts/{id}/versions/{version}")).bearer_auth(server.token()).send()
+        };
+        let first = store.versions("b").unwrap()[0].id;
+        assert_eq!(restore("a", first).await.unwrap().status(), 404);
+        let back = restore("b", first).await.unwrap().json::<Artifact>().await.unwrap();
+        assert!(back.content.contains("Enero") && back.kind == ArtifactKind::Word && back.external);
+        assert_ne!(std::fs::read(&made).unwrap(), data);
+        assert_eq!(kept("b")[0].1.as_deref(), Some(&data[..]));
+        let edited = store.versions("b").unwrap()[0].id;
+        assert_eq!(restore("b", edited).await.unwrap().status(), 200);
+        assert_eq!(std::fs::read(&made).unwrap(), data);
     }
 
     #[tokio::test]

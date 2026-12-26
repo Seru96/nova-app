@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS artifact_files (
 CREATE INDEX IF NOT EXISTS files_by_path ON artifact_files(path);
 CREATE TABLE IF NOT EXISTS artifact_versions (
   artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-  saved_at TEXT NOT NULL, content TEXT NOT NULL
+  saved_at TEXT NOT NULL, content TEXT NOT NULL, file BLOB
 );
 CREATE INDEX IF NOT EXISTS versions_by_artifact ON artifact_versions(artifact_id);
 CREATE TABLE IF NOT EXISTS agent_nodes (
@@ -315,37 +315,61 @@ impl Store {
         Ok(())
     }
 
-    /// Guarda aparte el texto que está a punto de cambiar. Los documentos y las
-    /// imágenes son archivos y no pasan por aquí.
+    /// Guarda aparte el texto que está a punto de cambiar. De los documentos se
+    /// guarda el archivo entero, con `keep_file`.
     pub fn keep_version(&self, artifact: &Artifact) -> Result<()> {
-        const KEPT: u32 = 20;
         if artifact.kind.is_file() || artifact.kind == ArtifactKind::Image || artifact.content.trim().is_empty() {
             return Ok(());
         }
-        let id = &artifact.id;
-        if self.versions(id)?.first().is_some_and(|last| last.content == artifact.content) {
-            return Ok(());
-        }
+        self.keep(&artifact.id, artifact.updated_at, &artifact.content, None)
+    }
+
+    /// Guarda aparte el Word que está a punto de cambiar.
+    pub fn keep_file(&self, artifact_id: &str, saved_at: DateTime<Utc>, bytes: &[u8]) -> Result<()> {
+        self.keep(artifact_id, saved_at, "", Some(bytes))
+    }
+
+    fn keep(&self, id: &str, saved_at: DateTime<Utc>, content: &str, file: Option<&[u8]>) -> Result<()> {
         let db = self.db();
+        // Guardar dos veces lo mismo no gasta otra versión.
         db.execute(
-            "INSERT INTO artifact_versions(artifact_id, saved_at, content) VALUES (?1, ?2, ?3)",
-            params![id, artifact.updated_at.to_rfc3339(), artifact.content],
+            "INSERT INTO artifact_versions(artifact_id, saved_at, content, file) SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM artifact_versions WHERE content = ?3 AND file IS ?4 AND rowid =
+               (SELECT MAX(rowid) FROM artifact_versions WHERE artifact_id = ?1))",
+            params![id, saved_at.to_rfc3339(), content, file],
         )?;
+        // Las 20 últimas, sin pasar de 100 MB. La última se queda siempre.
         db.execute(
-            "DELETE FROM artifact_versions WHERE artifact_id = ?1 AND rowid NOT IN
-             (SELECT rowid FROM artifact_versions WHERE artifact_id = ?1 ORDER BY rowid DESC LIMIT ?2)",
-            params![id, KEPT],
+            "DELETE FROM artifact_versions WHERE artifact_id = ?1 AND rowid NOT IN (
+               SELECT at FROM (
+                 SELECT rowid AS at, ROW_NUMBER() OVER newest AS place,
+                   SUM(LENGTH(content) + COALESCE(LENGTH(file), 0)) OVER newest AS size
+                 FROM artifact_versions WHERE artifact_id = ?1 WINDOW newest AS (ORDER BY rowid DESC)
+               ) WHERE place = 1 OR (place <= 20 AND size <= 100000000))",
+            params![id],
         )?;
         Ok(())
     }
 
-    /// De la más reciente a la más antigua.
+    /// De la más reciente a la más antigua. El archivo de un Word se pide aparte.
     pub fn versions(&self, artifact_id: &str) -> Result<Vec<ArtifactVersion>> {
         self.all(
-            "SELECT json_object('saved_at', saved_at, 'content', content) AS json FROM artifact_versions
+            "SELECT json_object('id', rowid, 'saved_at', saved_at, 'content', content) AS json FROM artifact_versions
              WHERE artifact_id = ?1 ORDER BY rowid DESC",
             [artifact_id],
         )
+    }
+
+    /// El texto de una versión, o su archivo si era un Word.
+    pub fn version(&self, artifact_id: &str, version: i64) -> Result<Option<(String, Option<Vec<u8>>)>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT content, file FROM artifact_versions WHERE artifact_id = ?1 AND rowid = ?2",
+                params![artifact_id, version],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     pub fn delete_artifact(&self, id: &str) -> Result<()> {
