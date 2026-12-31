@@ -618,7 +618,7 @@ fn describe(source: Source, room: u64, crashed: Option<&str>, headers: &Headers)
     let root = path.unwrap_or_default();
     let models = found.models.into_iter().map(|model| {
         let inside = Path::new(&model.path).strip_prefix(&root).unwrap_or(Path::new(""));
-        fitted(format!("{id}:{}", inside.display()), model, room, crashed)
+        fitted(format!("{id}:{}", inside.display()).replace('\\', "/"), model, room, crashed)
     });
     LocalSource { models: models.collect(), id, name, file, problem: found.problem }
 }

@@ -188,7 +188,7 @@ async fn a_project_uses_the_models_it_chose() {
 
 #[tokio::test]
 async fn running_code_after_reading_strangers_is_asked_once() {
-    if crate::shell::find_program("python3").is_err() {
+    if checks::python_program().is_none() {
         return;
     }
     let test = brain(&[]);
@@ -297,6 +297,6 @@ async fn an_app_asked_for_github_is_uploaded_after_it_is_made() {
     let (_, status, reply) = say(&test, None, goal).await;
     assert_eq!(status, AgentStatus::Succeeded, "{}", reply.content);
     assert!(reply.content.contains("está hecha"), "{}", reply.content);
-    assert!(test.brain.connectors.link(&folder.canonicalize().unwrap()).is_some_and(|link| link.repo == "sergio/mis-tareas"));
+    assert!(test.brain.connectors.link(&crate::tools::clean_path(&folder.canonicalize().unwrap())).is_some_and(|link| link.repo == "sergio/mis-tareas"));
     assert!(sent(&test).iter().any(|text| text.contains("ya está hecha y probada en")));
 }

@@ -103,7 +103,7 @@ mod tests {
             let path = self.root.path().join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, bytes).unwrap();
-            path.display().to_string()
+            path.components().collect::<std::path::PathBuf>().display().to_string()
         }
 
         fn watch(&self) {

@@ -210,7 +210,7 @@ async fn syntax(root: &Path, files: &[(String, std::path::PathBuf)], context: &T
     }
     if !python.is_empty() {
         const READ: &str = "import ast,sys\nbad=0\nfor p in sys.argv[1:]:\n    try:\n        ast.parse(open(p,encoding='utf-8').read(),p)\n    except SyntaxError as e:\n        bad=1\n        print(f'{p}, línea {e.lineno}: {e.msg}: {(e.text or \"\").strip()}')\nsys.exit(bad)";
-        if let Some(program) = python_program() {
+        if let Some((_, program)) = python_program() {
             let args: Vec<String> = ["-c".to_string(), READ.to_string()].into_iter().chain(python).collect();
             let output = shell::output(&program, &args, root, SYNTAX_TIME, context.cancel).await?;
             if output.code != Some(0) {
@@ -221,8 +221,13 @@ async fn syntax(root: &Path, files: &[(String, std::path::PathBuf)], context: &T
     Ok(())
 }
 
-fn python_program() -> Option<std::path::PathBuf> {
-    ["python3", "python", "py"].iter().find_map(|name| shell::find_program(name).ok())
+/// En Windows, `python3` suele ser solo el acceso directo de la Microsoft Store, que no ejecuta nada.
+pub(super) fn python_program() -> Option<(&'static str, std::path::PathBuf)> {
+    let names = if cfg!(windows) { ["python", "py", "python3"] } else { ["python3", "python", "py"] };
+    let found = names.iter().filter_map(|name| Some((*name, shell::find_program(name).ok()?)));
+    let found: Vec<_> = found.collect();
+    let real = |(_, path): &&(&str, std::path::PathBuf)| std::fs::metadata(path).is_ok_and(|file| file.len() > 0);
+    found.iter().find(real).or(found.first()).cloned()
 }
 
 /// Ejecuta una orden de la app con los permisos de siempre.
@@ -287,7 +292,7 @@ pub async fn run(root: &Path, context: &ToolContext<'_>) -> Result<Checked> {
         file.starts_with("test") && file.ends_with(".py")
     });
     if python && tests {
-        let program = if shell::find_program("python3").is_ok() { "python3" } else { "python" };
+        let program = python_program().map_or("python", |(name, _)| name);
         if let Some(output) = command(&format!("{program} -m unittest -v"), program, context, &mut checked).await? {
             checked.passed.extend(named_tests(&output));
         }
