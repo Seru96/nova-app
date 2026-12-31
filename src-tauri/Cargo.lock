@@ -3675,7 +3675,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anthropic",
  "anyhow",
